@@ -2,7 +2,7 @@
 # day switch static_url to .../dataset/timetable-2027-gtfs2020/permalink.
 feeds:
   - id: ch
-    name: Swiss GTFS
+    name: Switzerland
     static_url: https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020/permalink
     realtime_url: https://api.opentransportdata.swiss/la/gtfs-rt
     auth_header: Authorization

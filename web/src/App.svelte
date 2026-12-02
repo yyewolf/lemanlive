@@ -30,6 +30,7 @@
       (window as unknown as Record<string, unknown>).__lemanlive = {
         vehicles: () => live.vehicles(Date.now()),
         status: () => status,
+        zoom: () => map.getZoom(),
       };
     }
 

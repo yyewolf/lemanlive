@@ -65,7 +65,7 @@
     bind:this={strip}
     onclick={toggle}
     aria-expanded={open}
-    aria-controls="feeds-panel"
+    aria-controls={open ? 'feeds-panel' : undefined}
     aria-haspopup="dialog"
   >
     <span class="word">{word}</span>{#if showAge}<span class="age" aria-hidden="true">{status === 'live' ? ', updated ' : ' last update '}{age}</span>{/if}
@@ -107,6 +107,11 @@
     flex-direction: column-reverse; /* panel sits above the strip */
     align-items: flex-start;
     max-width: 100%;
+    pointer-events: none; /* the dock box spans the top edge on narrow screens; only its children take input */
+  }
+  .strip,
+  .panel {
+    pointer-events: auto;
   }
   .sr-only {
     position: absolute;
@@ -242,7 +247,7 @@
     overflow-wrap: anywhere;
   }
 
-  @media (max-width: 29.99rem) {
+  @media (max-width: 35.99rem) /* 576 px: strip plus attribution would meet below this */ {
     .dock {
       --shift: calc(-1 * var(--space-2));
       top: 0;

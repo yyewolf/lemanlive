@@ -12,7 +12,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := FeedConfig{
-		ID: "ch", Name: "Swiss GTFS",
+		ID: "ch", Name: "Switzerland",
 		StaticURL:   "https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020/permalink",
 		RealtimeURL: "https://api.opentransportdata.swiss/la/gtfs-rt",
 		AuthHeader:  "Authorization", AuthPrefix: "Bearer ", AuthEnv: "OTD_API_KEY",

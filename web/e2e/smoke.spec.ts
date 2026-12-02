@@ -110,3 +110,31 @@ test('opens the panel with reduced motion', async ({ page }) => {
   await page.getByRole('button', { name: 'Timetable only' }).click({ timeout: 15_000 });
   await expect(page.getByRole('dialog')).toBeVisible();
 });
+
+test('zoom buttons stay clickable at 360 px, panel closed and open', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
+  const strip = page.getByRole('button', { name: 'Timetable only' });
+  await expect(strip).toBeVisible({ timeout: 10_000 });
+  const zoom = () => page.evaluate(() => (window as any).__lemanlive.zoom() as number);
+  for (const open of [false, true]) {
+    if (open) await strip.click();
+    const before = await zoom();
+    await page.getByRole('button', { name: 'Zoom in' }).click({ timeout: 3_000 });
+    await expect.poll(zoom).toBeGreaterThan(before);
+  }
+});
+
+test('the strip and the attribution do not overlap at 500 px', async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 800 });
+  await page.goto(`${baseURL}/?debug=1`);
+  const strip = page.getByRole('button', { name: 'Timetable only' });
+  await expect(strip).toBeVisible({ timeout: 10_000 });
+  const attr = page.locator('.maplibregl-ctrl-attrib');
+  await expect(attr).toBeVisible();
+  const a = (await strip.boundingBox())!;
+  const b = (await attr.boundingBox())!;
+  const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  expect(apart).toBe(true);
+});
