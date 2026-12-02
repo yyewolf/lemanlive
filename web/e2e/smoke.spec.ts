@@ -240,50 +240,78 @@ test('the trip panel fits a 375 px screen', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test('follow keeps the camera on the vehicle; dragging ends it', async ({ page }) => {
+const FOLLOW_AT = (page: import('@playwright/test').Page, id: string) =>
+  page.evaluate((i) => (window as any).__lemanlive.screenPoint(i) as { x: number; y: number }, id);
+
+// The point the followed vehicle should sit at: the middle of the map the panel does not cover.
+async function uncoveredCentre(page: import('@playwright/test').Page, panel: import('@playwright/test').Locator) {
+  const view = page.viewportSize()!;
+  const b = (await panel.boundingBox())!;
+  const sheet = b.x <= 0.5 && b.x + b.width >= view.width - 0.5;
+  return { box: b, x: sheet ? view.width / 2 : b.x / 2, y: sheet ? b.y / 2 : view.height / 2 };
+}
+
+test('follow keeps the vehicle in the free part of the map; dragging ends it', async ({ page }) => {
   await page.goto(`${baseURL}/?debug=1`);
   await expect
     .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
     .toBeGreaterThanOrEqual(1);
-  const point = await page.evaluate(() => {
+  const target = await page.evaluate(() => {
     const l = (window as any).__lemanlive;
     for (const v of l.vehicles()) {
       const p = l.screenPoint(v.id);
-      if (p && p.x > 60 && p.x < window.innerWidth - 400 && p.y > 60 && p.y < window.innerHeight - 100) return p;
+      if (p && p.x > 60 && p.x < window.innerWidth - 400 && p.y > 60 && p.y < window.innerHeight - 100) return { id: v.id as string, ...p };
     }
     return null;
   });
-  expect(point).not.toBeNull();
-  await page.mouse.click(point!.x, point!.y);
+  expect(target).not.toBeNull();
+  const id = target!.id;
+  await page.mouse.click(target!.x, target!.y);
   const panel = page.getByRole('region', { name: 'Trip details' });
-  const toggle = panel.getByRole('button', { name: /^(Follow|Stop following)$/ });
+  const toggle = panel.getByRole('button', { name: 'Follow' });
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await expect(toggle).toHaveText('Stop following');
-  // the vehicle ends up at the middle of the map
-  const centre = await page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 2 }));
-  await expect
-    .poll(async () => {
-      const p = await page.evaluate(() => {
-        const l = (window as any).__lemanlive;
-        return l.screenPoint(l.vehicles()[0].id) as { x: number; y: number };
-      });
-      return Math.hypot(p.x - centre.x, p.y - centre.y);
-    }, { timeout: 5_000 })
-    .toBeLessThan(5);
-  await page.waitForTimeout(400);
+  await expect(toggle).toHaveText('Follow');
+  await page.waitForTimeout(1000); // the ease, the panel's entrance
+  const free = await uncoveredCentre(page, panel);
+  const p = await FOLLOW_AT(page, id);
+  expect(Math.hypot(p.x - free.x, p.y - free.y)).toBeLessThan(4);
+  expect(p.x < free.box.x || p.x > free.box.x + free.box.width || p.y < free.box.y || p.y > free.box.y + free.box.height).toBe(true);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/follow-desktop.png') });
 
-  await page.mouse.move(centre.x, centre.y);
+  // dragging ends it, and the map does not shift when it does (no leftover padding)
+  const before = await FOLLOW_AT(page, id);
+  await page.mouse.move(300, 300);
   await page.mouse.down();
-  await page.mouse.move(centre.x - 120, centre.y + 60, { steps: 6 });
+  await page.mouse.move(300 - 120, 300 + 60, { steps: 6 });
   await page.mouse.up();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(toggle).toHaveText('Follow');
+  await page.waitForTimeout(300);
+  const after = await FOLLOW_AT(page, id);
+  expect(Math.hypot(after.x - (before.x - 120), after.y - (before.y + 60))).toBeLessThan(40); // drag inertia is fine; a leftover padding would shift it by ~130 px
 });
 
-test('the follow toggle fits a 375 px screen', async ({ page }) => {
+test('an arrow key ends follow', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  await page.evaluate((i) => (window as any).__lemanlive.jumpTo(i, 12.5), id);
+  await page.waitForTimeout(500);
+  const p = await FOLLOW_AT(page, id);
+  await page.mouse.click(p.x, p.y);
+  const panel = page.getByRole('region', { name: 'Trip details' });
+  const toggle = panel.getByRole('button', { name: 'Follow' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('canvas.maplibregl-canvas').focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('the follow toggle fits a 375 px screen and the vehicle clears the sheet', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 740 });
   await page.goto(`${baseURL}/?debug=1`);
   await expect
@@ -292,14 +320,18 @@ test('the follow toggle fits a 375 px screen', async ({ page }) => {
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
   await page.evaluate((i) => (window as any).__lemanlive.jumpTo(i, 12.5), id);
   await page.waitForTimeout(500);
-  const p = await page.evaluate((i) => (window as any).__lemanlive.screenPoint(i) as { x: number; y: number }, id);
+  const p = await FOLLOW_AT(page, id);
   await page.mouse.click(p.x, p.y);
   const panel = page.getByRole('region', { name: 'Trip details' });
   const toggle = panel.getByRole('button', { name: 'Follow' });
   await toggle.focus();
   await page.keyboard.press('Enter');
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(1000);
+  const free = await uncoveredCentre(page, panel);
+  const q = await FOLLOW_AT(page, id);
+  expect(Math.hypot(q.x - free.x, q.y - free.y)).toBeLessThan(4);
+  expect(q.y).toBeLessThan(free.box.y);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/follow-375.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.keyboard.press('Escape');

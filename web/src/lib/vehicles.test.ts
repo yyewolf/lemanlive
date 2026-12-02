@@ -4,6 +4,7 @@ import { makePath } from './path';
 import { dimsFor, drawDistance, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { CarBuffers, fillCandidates, Headlights, Labels, metresPerPixel, Vehicles, VehicleBuffers } from './vehicles';
+import { brightness } from './sun';
 
 // the overlay records the layers it is given, so a test can read the props deck would receive
 const given: { layers: { id: string; props: Record<string, unknown> }[] }[] = [];
@@ -377,24 +378,24 @@ describe('Vehicles.setSun', () => {
     const getCenter = vi.fn(() => centre);
     const vehicles = new Vehicles({ addControl: () => {}, getCenter } as never);
     vi.unstubAllGlobals();
-    const lights = vehicles as unknown as { sunLight: { direction: number[]; intensity: number }; ambientLight: { intensity: number }; fillLight: object };
+    const lights = vehicles as unknown as { sunLight: { direction: number[]; intensity: number }; ambientLight: { intensity: number }; fillLight: { intensity: number } };
     return { vehicles, centre, lights };
   };
   const noon = Date.UTC(2026, 5, 21, 11, 37);
 
   it('recomputes at most once per minute and mutates the same light objects', () => {
-    const { vehicles, lights } = make();
+    const { vehicles, centre, lights } = make();
     const { sunLight, ambientLight, fillLight } = lights;
     const direction = sunLight.direction;
-    vehicles.setSun(noon);
+    vehicles.setSun(noon, centre.lng, centre.lat);
     const first = [...direction];
     expect(first[2]).toBeLessThan(-0.9); // sun high: light travels down
     expect(sunLight.intensity).toBeCloseTo(1.25, 6);
-    vehicles.setSun(noon + 20_000); // same minute: untouched even if the light were changed
+    vehicles.setSun(noon + 20_000, centre.lng, centre.lat); // same minute: untouched even if the light were changed
     sunLight.intensity = 0.123;
-    vehicles.setSun(noon + 40_000);
+    vehicles.setSun(noon + 40_000, centre.lng, centre.lat);
     expect(sunLight.intensity).toBe(0.123);
-    vehicles.setSun(noon + 60_000 * 600); // ten hours later: night
+    vehicles.setSun(noon + 60_000 * 600, centre.lng, centre.lat); // ten hours later: night
     expect(sunLight.intensity).toBe(0);
     expect(ambientLight.intensity).toBeCloseTo(1.12, 6);
     expect(lights.sunLight).toBe(sunLight);
@@ -403,19 +404,34 @@ describe('Vehicles.setSun', () => {
     expect(lights.fillLight).toBe(fillLight);
   });
 
+  it('sets sun, ambient and fill intensities from the sun altitude', () => {
+    const { vehicles, centre, lights } = make();
+    vehicles.setSun(noon, centre.lng, centre.lat); // summer midday, sun above 12 degrees
+    const day = brightness(60);
+    expect(lights.fillLight.intensity).toBe(0);
+    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.ambientLight.intensity).toBeCloseTo(day.ambient, 6);
+    vehicles.setSun(noon + 60_000 * 600, centre.lng, centre.lat); // deep night, sun below -6
+    const night = brightness(-30);
+    expect(night.fill).toBeCloseTo(0.35, 6);
+    expect(lights.fillLight.intensity).toBeCloseTo(night.fill, 6);
+    expect(lights.sunLight.intensity).toBe(0);
+    expect(lights.ambientLight.intensity).toBeCloseTo(1.12, 6);
+  });
+
   it('recomputes within the same minute when the map centre moves by more than a degree', () => {
     const { vehicles, centre, lights } = make();
-    vehicles.setSun(noon);
+    vehicles.setSun(noon, centre.lng, centre.lat);
     lights.sunLight.intensity = 0.123;
     centre.lng += 0.5;
-    vehicles.setSun(noon);
+    vehicles.setSun(noon, centre.lng, centre.lat);
     expect(lights.sunLight.intensity).toBe(0.123);
     centre.lng += 1;
-    vehicles.setSun(noon);
+    vehicles.setSun(noon, centre.lng, centre.lat);
     expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
     lights.sunLight.intensity = 0.123;
     centre.lat -= 1.5;
-    vehicles.setSun(noon);
+    vehicles.setSun(noon, centre.lng, centre.lat);
     expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
   });
 });

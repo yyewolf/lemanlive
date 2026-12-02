@@ -10,6 +10,7 @@
     live,
     followed,
     ontogglefollow,
+    el = $bindable(),
     onclose,
   }: {
     detail: TripDetail | null;
@@ -19,6 +20,7 @@
     /** real-time delays are being received */
     live: boolean;
     followed: boolean;
+    el?: HTMLElement;
     ontogglefollow: () => void;
     onclose: () => void;
   } = $props();
@@ -34,11 +36,11 @@
   const firstShown = $derived(model && firstNext >= 0 ? model.stops[firstNext] : undefined);
 </script>
 
-<div class="drawer" role="region" aria-label="Trip details">
+<div class="drawer" bind:this={el} role="region" aria-label="Trip details">
   <header>
     <h2 bind:this={heading} tabindex="-1">{model ? model.title : 'Trip'}</h2>
     <div class="actions">
-      <button class="follow" aria-pressed={followed} onclick={ontogglefollow}>{followed ? 'Stop following' : 'Follow'}</button>
+      <button class="follow" aria-pressed={followed} onclick={ontogglefollow}>Follow</button>
       <button class="close" onclick={onclose}>Close</button>
     </div>
   </header>

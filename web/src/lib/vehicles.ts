@@ -414,16 +414,15 @@ export class Vehicles {
     this.inkRing = [...this.ink, 255];
   }
 
-  /** Lights the 3D models from the sun over the map centre at `utcMs`; recomputed at most once per minute, or sooner
-   *  when the centre has moved more than a degree. */
-  setSun(utcMs: number): void {
+  /** Lights the 3D models from the sun over the map centre (`lng`, `lat`, which the caller already has) at `utcMs`;
+   *  recomputed at most once per minute, or sooner when the centre has moved more than a degree. */
+  setSun(utcMs: number, lng: number, lat: number): void {
     const minute = Math.floor(utcMs / 60000);
-    const c = this.map.getCenter();
-    if (minute === this.sunMinute && Math.abs(c.lng - this.sunLon) <= 1 && Math.abs(c.lat - this.sunLat) <= 1) return;
+    if (minute === this.sunMinute && Math.abs(lng - this.sunLon) <= 1 && Math.abs(lat - this.sunLat) <= 1) return;
     this.sunMinute = minute;
-    this.sunLon = c.lng;
-    this.sunLat = c.lat;
-    const light = lightFor(sunPosition(utcMs, c.lat, c.lng));
+    this.sunLon = lng;
+    this.sunLat = lat;
+    const light = lightFor(sunPosition(utcMs, lat, lng));
     this.sunLight.direction[0] = light.direction[0];
     this.sunLight.direction[1] = light.direction[1];
     this.sunLight.direction[2] = light.direction[2];

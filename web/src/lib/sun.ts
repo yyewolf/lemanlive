@@ -64,7 +64,7 @@ const clean = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
 /** Light intensities by sun altitude (degrees). The sun fades in over 0..12, and a fixed fill light plus a higher ambient
  *  take over as the sun goes down (full at -6 and below), so body colours stay readable at night. All continuous. */
 export function brightness(altitude: number): { ambient: number; sun: number; fill: number } {
-  const k = smooth((altitude + 6) / 18); // 0 at night, 1 in full day
+  const k = smooth((altitude - NIGHT_BELOW) / (12 - NIGHT_BELOW)); // 0 at night, 1 in full day
   return {
     ambient: 1.12 - 0.12 * k,
     sun: altitude <= 0 ? 0 : 1.25 * smooth(altitude / 12),

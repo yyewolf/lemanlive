@@ -8,7 +8,7 @@
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
   import { Selection } from './lib/selection';
-  import { Follow, FOLLOW_VIEW_THROTTLE_MS } from './lib/follow';
+  import { Follow, findVehicle, followOffset, viewSender } from './lib/follow';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
   import type { FeedStatus } from './lib/api';
@@ -24,6 +24,7 @@
   let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
   let nowSec = $state(0);
   let followed = $state(false);
+  let panelEl = $state<HTMLElement>();
   let toggleFollowRef: () => void = () => {};
   let selectRef: (id: string | null) => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
@@ -132,7 +133,12 @@
       };
     }
 
+    // the map centre for the sun, refreshed whenever the view is sent (no allocation per frame)
+    const centre = { lng: 0, lat: 0 };
     const sendViewNow = () => {
+      const c = map.getCenter();
+      centre.lng = c.lng;
+      centre.lat = c.lat;
       const b = map.getBounds();
       live.setView(
         { minLon: b.getWest(), minLat: b.getSouth(), maxLon: b.getEast(), maxLat: b.getNorth() },
@@ -140,20 +146,9 @@
       );
     };
     // Following moves the camera every frame: send the view at most once a second then.
-    let lastSent = -Infinity;
-    let viewTimer: ReturnType<typeof setTimeout> | undefined;
-    const sendView = () => {
-      clearTimeout(viewTimer);
-      viewTimer = undefined;
-      lastSent = Date.now();
-      sendViewNow();
-    };
-    map.on('moveend', () => {
-      const wait = follow.following() ? lastSent + FOLLOW_VIEW_THROTTLE_MS - Date.now() : 0;
-      if (wait <= 0) sendView();
-      else viewTimer ??= setTimeout(sendView, wait);
-    });
-    sendView();
+    const views = viewSender(sendViewNow, () => follow.following() !== null);
+    map.on('moveend', () => views.moved());
+    views.moved();
 
     let raf = 0;
     let lastDraw = -Infinity;
@@ -161,13 +156,24 @@
       const now = Date.now();
       if (!reduced.matches || now - lastDraw >= 1000) {
         lastDraw = now;
-        vehicles.setSun(debugNowMs ?? live.serverNowMs(now));
+        vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
         const all = extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now);
-        if (follow.following()) {
-          const cmd = follow.frame(all.find((x) => x.id === follow.following()));
-          // never cut short an animation that is not ours (zoom buttons, compass reset)
-          if (cmd?.kind === 'ease') map.easeTo({ center: [cmd.lon, cmd.lat], duration: cmd.ms });
-          else if (cmd && !map.isMoving()) map.jumpTo({ center: [cmd.lon, cmd.lat] });
+        const followId = follow.following();
+        if (followId !== null) {
+          // the vehicle is shown at the middle of the map the open panel leaves free (an offset, so the
+          // map keeps no padding once follow ends)
+          const rect = panelEl?.getBoundingClientRect() ?? null;
+          const off = followOffset({ w: container.clientWidth, h: container.clientHeight }, rect);
+          const cmd = follow.frame(
+            findVehicle(all, followId),
+            () => {
+              const c = map.getContainer();
+              const p = map.unproject([c.clientWidth / 2 + off.x, c.clientHeight / 2 + off.y]);
+              return { lon: p.lng, lat: p.lat };
+            },
+            now,
+          );
+          if (cmd) map.easeTo({ center: [cmd.lon, cmd.lat], offset: [off.x, off.y], duration: 0, animate: false });
           followed = follow.following() !== null;
         }
         vehicles.update(all, map.getZoom(), selectedId);
@@ -186,7 +192,7 @@
     return () => {
       selectRef = () => {};
       clearInterval(clockTimer);
-      clearTimeout(viewTimer);
+      views.cancel();
       selection.destroy();
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisible);
@@ -218,6 +224,7 @@
     {nowSec}
     live={status === 'live'}
     {followed}
+    bind:el={panelEl}
     ontogglefollow={() => toggleFollowRef()}
     onclose={() => {
       selectRef(null);
