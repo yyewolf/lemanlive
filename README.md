@@ -19,6 +19,7 @@ The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapsh
 | `LEMANLIVE_CACHE` | `./cache` | Downloaded feeds and snapshot cache |
 | `LEMANLIVE_FEEDS` | `./feeds.yaml` | Feed list |
 | `LEMANLIVE_ADDR` | `:8080` | Listen address |
+| `LEMANLIVE_GRAPH` | `./cache/graph.bin` | Track graph from `make graph`; missing means straight lines between stops |
 | `OTD_API_KEY` | none | Real-time API key |
 | `LEMANLIVE_FAKE_NOW` | none | RFC 3339 instant; the real-time store, hub and API clock start there (tests only) |
 

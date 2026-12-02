@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,5 +74,42 @@ func TestNewClock(t *testing.T) {
 
 	if _, _, err := newClock("yesterday", real, start); err == nil {
 		t.Error("newClock accepted a non-RFC 3339 value")
+	}
+}
+
+func TestLoadGraph_MissingOrOld(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	if loadRouter(filepath.Join(t.TempDir(), "none.bin")) != nil {
+		t.Fatal("missing file: want nil router")
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte("LLRG\x00\x00\x00\x00"))
+	zw.Close()
+	old := filepath.Join(t.TempDir(), "old.bin")
+	if err := os.WriteFile(old, gz.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loadRouter(old) != nil {
+		t.Fatal("old format: want nil router")
+	}
+	if strings.Count(buf.String(), "level=WARN") != 2 { // one per call
+		t.Fatal(buf.String())
+	}
+}
+
+func TestConfig_GraphDefault(t *testing.T) {
+	t.Setenv("LEMANLIVE_GRAPH", "")
+	os.Unsetenv("LEMANLIVE_GRAPH")
+	var conf config
+	if err := env.Parse(&conf); err != nil {
+		t.Fatal(err)
+	}
+	if conf.Graph != "./cache/graph.bin" {
+		t.Fatalf("Graph = %q", conf.Graph)
 	}
 }

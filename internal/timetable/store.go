@@ -18,7 +18,7 @@ import (
 )
 
 // CacheVersion is bumped whenever the snapshot.gob layout changes.
-const CacheVersion = 2
+const CacheVersion = 3
 
 const (
 	rebuildHour, rebuildMinute = 3, 30
@@ -49,6 +49,8 @@ type Store struct {
 	lastErr string
 	lastAt  time.Time
 
+	router LegRouter // nil: straight lines between stops
+
 	now   func() time.Time
 	after func(time.Duration) <-chan time.Time
 }
@@ -62,6 +64,10 @@ func NewStore(cacheDir string) *Store {
 // SetClock replaces the clock used to pick service days and schedule rebuilds
 // (default time.Now). Call it before Run; it is not safe to call concurrently.
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+// SetRouter sets the router that ApplyGeometry uses on each rebuild; nil keeps
+// straight lines. Call it before Run; it is not safe to call concurrently.
+func (s *Store) SetRouter(r LegRouter) { s.router = r }
 
 // Snapshot never returns nil; before the first load it is empty.
 func (s *Store) Snapshot() *Snapshot { return s.cur.Load() }
@@ -142,6 +148,7 @@ func (s *Store) build(ctx context.Context, cfgs []FeedConfig, now time.Time) (*S
 		if err != nil {
 			return nil, fmt.Errorf("build %s: %w", cfg.ID, err)
 		}
+		ApplyGeometry(fd, s.router)
 		feeds = append(feeds, fd)
 	}
 	snap := Assemble(feeds, now)

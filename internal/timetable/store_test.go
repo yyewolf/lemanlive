@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lemanlive/internal/geo"
+	"lemanlive/internal/railgraph"
 )
 
 var testNow = time.Date(2026, 12, 2, 12, 0, 0, 0, zurich)
@@ -425,5 +428,72 @@ func TestStore_CacheWriteFailureKeepsSnapshot(t *testing.T) {
 	}
 	if msg, _ := s.LastError(); msg == "" {
 		t.Error("cache write failure not recorded in LastError")
+	}
+}
+
+// midRouter returns a leg a, b and a midpoint pushed off the straight line, so
+// path simplification keeps it.
+type midRouter struct{}
+
+func (midRouter) Leg(a, b geo.Point, _ railgraph.Kinds) ([]geo.Point, railgraph.LegResult) {
+	return []geo.Point{a, {(a[0] + b[0]) / 2, (a[1]+b[1])/2 + 0.002}, b}, railgraph.LegRouted
+}
+
+func TestCache_RoundTripKeepsRoutedPathsShared(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	s := NewStore(dir)
+	s.SetRouter(midRouter{})
+	if err := s.Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewStore(dir)
+	if err := s2.LoadCache(); err != nil {
+		t.Fatal(err)
+	}
+	snap2 := s2.Snapshot()
+	// find two trips with the same stop sequence (they share one path)
+	a, b := -1, -1
+	for i, tr := range s.Snapshot().Trips {
+		if len(tr.Stops) < 2 || len(tr.Path) != 2*len(tr.Stops)-1 { // skip modes that stay straight
+			continue
+		}
+		for j := i + 1; j < len(s.Snapshot().Trips); j++ {
+			if o := s.Snapshot().Trips[j]; len(o.Path) > 0 && &o.Path[0] == &tr.Path[0] {
+				a, b = i, j
+				break
+			}
+		}
+		if a >= 0 {
+			break
+		}
+	}
+	if a < 0 {
+		t.Fatal("fixture has no two trips sharing a path")
+	}
+	if len(snap2.Trips[a].Path) != 2*len(snap2.Trips[a].Stops)-1 {
+		t.Fatalf("routed path lost: %d points for %d stops", len(snap2.Trips[a].Path), len(snap2.Trips[a].Stops))
+	}
+	if &snap2.Trips[a].Path[0] != &snap2.Trips[b].Path[0] {
+		t.Fatal("shared path duplicated by the cache")
+	}
+}
+
+func TestCache_OldVersionRejected(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "snapshot.gob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := encodeHeaderForTest(f, cacheHeader{Version: 2}); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	s := NewStore(dir)
+	if err := s.LoadCache(); err == nil {
+		t.Fatal("version 2 cache accepted")
+	}
+	if len(s.Snapshot().Trips) != 0 {
+		t.Fatal("snapshot changed")
 	}
 }
