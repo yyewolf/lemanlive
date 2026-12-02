@@ -1,6 +1,8 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { colorFor } from './palette';
-import { decodePolyline, makeSampler } from './polyline';
+import { dimsFor, drawDistance, legAt, trainLength, type Dims } from './chain';
+import { makePath, type PathGeom, type Pose } from './path';
+import { decodePolyline } from './polyline';
 import { distanceAt, ease, effective, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
@@ -14,6 +16,13 @@ export type Vehicle = {
   color: string;
   line: string;
   alpha: number;
+  category: string;
+  dims: Dims;
+  geom: PathGeom;
+  /** Distance along `geom` of the vehicle's midpoint, clamped so no car overshoots its leg. */
+  drawDist: number;
+  legLo: number;
+  legHi: number;
 };
 
 export type Status = 'live' | 'timetable' | 'reconnecting';
@@ -66,6 +75,8 @@ const FRAME_GAP_MS = 30_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
 const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
+const CUSP_SNAP_M = 1; // a stop this close to a cusp is at the cusp
+const POSE: Pose = { lon: 0, lat: 0, bearing: 0 };
 const FETCH_TIMEOUT_MS = 15_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000]; // then 30 s again
 
@@ -77,7 +88,7 @@ type Tracked = {
   sched: Timing[];
   eff: Timing[];
   end: number; // effective last arrival, seconds after t0
-  sample: ReturnType<typeof makeSampler>;
+  length: number; // train length, metres
   vehicle: Vehicle;
   /** Rendering only: metres still to be removed from the position after a timing change. */
   blend?: { offset: number; startMs: number };
@@ -178,11 +189,26 @@ export class Live {
       }
       const d = distanceAt(t.eff, at);
       if (!d.ok) continue;
-      const p = t.sample(blended(t, d.dist, nowMs));
       const v = t.vehicle;
-      v.lon = p.lon;
-      v.lat = p.lat;
-      v.bearing = p.bearing;
+      const first = t.eff[0].dist;
+      const last = t.eff[t.eff.length - 1].dist;
+      let dist = blended(t, d.dist, nowMs);
+      // at a cusp stop, snap onto the cusp and pick the leg by whether the train has left
+      let leaving = false;
+      for (const c of v.geom.cusps) {
+        if (Math.abs(dist - c) >= CUSP_SNAP_M) continue;
+        dist = c;
+        leaving = t.eff.some((s) => Math.abs(s.dist - c) < CUSP_SNAP_M && at >= s.dep);
+        break;
+      }
+      const [lo, hi] = legAt(v.geom.cusps, v.geom.length, dist, leaving);
+      v.legLo = Math.max(lo, first);
+      v.legHi = Math.min(hi, last);
+      v.drawDist = drawDistance(dist, v.legLo, v.legHi, t.length);
+      v.geom.poseAt(v.drawDist, POSE);
+      v.lon = POSE.lon;
+      v.lat = POSE.lat;
+      v.bearing = POSE.bearing;
       v.alpha = alpha;
       out.push(v);
     }
@@ -335,21 +361,29 @@ export class Live {
     }
     const sched: Timing[] = dto.stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
     const eff = effective(sched, dto.delays);
+    const mode = dto.mode as Mode;
+    const dims = dimsFor(mode, dto.category);
     this.trips.set(dto.id, {
       t0: dto.t0,
       sched,
       eff,
       end: lastArrival(eff),
-      sample: makeSampler(decodePolyline(dto.path)),
+      length: trainLength(dims),
       vehicle: {
         id: dto.id,
         lon: 0,
         lat: 0,
         bearing: 0,
-        mode: dto.mode as Mode,
+        mode,
         color: colorFor(dto),
         line: dto.line,
         alpha: 1,
+        category: dto.category,
+        dims,
+        geom: makePath(decodePolyline(dto.path)),
+        drawDist: 0,
+        legLo: 0,
+        legHi: 0,
       },
     });
   }

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { ageText, Live, statusWord, type Transport } from './live';
 import { distanceAt, effective } from './position';
-import { decodePolyline, makeSampler } from './polyline';
+import { decodePolyline } from './polyline';
+import { makePath, type PathGeom } from './path';
+import { dimsFor, trainLength } from './chain';
 
 // (lat 46.2, lon 6.1) -> (lat 46.2, lon 6.2), about 7.7 km, polyline precision 5.
 const PATH = '_m~xG_lfd@?_pR';
@@ -50,9 +52,12 @@ class FakeTransport implements Transport {
   }
 }
 
+const pose = (g: PathGeom, dist: number) => g.poseAt(dist, { lon: 0, lat: 0, bearing: 0 });
+const geom = () => makePath(decodePolyline(PATH));
+
 const expected = (distSec: number) => {
   const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
-  return makeSampler(decodePolyline(PATH))(distanceAt(effective(sched, undefined), distSec).dist);
+  return pose(geom(), distanceAt(effective(sched, undefined), distSec).dist);
 };
 
 let tr: FakeTransport;
@@ -85,6 +90,26 @@ describe('Live', () => {
     expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, color: '#ff8c42' });
   });
 
+  it('drawDist is the same for a trip at its terminus whatever the zoom', async () => {
+    tr.trips = [trip({ category: 'IC' })];
+    tr.now = T0 + 400;
+    vi.setSystemTime(new Date((T0 + 400) * 1000));
+    for (const zoom of [8, 12]) {
+      live = new Live(tr, () => Date.now());
+      live.setView(view, zoom);
+      await vi.advanceTimersByTimeAsync(300);
+      const v = live.vehicles(Date.now())[0];
+      const want = 7000 - trainLength(dimsFor('rail', 'IC')) / 2;
+      expect(v.drawDist).toBeCloseTo(want, 6);
+      expect(v.category).toBe('IC');
+      const p = pose(v.geom, v.drawDist);
+      expect(v.lon).toBeCloseTo(p.lon, 9);
+      expect(v.lat).toBeCloseTo(p.lat, 9);
+      expect(v.bearing).toBeCloseTo(p.bearing, 6);
+      live.destroy();
+    }
+  });
+
   describe('delay updates', () => {
     const DELAY: [number, number][] = [[0, 0], [60, 60], [60, 60]];
     const metres = (a: { lon: number; lat: number }, b: { lon: number; lat: number }) =>
@@ -109,7 +134,7 @@ describe('Live', () => {
       expect(moved).toBeGreaterThan(100);
       const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
       const eff = effective(sched, DELAY);
-      const want = makeSampler(decodePolyline(PATH))(distanceAt(eff, 100 + 6).dist);
+      const want = pose(geom(), distanceAt(eff, 100 + 6).dist);
       expect(prev.lon).toBeCloseTo(want.lon, 6);
       expect(prev.lat).toBeCloseTo(want.lat, 6);
     });
