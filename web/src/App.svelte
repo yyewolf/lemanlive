@@ -13,7 +13,9 @@
   let loadError = $state('');
   let ready = $state(false);
   let liveRef: Live | undefined;
-  const lastContact = () => liveRef?.lastContactAt() ?? 0;
+  // Debug hook only: pretend the server has been silent this many seconds.
+  let forcedSilence = $state(0);
+  const lastContact = () => (forcedSilence ? Date.now() - forcedSilence * 1000 : (liveRef?.lastContactAt() ?? 0));
 
   onMount(() => {
     const live = new Live({ fetchTrips, openStream }, Date.now);
@@ -37,6 +39,7 @@
       (window as unknown as Record<string, unknown>).__lemanlive = {
         vehicles: () => live.vehicles(Date.now()),
         status: () => status,
+        forceSilence: (seconds: number) => (forcedSilence = seconds),
         zoom: () => map.getZoom(),
       };
     }
@@ -85,7 +88,7 @@
 </script>
 
 <div class="map" bind:this={container} role="region" aria-label="Map of running public transport vehicles"></div>
-<StatusLine {status} {ready} {feeds} {lastContact} error={loadError} />
+<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} />
 
 <style>
   .map {

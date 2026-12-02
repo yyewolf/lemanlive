@@ -150,3 +150,25 @@ test('the panel says why when the timetable is not loaded', async ({ page }) => 
   await page.getByRole('button', { name: 'Timetable only' }).click({ timeout: 15_000 });
   await expect(page.getByRole('dialog').getByText('Timetable not loaded: download ch: Get: dial tcp: connect: connection refused')).toBeVisible();
 });
+
+// Bottom layout (576 px and up): the strip sits bottom-left, the attribution bottom-right.
+// The strip never reads "75 s ago" while reconnecting (that state starts after 60 s, so it reads "1 min ago");
+// 7200 s gives the widest text, "120 min ago".
+for (const [width, silence] of [576, 640, 768, 1024].flatMap((w) => [75, 7200].map((s) => [w, s] as const))) {
+  test(`the longest status text and the attribution do not overlap at ${width} px, ${silence} s silent`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${baseURL}/?debug=1`);
+    await expect(page.getByRole('button', { name: 'Timetable only' })).toBeVisible({ timeout: 10_000 });
+    await page.evaluate((s) => (window as any).__lemanlive.forceSilence(s), silence);
+    const strip = page.getByRole('button', { name: /^Reconnecting…/ });
+    await expect(strip).toBeVisible();
+    await expect(strip).toContainText(/Reconnecting… last update \d+ min ago/);
+    const attr = page.locator('.maplibregl-ctrl-attrib');
+    await expect(attr).toBeVisible();
+    const a = (await strip.boundingBox())!;
+    const b = (await attr.boundingBox())!;
+    expect(a.y + a.height).toBeGreaterThan(400); // really the bottom layout
+    const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+    expect(apart, `strip ${JSON.stringify(a)} attribution ${JSON.stringify(b)}`).toBe(true);
+  });
+}
