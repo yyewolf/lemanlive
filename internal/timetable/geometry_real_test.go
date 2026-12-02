@@ -2,6 +2,7 @@ package timetable
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"sort"
@@ -28,12 +29,13 @@ type recordedLeg struct {
 	a, b geo.Point
 	ks   railgraph.Kinds
 	res  railgraph.LegResult
+	pts  []geo.Point
 }
 
 func (rr *recordingRouter) Leg(a, b geo.Point, ks railgraph.Kinds) ([]geo.Point, railgraph.LegResult) {
 	pts, res := rr.r.Leg(a, b, ks)
 	rr.mu.Lock()
-	rr.legs = append(rr.legs, recordedLeg{a, b, ks, res})
+	rr.legs = append(rr.legs, recordedLeg{a, b, ks, res, pts})
 	rr.mu.Unlock()
 	return pts, res
 }
@@ -261,6 +263,7 @@ func TestGeometryReal(t *testing.T) {
 		t.Errorf("bus legs between Swiss stops routed %.1f%%, want more than 70%% (all legs: %.1f%%)", 100*bus, 100*share(all, railgraph.KindsFor(gtfs.ModeBus)))
 	}
 	logSwissFailures(t, "rail", fd, g, rr.legs, country, railKs)
+	logContinuity(t, fd, rr.legs)
 	if load > 5*time.Second {
 		t.Errorf("graph load took %s, want at most 5 s", load)
 	}
@@ -334,4 +337,195 @@ func nearestEdge(g *railgraph.Graph, p geo.Point, ks railgraph.Kinds) float64 {
 		}
 	}
 	return best
+}
+
+// modeNames lists the routed modes in log order.
+var modeNames = []struct {
+	name string
+	mode gtfs.Mode
+}{{"rail", gtfs.ModeRail}, {"tram", gtfs.ModeTram}, {"metro", gtfs.ModeMetro}, {"funicular", gtfs.ModeFunicular}, {"bus", gtfs.ModeBus}}
+
+// logContinuity logs, per mode over distinct paths, (a) interior stops whose
+// arriving routed leg ends more than 20 m from where the departing routed leg
+// starts, and (b) path vertices turning by more than 150 degrees that are not a
+// genuine reversal at a stop (the departing leg retraces the arriving one).
+func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
+	type lk struct {
+		a, b geo.Point
+		ks   railgraph.Kinds
+	}
+	routed := map[lk][]geo.Point{}
+	for _, l := range legs {
+		if l.res == railgraph.LegRouted && len(l.pts) > 0 {
+			routed[lk{l.a, l.b, l.ks}] = l.pts
+		}
+	}
+	pt := func(i uint32) geo.Point { return geo.Point{fd.Stops[i].Lon, fd.Stops[i].Lat} }
+	leg := func(tr *Trip, i int) []geo.Point { // leg from stop i to i+1, or nil
+		if i < 0 || i+1 >= len(tr.Stops) || tr.Stops[i].Stop == tr.Stops[i+1].Stop {
+			return nil
+		}
+		return routed[lk{pt(tr.Stops[i].Stop), pt(tr.Stops[i+1].Stop), railgraph.KindsFor(tr.Mode)}]
+	}
+	type gapEx struct {
+		name, mode string
+		gap        float64
+	}
+	type foldEx struct {
+		mode string
+		at   geo.Point
+		turn float64
+	}
+	type stat struct{ interior, gaps, folds, paths, foldPaths int }
+	stats := map[gtfs.Mode]*stat{}
+	var gaps []gapEx
+	var folds []foldEx
+	seen := map[*[2]float64]bool{}
+	for i := range fd.Trips {
+		tr := &fd.Trips[i]
+		if len(tr.Path) == 0 || seen[&tr.Path[0]] {
+			continue
+		}
+		seen[&tr.Path[0]] = true
+		mname := ""
+		for _, m := range modeNames {
+			if m.mode == tr.Mode {
+				mname = m.name
+			}
+		}
+		if mname == "" {
+			continue
+		}
+		st := stats[tr.Mode]
+		if st == nil {
+			st = &stat{}
+			stats[tr.Mode] = st
+		}
+		st.paths++
+		// (a) snap agreement.
+		for j := 1; j+1 < len(tr.Stops); j++ {
+			st.interior++
+			arr, dep := leg(tr, j-1), leg(tr, j)
+			if len(arr) == 0 || len(dep) == 0 {
+				continue
+			}
+			if d := geo.Haversine(arr[len(arr)-1], dep[0]); d > 20 {
+				st.gaps++
+				gaps = append(gaps, gapEx{fd.Stops[tr.Stops[j].Stop].Name, mname, d})
+			}
+		}
+		// (b) fold-backs. Path vertex of each stop: its Dist on the cumulative length.
+		cum := make([]float32, len(tr.Path))
+		var c float64
+		for k := 1; k < len(tr.Path); k++ {
+			c += geo.Haversine(tr.Path[k-1], tr.Path[k])
+			cum[k] = float32(c)
+		}
+		reversal := map[int]bool{} // path vertices at a stop whose departing leg retraces the arriving one
+		k := 0
+		for j := 1; j+1 < len(tr.Stops); j++ {
+			for k < len(cum)-1 && cum[k] < tr.Stops[j].Dist {
+				k++
+			}
+			if retraces(leg(tr, j-1), leg(tr, j)) || tr.Stops[j-1].Stop == tr.Stops[j+1].Stop {
+				for v := max(0, k-1); v <= min(len(cum)-1, k+1); v++ {
+					reversal[v] = true
+				}
+			}
+		}
+		hit := false
+		for v := 1; v+1 < len(tr.Path); v++ {
+			turn := turnAngle(tr.Path[v-1], tr.Path[v], tr.Path[v+1])
+			if turn > 150 && !reversal[v] {
+				st.folds++
+				hit = true
+				folds = append(folds, foldEx{mname, tr.Path[v], turn})
+			}
+		}
+		if hit {
+			st.foldPaths++
+		}
+	}
+	for _, m := range modeNames {
+		st := stats[m.mode]
+		if st == nil {
+			continue
+		}
+		t.Logf("continuity %-9s interior stops %d, arrival/departure gap > 20 m %d (%.2f%%); fold-back vertices %d in %d of %d paths (%.2f%%)",
+			m.name, st.interior, st.gaps, pct(st.gaps, st.interior), st.folds, st.foldPaths, st.paths, pct(st.foldPaths, st.paths))
+	}
+	sort.Slice(gaps, func(i, j int) bool { return gaps[i].gap > gaps[j].gap })
+	shownStops := map[string]bool{}
+	for _, g := range gaps {
+		if len(shownStops) == 15 {
+			break
+		}
+		if k := g.mode + "|" + g.name; !shownStops[k] {
+			shownStops[k] = true
+			t.Logf("  gap %6.0f m %-9s %q", g.gap, g.mode, g.name)
+		}
+	}
+	sort.Slice(folds, func(i, j int) bool {
+		if folds[i].at != folds[j].at {
+			return folds[i].at[0] < folds[j].at[0] || folds[i].at[0] == folds[j].at[0] && folds[i].at[1] < folds[j].at[1]
+		}
+		return folds[i].mode < folds[j].mode
+	})
+	// 15 examples on rail-kind modes, spread over the sorted list, then 5 on bus.
+	for _, bus := range []bool{false, true} {
+		var sel []foldEx
+		for _, f := range folds {
+			if (f.mode == "bus") == bus {
+				sel = append(sel, f)
+			}
+		}
+		n := 15
+		if bus {
+			n = 5
+		}
+		step := max(1, len(sel)/n)
+		for i, k := 0, 0; i < len(sel) && k < n; i, k = i+step, k+1 {
+			f := sel[i]
+			t.Logf("  fold-back %-9s at lat,lon %.5f,%.5f turn %.0f°", f.mode, f.at[1], f.at[0], f.turn)
+		}
+	}
+}
+
+func pct(a, b int) float64 {
+	if b == 0 {
+		return 0
+	}
+	return 100 * float64(a) / float64(b)
+}
+
+// turnAngle is the change of heading at b in degrees (0 straight on, 180 back).
+func turnAngle(a, b, c geo.Point) float64 {
+	cos := math.Cos(b[1] * math.Pi / 180)
+	x1, y1 := (b[0]-a[0])*cos, b[1]-a[1]
+	x2, y2 := (c[0]-b[0])*cos, c[1]-b[1]
+	h := math.Abs(math.Atan2(x1*y2-y1*x2, x1*x2+y1*y2)) * 180 / math.Pi
+	return h
+}
+
+// retraces reports whether the departing leg starts back along the arriving
+// one: its point about 30 m in lies within 10 m of the arriving leg.
+func retraces(arr, dep []geo.Point) bool {
+	if len(arr) < 2 || len(dep) < 2 {
+		return false
+	}
+	probe := dep[len(dep)-1]
+	var d float64
+	for k := 1; k < len(dep); k++ {
+		d += geo.Haversine(dep[k-1], dep[k])
+		if d >= 30 {
+			probe = dep[k]
+			break
+		}
+	}
+	for k := 1; k < len(arr); k++ {
+		if _, _, x := geo.Project(probe, arr[k-1], arr[k]); x < 10 {
+			return true
+		}
+	}
+	return false
 }
