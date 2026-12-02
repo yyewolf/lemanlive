@@ -11,7 +11,7 @@ import { bodyBoost, bodyMesh, glassMesh, kindFor, KINDS, VARIANTS, yawFor, type 
 import { lighten, parseHex, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
 import { offset } from './geo';
-import { lightFor, sunPosition } from './sun';
+import { FILL_DIRECTION, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_SCALE = 2.5;
 const GLOW_ALPHA = 0.18 * 255;
@@ -110,7 +110,6 @@ const SELECTED_LIGHTEN = 0.25;
 const GLASS: [number, number, number, number] = [22, 28, 38, 255];
 /** Length (metres) the unit-length mesh of each kind is shaped for; the instance scale stretches it to the real car. */
 const NOMINAL: Record<Kind, number> = { railcar: 24, tramcar: 14, bus: 12, boat: 48, small: 12 };
-const MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 24, specularColor: [40, 40, 40] as [number, number, number] };
 
 /** A car's place in its train: boats and single units are `single`; otherwise the first car is the head. */
 function variantOf(kind: Kind, index: number, cars: number): Variant {
@@ -253,8 +252,13 @@ export class Headlights {
 
   /** Shapes level: the glyph is `pixels` long and centred on the vehicle, so the nose is half of that ahead. */
   addShapes(vs: Vehicle[], metresPerPixel: number): void {
-    for (const v of vs) this.add(v.lon, v.lat, v.bearing, (lengthFor(v.mode) / 2) * metresPerPixel, Math.round(v.alpha * 255));
+    for (const v of vs) if (v.alpha >= 0.05) this.add(v.lon, v.lat, v.bearing, (lengthFor(v.mode) / 2) * metresPerPixel, Math.round(v.alpha * 255));
   }
+}
+
+/** Ground metres per screen pixel at a zoom and latitude (512 px tiles). */
+export function metresPerPixel(zoom: number, lat: number): number {
+  return (78271.517 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
 }
 
 /** The vehicles that carry a line label. `data` is a new array (and `version` rises) only when the set or its order
@@ -395,8 +399,12 @@ export class Vehicles {
   // effect hands the same objects to every layer each draw)
   private ambientLight = new AmbientLight({ color: [255, 255, 255], intensity: 1 });
   private sunLight = new DirectionalLight({ color: SUN_COLOR, intensity: 1, direction: [0, 0, -1] });
-  private lighting = new LightingEffect({ ambient: this.ambientLight, sun: this.sunLight });
+  // a fixed fill light from above that takes over as the sun goes down
+  private fillLight = new DirectionalLight({ color: SUN_COLOR, intensity: 0, direction: FILL_DIRECTION });
+  private lighting = new LightingEffect({ ambient: this.ambientLight, sun: this.sunLight, fill: this.fillLight });
   private sunMinute = NaN;
+  private sunLon = NaN;
+  private sunLat = NaN;
   private night = false;
   private lamps = new Headlights();
 
@@ -406,18 +414,22 @@ export class Vehicles {
     this.inkRing = [...this.ink, 255];
   }
 
-  /** Lights the 3D models from the sun over the map centre at `utcMs`; recomputed at most once per minute. */
+  /** Lights the 3D models from the sun over the map centre at `utcMs`; recomputed at most once per minute, or sooner
+   *  when the centre has moved more than a degree. */
   setSun(utcMs: number): void {
     const minute = Math.floor(utcMs / 60000);
-    if (minute === this.sunMinute) return;
-    this.sunMinute = minute;
     const c = this.map.getCenter();
+    if (minute === this.sunMinute && Math.abs(c.lng - this.sunLon) <= 1 && Math.abs(c.lat - this.sunLat) <= 1) return;
+    this.sunMinute = minute;
+    this.sunLon = c.lng;
+    this.sunLat = c.lat;
     const light = lightFor(sunPosition(utcMs, c.lat, c.lng));
     this.sunLight.direction[0] = light.direction[0];
     this.sunLight.direction[1] = light.direction[1];
     this.sunLight.direction[2] = light.direction[2];
     this.sunLight.intensity = light.sunIntensity;
     this.ambientLight.intensity = light.ambient;
+    this.fillLight.intensity = light.fillIntensity;
     this.night = light.night;
   }
 
@@ -580,7 +592,7 @@ export class Vehicles {
       for (const set of this.sets) if (set.variant === 'head' || set.variant === 'single') lamps.addCars(set.cars);
     } else {
       const lat = this.map.getCenter().lat;
-      lamps.addShapes(vs, (78271.517 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom); // 512 px tiles
+      lamps.addShapes(vs, metresPerPixel(zoom, lat));
     }
     if (lamps.count === 0) return [];
     return [

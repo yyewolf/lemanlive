@@ -3,7 +3,7 @@ import type { Vehicle } from './live';
 import { makePath } from './path';
 import { dimsFor, drawDistance, trainLength } from './chain';
 import { pickNearest } from './pick';
-import { CarBuffers, fillCandidates, Headlights, Labels, Vehicles, VehicleBuffers } from './vehicles';
+import { CarBuffers, fillCandidates, Headlights, Labels, metresPerPixel, Vehicles, VehicleBuffers } from './vehicles';
 
 // the overlay records the layers it is given, so a test can read the props deck would receive
 const given: { layers: { id: string; props: Record<string, unknown> }[] }[] = [];
@@ -348,5 +348,74 @@ describe('Headlights', () => {
     lamps.clear();
     lamps.add(6, 46, 0, 1, 255);
     expect(lamps.positions).toBe(p);
+  });
+});
+
+describe('Headlights on shapes', () => {
+  it('places the pair half a glyph ahead, converted from pixels, and skips faded vehicles', () => {
+    const lat = 46.5;
+    const zoom = 13;
+    const mpp = metresPerPixel(zoom, lat);
+    expect(mpp).toBeCloseTo((78271.517 * Math.cos((lat * Math.PI) / 180)) / 8192, 9);
+    const lamps = new Headlights();
+    const east = { id: 'e', lon: 6.6, lat, bearing: 90, mode: 'rail', alpha: 1 } as Vehicle;
+    const gone = { ...east, id: 'g', alpha: 0.04 } as Vehicle;
+    lamps.addShapes([gone, east], mpp);
+    expect(lamps.count).toBe(2); // rail glyph is 28 px: 14 px ahead
+    const ahead = (14 * mpp) / (111195.0802 * Math.cos((lat * Math.PI) / 180));
+    expect(lamps.positions[0]).toBeCloseTo(6.6 + ahead, 7);
+    expect(lamps.positions[3]).toBeCloseTo(6.6 + ahead, 7);
+    expect(lamps.positions[1] - lamps.positions[4]).toBeCloseTo(1.6 / 111195.0802, 7); // east-facing: right is south, first lamp on the left
+  });
+});
+
+describe('Vehicles.setSun', () => {
+  const make = () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const centre = { lng: 6.14, lat: 46.2 };
+    const getCenter = vi.fn(() => centre);
+    const vehicles = new Vehicles({ addControl: () => {}, getCenter } as never);
+    vi.unstubAllGlobals();
+    const lights = vehicles as unknown as { sunLight: { direction: number[]; intensity: number }; ambientLight: { intensity: number }; fillLight: object };
+    return { vehicles, centre, lights };
+  };
+  const noon = Date.UTC(2026, 5, 21, 11, 37);
+
+  it('recomputes at most once per minute and mutates the same light objects', () => {
+    const { vehicles, lights } = make();
+    const { sunLight, ambientLight, fillLight } = lights;
+    const direction = sunLight.direction;
+    vehicles.setSun(noon);
+    const first = [...direction];
+    expect(first[2]).toBeLessThan(-0.9); // sun high: light travels down
+    expect(sunLight.intensity).toBeCloseTo(1.25, 6);
+    vehicles.setSun(noon + 20_000); // same minute: untouched even if the light were changed
+    sunLight.intensity = 0.123;
+    vehicles.setSun(noon + 40_000);
+    expect(sunLight.intensity).toBe(0.123);
+    vehicles.setSun(noon + 60_000 * 600); // ten hours later: night
+    expect(sunLight.intensity).toBe(0);
+    expect(ambientLight.intensity).toBeCloseTo(1.12, 6);
+    expect(lights.sunLight).toBe(sunLight);
+    expect(lights.sunLight.direction).toBe(direction);
+    expect(lights.ambientLight).toBe(ambientLight);
+    expect(lights.fillLight).toBe(fillLight);
+  });
+
+  it('recomputes within the same minute when the map centre moves by more than a degree', () => {
+    const { vehicles, centre, lights } = make();
+    vehicles.setSun(noon);
+    lights.sunLight.intensity = 0.123;
+    centre.lng += 0.5;
+    vehicles.setSun(noon);
+    expect(lights.sunLight.intensity).toBe(0.123);
+    centre.lng += 1;
+    vehicles.setSun(noon);
+    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    lights.sunLight.intensity = 0.123;
+    centre.lat -= 1.5;
+    vehicles.setSun(noon);
+    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
   });
 });

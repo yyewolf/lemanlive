@@ -494,3 +494,35 @@ test('sun lighting and headlights: day, dusk and night screenshots of a train', 
   await shot('2026-12-02T16:40:00+01:00', 'light-dusk');
   await shot('2026-12-02T18:30:00+01:00', 'light-night');
 });
+
+test('night legibility: operator colours side by side after dark', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  const kx = 111195.0802 * Math.cos((c.lat * Math.PI) / 180);
+  await page.evaluate(
+    ([c, kx]) => {
+      const l = (window as any).__lemanlive;
+      const row = (n: number) => {
+        const y = c.lat + (80 + n * 14) / 111195.0802;
+        return [[c.lon, y], [c.lon + 300 / kx, y]];
+      };
+      l.inject({ id: 'n-sbb', mode: 'rail', category: 'IC', line: 'IC9', operator: 'SBB', path: row(0), mid: 200 });
+      l.inject({ id: 'n-tpg', mode: 'tram', category: 'T', line: '15', operator: 'TPG', path: row(1), mid: 200 });
+      l.inject({ id: 'n-lex', mode: 'rail', category: 'S', line: 'L1', operator: 'Léman Express', path: row(2), mid: 200 });
+      l.inject({ id: 'n-sncf', mode: 'rail', category: 'TER', line: 'TER', operator: 'SNCF', path: row(3), mid: 200 });
+      l.inject({ id: 'n-bus', mode: 'bus', category: 'B', line: '3', operator: 'TPG', path: row(4), mid: 200 });
+      l.camera({ lon: c.lon + 200 / kx, lat: c.lat + 108 / 111195.0802, zoom: 18, pitch: 55, bearing: 330 });
+      l.setTime('2026-12-02T23:00:00+01:00');
+    },
+    [c, kx] as const,
+  );
+  await page.waitForTimeout(2500);
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/light-night-mixed.png') });
+});

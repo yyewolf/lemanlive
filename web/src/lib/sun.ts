@@ -35,26 +35,62 @@ export function sunPosition(utcMs: number, lat: number, lon: number): { azimuth:
   return { azimuth: (azimuth * DEG + 180 + 360) % 360, altitude: altitude * DEG };
 }
 
-export type Light = { direction: [number, number, number]; sunIntensity: number; ambient: number; night: boolean };
+export type Light = {
+  direction: [number, number, number];
+  sunIntensity: number;
+  ambient: number;
+  fillIntensity: number;
+  night: boolean;
+};
 
-/** Rounded to 1e-9 and never -0, so a due-south sun gives exactly 0 east. */
-const clean = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
+/** Phong material of the vehicle meshes; the layer and the brightness tests both read it. */
+export const MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 24, specularColor: [40, 40, 40] as [number, number, number] };
+
+/** Direction the fixed fill light travels (east, north, up): from above and slightly from the east. */
+export const FILL_DIRECTION: [number, number, number] = (() => {
+  const v = [-0.35, 0, -0.94];
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / n, v[1] / n, v[2] / n];
+})();
 
 const smooth = (x: number) => {
   const k = Math.min(1, Math.max(0, x));
   return k * k * (3 - 2 * k);
 };
 
+/** Rounded to 1e-9 and never -0, so a due-south sun gives exactly 0 east. */
+const clean = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
+
+/** Light intensities by sun altitude (degrees). The sun fades in over 0..12, and a fixed fill light plus a higher ambient
+ *  take over as the sun goes down (full at -6 and below), so body colours stay readable at night. All continuous. */
+export function brightness(altitude: number): { ambient: number; sun: number; fill: number } {
+  const k = smooth((altitude + 6) / 18); // 0 at night, 1 in full day
+  return {
+    ambient: 1.12 - 0.12 * k,
+    sun: altitude <= 0 ? 0 : 1.25 * smooth(altitude / 12),
+    fill: 0.35 * (1 - k),
+  };
+}
+
 /** Deck lighting for a sun position. `direction` is the way the light travels (east, north, up): minus the unit vector
- *  toward the sun. Daylight fades in between -6 and 12 degrees; ambient never reaches zero so night shapes stay readable. */
+ *  toward the sun. */
 export function lightFor(sun: { azimuth: number; altitude: number }): Light {
   const az = sun.azimuth * RAD;
   const alt = sun.altitude * RAD;
-  const k = smooth((sun.altitude - NIGHT_BELOW) / 18);
+  const b = brightness(sun.altitude);
   return {
     direction: [-Math.sin(az) * Math.cos(alt), -Math.cos(az) * Math.cos(alt), -Math.sin(alt)].map(clean) as [number, number, number],
-    sunIntensity: sun.altitude <= 0 ? 0 : 1.25 * smooth(sun.altitude / 12),
-    ambient: 0.55 + 0.45 * k,
+    sunIntensity: b.sun,
+    ambient: b.ambient,
+    fillIntensity: b.fill,
     night: sun.altitude < NIGHT_BELOW,
   };
+}
+
+/** What the material makes of a face with unit `normal` under the sun at `sunDirection` (travel direction): ambient term
+ *  plus diffuse times the clamped cosine per light, as a multiple of the base colour. Specular is left out. */
+export function faceMultiplier(altitude: number, normal: [number, number, number], sunDirection: [number, number, number]): number {
+  const b = brightness(altitude);
+  const lit = (d: [number, number, number]) => Math.max(0, -(normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2]));
+  return MATERIAL.ambient * b.ambient + MATERIAL.diffuse * (b.sun * lit(sunDirection) + b.fill * lit(FILL_DIRECTION));
 }
