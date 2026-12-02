@@ -405,3 +405,25 @@ func TestStore_SetClockPicksServiceDays(t *testing.T) {
 		t.Errorf("t_x on 2026-12-05 not loaded; %d trips", len(s.Snapshot().Trips))
 	}
 }
+
+func TestStore_CacheWriteFailureKeepsSnapshot(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	s := NewStore(dir)
+	// a directory where the cache file goes makes the rename fail
+	if err := os.Mkdir(filepath.Join(dir, "snapshot.gob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "snapshot.gob", "x"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatalf("Rebuild returned %v, want nil: the snapshot is good", err)
+	}
+	if len(s.Snapshot().Trips) == 0 {
+		t.Error("snapshot discarded after cache write failure")
+	}
+	if msg, _ := s.LastError(); msg == "" {
+		t.Error("cache write failure not recorded in LastError")
+	}
+}

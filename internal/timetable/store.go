@@ -103,15 +103,13 @@ func (s *Store) swap(snap *Snapshot) {
 func (s *Store) cachePath() string { return filepath.Join(s.cacheDir, "snapshot.gob") }
 
 // Rebuild downloads (when changed) and builds every feed for yesterday, today
-// and tomorrow, writes the cache file, then swaps the snapshot in. On failure
-// the current snapshot stays and LastError is set.
+// and tomorrow, swaps the snapshot in, then writes the cache file. If the build fails the
+// current snapshot stays and LastError is set; if only the cache write fails
+// the new snapshot is kept, the error is recorded and nil is returned.
 func (s *Store) Rebuild(ctx context.Context, cfgs []FeedConfig, now time.Time) error {
 	s.rebuildMu.Lock()
 	defer s.rebuildMu.Unlock()
 	snap, err := s.build(ctx, cfgs, now)
-	if err == nil {
-		err = writeCache(s.cachePath(), snap)
-	}
 	if err != nil {
 		s.setError(err)
 		return err
@@ -120,6 +118,12 @@ func (s *Store) Rebuild(ctx context.Context, cfgs []FeedConfig, now time.Time) e
 	s.lastErr, s.lastAt = "", time.Time{}
 	s.mu.Unlock()
 	s.swap(snap)
+	// The snapshot is good even when it cannot be cached: a full disk must not
+	// throw it away or trigger hourly rebuilds.
+	if err := writeCache(s.cachePath(), snap); err != nil {
+		slog.Warn("snapshot cache not written", "err", err)
+		s.setError(err)
+	}
 	snap = nil
 	debug.FreeOSMemory() // the old snapshot is garbage now; give it back
 	return nil
