@@ -372,7 +372,7 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 		gap        float64
 	}
 	type foldEx struct {
-		mode string
+		mode, leg string
 		at   geo.Point
 		turn float64
 	}
@@ -446,7 +446,9 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 					st.foldsAtStop++
 				}
 				hit = true
-				folds = append(folds, foldEx{mname, tr.Path[v], turn})
+				j := sort.Search(len(tr.Stops), func(j int) bool { return tr.Stops[j].Dist > cum[v] })
+				leg := fd.Stops[tr.Stops[max(0, j-1)].Stop].Name + " -> " + fd.Stops[tr.Stops[min(len(tr.Stops)-1, j)].Stop].Name
+				folds = append(folds, foldEx{mname, leg, tr.Path[v], turn})
 			}
 		}
 		if hit {
@@ -493,7 +495,7 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 		step := max(1, len(sel)/n)
 		for i, k := 0, 0; i < len(sel) && k < n; i, k = i+step, k+1 {
 			f := sel[i]
-			t.Logf("  fold-back %-9s at lat,lon %.5f,%.5f turn %.0f°", f.mode, f.at[1], f.at[0], f.turn)
+			t.Logf("  fold-back %-9s at lat,lon %.5f,%.5f turn %.0f° on %s", f.mode, f.at[1], f.at[0], f.turn, f.leg)
 		}
 	}
 }

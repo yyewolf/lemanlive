@@ -313,22 +313,24 @@ func TestLeg_SameEdgeReversedOrder(t *testing.T) {
 func m(x, y float64) geo.Point { return geo.Point{6.0 + x/76541.6423, 46.5 + y/111195.0802} }
 
 func TestLeg_FarTargetSnapKeepsHeuristicAdmissible(t *testing.T) {
-	// Target b is 145 m (radius is 150) off edge n1-n2 and only that edge is
-	// within the radius; it snaps 50 m from n2 and 150 m from n1. Haversine
-	// from n2 to b is 153 m, 103 m above the true remaining cost, while n1
-	// (209 m) is overestimated by less. A heuristic that overestimates expands
-	// n1 first, finds S -> n1 (100 m) plus 150 m and prunes the optimal
-	// S -> n2 (175 m) plus 50 m. Both routes carry the same target snap penalty
-	// (2 x 145 m), so the heuristic |n b| + minSnap (298 m at n2 against a true
-	// 340 m) stays below the penalised remaining cost and the optimum holds.
-	pts := []geo.Point{m(48.4, -300), m(48.4, -87.5), m(0, 0), m(200, 0)}
+	// Target b is 145 m (radius is 150) off edge n2-n3 and only that edge is
+	// within the radius; it snaps 150 m from n2 and 50 m from n3. From S the
+	// track runs 290 m north to n1, then 504 m to n2 or 564 m to n3 (turns at
+	// n2 and n3 are 85 and 118 degrees, both legal for rail). Plain haversine
+	// overestimates the rest at n3 (153 m against 50 m) more than at n2 (209 m
+	// against 150 m), so it settles n2 first (f 1002 against 1006), finds
+	// 944 m via n2 and prunes the optimal 904 m via n3. Both routes carry the
+	// same target snap penalty (2 x 145 m); the heuristic |n b| + minSnap (298 m
+	// at n3 against a true 340 m, 354 m at n2 against 440 m) stays below the
+	// penalised remaining cost, so the optimum holds.
+	pts := []geo.Point{m(-60, -800), m(-60, -500), m(0, 0), m(200, 0)}
 	g := mkGraph(pts, []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {1, 3, KindRail, false}, {2, 3, KindRail, false}})
-	a, b := m(48.4, -290), m(150, 145)
+	a, b := m(-60, -790), m(150, 145)
 	got, res := NewRouter(g).Leg(a, b, KindRail)
 	if res != LegRouted {
 		t.Fatal(res)
 	}
-	want := geo.Haversine(m(48.4, -290), pts[1]) + geo.Haversine(pts[1], pts[3]) + 50
+	want := geo.Haversine(a, pts[1]) + geo.Haversine(pts[1], pts[3]) + 50
 	if l := pathLen(got); l > want+2 {
 		t.Fatalf("path %.1f m, optimal %.1f m", l, want)
 	}
@@ -445,5 +447,48 @@ func TestLeg_CutOffUsesPlainLength(t *testing.T) {
 		if l := pathLen(got); res != LegRouted || l < 94 || l > 101 {
 			t.Fatal(split, res, pathLen(got))
 		}
+	}
+}
+
+// yJunction: a stem from the south reaches J at the origin; a branch leaves J
+// south-west to K, a 143-degree turn from the stem. extra adds nodes/edges
+// (node indices continue at 3).
+func yJunction(k Kinds, extraPts []geo.Point, extra [][2]uint32) *Graph {
+	pts := append([]geo.Point{m(0, -500), m(0, 0), m(-300, -400)}, extraPts...)
+	edges := []EdgeIn{{0, 1, k, false}, {1, 2, k, false}}
+	for _, e := range extra {
+		edges = append(edges, EdgeIn{e[0], e[1], k, false})
+	}
+	return mkGraph(pts, edges)
+}
+
+// Stops for yJunction: a on the stem 100 m before J (64 m from the branch,
+// outside the 60 m tram radius), b on the branch 400 m from J.
+var yA, yB = m(5, -100), m(-237, -324)
+
+func TestLeg_RailAvoidsAcuteTurn(t *testing.T) {
+	if _, res := NewRouter(yJunction(KindTram, nil, nil)).Leg(yA, yB, KindTram); res == LegRouted {
+		t.Fatal("tram took the acute turn at J")
+	}
+	pts, res := NewRouter(yJunction(KindBus, nil, nil)).Leg(yA, yB, KindBus)
+	if want := 100 + 400.0; res != LegRouted || math.Abs(pathLen(pts)-want) > 2 {
+		t.Fatal("bus", res, pathLen(pts), want)
+	}
+
+	// a balloon loop north of J: J-N, N-L1-L2-L3-N, no turn above 90 degrees
+	loop := []geo.Point{m(0, 20), m(20, 40), m(0, 60), m(-20, 40)}
+	g := yJunction(KindTram, loop, [][2]uint32{{1, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 3}})
+	pts, res = NewRouter(g).Leg(yA, yB, KindTram)
+	if want := 100 + 20 + 4*math.Hypot(20, 20) + 20 + 400; res != LegRouted || math.Abs(pathLen(pts)-want) > 3 {
+		t.Fatal("balloon", res, pathLen(pts), want)
+	}
+}
+
+func TestLeg_RailTurnsBackAtDeadEnd(t *testing.T) {
+	// a dead-end spur continues north from J to D: reverse there, then take the branch
+	g := yJunction(KindTram, []geo.Point{m(0, 50)}, [][2]uint32{{1, 3}})
+	pts, res := NewRouter(g).Leg(yA, yB, KindTram)
+	if want := 100 + 50 + 50 + 400.0; res != LegRouted || math.Abs(pathLen(pts)-want) > 2 {
+		t.Fatal(res, pathLen(pts), want)
 	}
 }

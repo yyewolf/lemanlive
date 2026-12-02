@@ -11,7 +11,8 @@ import (
 )
 
 // maxRouteWorkers caps the goroutines that route legs. Each one holds router
-// scratch of 16 bytes per graph node (about 40 MB on the Swiss graph), and
+// scratch of 12 bytes per search state, a state being a node for bus and a
+// directed edge for rail (about 54 MB on the Swiss graph's 4.5 million), and
 // the GC lets the heap grow to twice what is live, so each worker costs about
 // 80 MB of peak for a few seconds saved (3 s on 12 workers, 6 s on 2).
 const maxRouteWorkers = 2

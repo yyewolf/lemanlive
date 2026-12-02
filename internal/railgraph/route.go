@@ -56,44 +56,67 @@ const (
 )
 
 // Router finds paths between stops over a Graph. It is safe for concurrent use.
+// It keeps one scratch per concurrent caller it has seen, for its lifetime: a
+// sync.Pool would drop them at each GC and reallocate tens of MB per search
+// burst, which showed as hundreds of MB of extra peak heap during a rebuild.
 type Router struct {
 	g       *Graph
-	pool    sync.Pool
-	visited atomic.Int64 // nodes settled by all searches so far
+	mu      sync.Mutex
+	free    []*scratch
+	visited atomic.Int64 // states settled by all searches so far
 }
 
 // NewRouter returns a Router over g.
 func NewRouter(g *Graph) *Router {
-	r := &Router{g: g}
-	r.pool.New = func() any {
-		n := len(g.Lat)
-		return &scratch{seen: make([]uint32, n), done: make([]uint32, n), dist: make([]float32, n), prev: make([]uint32, n)}
+	return &Router{g: g}
+}
+
+func (r *Router) getScratch() *scratch {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := len(r.free); n > 0 {
+		s := r.free[n-1]
+		r.free = r.free[:n-1]
+		return s
 	}
-	return r
+	// Bus searches run on nodes, rail searches on directed edges (see Leg).
+	n := max(len(r.g.Lat), len(r.g.To))
+	return &scratch{stamp: make([]uint32, n), dist: make([]float32, n), prev: make([]uint32, n)}
+}
+
+func (r *Router) putScratch(s *scratch) {
+	r.mu.Lock()
+	r.free = append(r.free, s)
+	r.mu.Unlock()
 }
 
 const noPrev = math.MaxUint32
 
+// maxTurn is the sharpest change of heading, in degrees, a rail search takes
+// at a node; turning back is only allowed at a dead end.
+const maxTurn = 120
+
 type heapItem struct {
-	f float32
-	n uint32
+	f    float32
+	n    uint32 // search state
+	from uint32 // node before the state's node (edge states only)
 }
 
-// scratch holds per-search arrays, valid where the stamp equals gen.
+// scratch holds per-search arrays of 12 bytes per state. A state's dist and
+// prev are valid when its stamp is gen (reached) or gen+1 (settled).
 type scratch struct {
-	seen, done []uint32
-	dist       []float32
-	prev       []uint32
-	gen        uint32
-	heap       []heapItem
+	stamp []uint32
+	dist  []float32
+	prev  []uint32
+	gen   uint32
+	heap  []heapItem
 }
 
 func (s *scratch) reset() {
-	s.gen++
-	if s.gen == 0 { // wrapped: stamps are ambiguous, clear once
-		clear(s.seen)
-		clear(s.done)
-		s.gen = 1
+	s.gen += 2
+	if s.gen >= math.MaxUint32-1 { // about to wrap: stamps are ambiguous, clear once
+		clear(s.stamp)
+		s.gen = 2
 	}
 	s.heap = s.heap[:0]
 }
@@ -139,17 +162,19 @@ func (s *scratch) pop() heapItem {
 // offset. The penalty only steers the choice; the cut-offs use plain length.
 const snapPenalty = 2
 
-// seed is a search start: the node reached by leaving a source candidate.
+// seed is a search start: the state reached by leaving a source candidate.
 type seed struct {
-	node uint32
-	src  int
-	cost float32 // along-edge length to node plus the source snap penalty
+	state, from uint32
+	src         int
+	cost        float32 // along-edge length to the state's node plus the source snap penalty
 }
 
 // Leg returns the path from a to b over edges whose Kind&ks != 0, starting at
 // the projection of a and ending at the projection of b (a and b themselves are
 // not included). Among the candidate snaps it picks the route of least length
-// plus snapPenalty times both stop-to-edge offsets. Consecutive points are
+// plus snapPenalty times both stop-to-edge offsets. A route over rail kinds
+// (ks without KindBus) never turns by more than maxTurn degrees at a node and
+// turns back only at a dead end. Consecutive points are
 // never equal: a zero-length leg is the one projected point. On anything but
 // LegRouted, pts is nil and the caller draws a straight line.
 func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
@@ -190,38 +215,60 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	// above this cannot become a path of plain length 3*straight + 2*radius.
 	bound := 3*straight + 2*radius + 2*snapPenalty*radius
 
-	s := r.pool.Get().(*scratch)
-	defer r.pool.Put(s)
+	// Rail searches run on directed edges (state e = standing on To[e] having
+	// come along e) so the turn at each node is known; bus searches run on
+	// nodes. Both index the same scratch arrays.
+	turns := ks&KindBus == 0
+	node := func(st uint32) uint32 {
+		if turns {
+			return g.To[st]
+		}
+		return st
+	}
+
+	s := r.getScratch()
+	defer r.putScratch(s)
 	s.reset()
 
-	relax := func(n uint32, cost float32, prev uint32) {
-		if s.seen[n] == s.gen && cost >= s.dist[n] {
+	relax := func(st uint32, cost float32, prev, from uint32) {
+		if s.stamp[st] == s.gen && cost >= s.dist[st] {
 			return
 		}
-		s.seen[n], s.dist[n], s.prev[n] = s.gen, cost, prev
-		s.push(heapItem{cost + h(n), n})
+		s.stamp[st], s.dist[st], s.prev[st] = s.gen, cost, prev
+		s.push(heapItem{cost + h(node(st)), st, from})
 	}
 	var seeds []seed
 	for i, c := range srcs {
 		l := float64(g.Len[c.E])
 		pen := snapPenalty * c.Dist
 		if c.Fwd {
-			seeds = append(seeds, seed{c.To, i, float32((1-c.T)*l + pen)})
+			st := c.To
+			if turns {
+				st = c.E
+			}
+			seeds = append(seeds, seed{st, c.From, i, float32((1-c.T)*l + pen)})
 		}
 		if c.Bwd {
-			seeds = append(seeds, seed{c.From, i, float32(c.T*l + pen)})
+			st := c.From
+			if turns {
+				st, _ = g.edgeBetween(c.To, c.From) // exists: Bwd was read from it
+			}
+			seeds = append(seeds, seed{st, c.To, i, float32(c.T*l + pen)})
 		}
 	}
 	for _, sd := range seeds {
-		relax(sd.node, sd.cost, noPrev)
+		relax(sd.state, sd.cost, noPrev, sd.from)
+	}
+	turnOK := func(p, n, q uint32) bool {
+		return !turns || g.turnOK(p, n, q, ks)
 	}
 
-	bestNode, bestDst := uint32(0), -1
+	bestState, bestDst := uint32(0), -1
 	boundHit := false
 	var settled int64
 	for len(s.heap) > 0 {
 		it := s.pop()
-		if s.done[it.n] == s.gen {
+		if s.stamp[it.n] == s.gen+1 {
 			continue
 		}
 		if float64(it.f) > bound {
@@ -231,20 +278,20 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		if it.f >= best {
 			break
 		}
-		n := it.n
-		s.done[n] = s.gen
+		st, n := it.n, node(it.n)
+		s.stamp[st] = s.gen + 1
 		settled++
 		for j, d := range dsts { // finishing here means entering the target edge from this node
 			l := float64(g.Len[d.E])
 			pen := snapPenalty * d.Dist
-			if d.Fwd && d.From == n {
-				if c := s.dist[n] + float32(d.T*l+pen); c < best {
-					best, bestNode, bestDst = c, n, j
+			if d.Fwd && d.From == n && turnOK(it.from, n, d.To) {
+				if c := s.dist[st] + float32(d.T*l+pen); c < best {
+					best, bestState, bestDst = c, st, j
 				}
 			}
-			if d.Bwd && d.To == n {
-				if c := s.dist[n] + float32((1-d.T)*l+pen); c < best {
-					best, bestNode, bestDst = c, n, j
+			if d.Bwd && d.To == n && turnOK(it.from, n, d.From) {
+				if c := s.dist[st] + float32((1-d.T)*l+pen); c < best {
+					best, bestState, bestDst = c, st, j
 				}
 			}
 		}
@@ -252,8 +299,13 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			if g.Kind[e]&ks == 0 {
 				continue
 			}
-			if m := g.To[e]; s.done[m] != s.gen {
-				relax(m, s.dist[n]+g.Len[e], n)
+			m := g.To[e]
+			next := m
+			if turns {
+				next = e
+			}
+			if s.stamp[next] != s.gen+1 && turnOK(it.from, n, m) {
+				relax(next, s.dist[st]+g.Len[e], st, n)
 			}
 		}
 	}
@@ -269,18 +321,18 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		return nil, LegNoPath
 	}
 
-	// Walk back from the target node to the seed that started the path.
-	var nodes []uint32
-	for n := bestNode; ; n = s.prev[n] {
-		nodes = append(nodes, n)
-		if s.prev[n] == noPrev {
+	// Walk back from the target state to the seed that started the path.
+	var states []uint32
+	for st := bestState; ; st = s.prev[st] {
+		states = append(states, st)
+		if s.prev[st] == noPrev {
 			break
 		}
 	}
-	start := nodes[len(nodes)-1]
+	start := states[len(states)-1]
 	src, srcCost := -1, float32(math.Inf(1))
 	for _, sd := range seeds {
-		if sd.node == start && sd.cost < srcCost {
+		if sd.state == start && sd.cost < srcCost {
 			src, srcCost = sd.src, sd.cost
 		}
 	}
@@ -289,11 +341,31 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		return nil, LegTooLong
 	}
 	pts = append(pts, srcs[src].Q)
-	for i := len(nodes) - 1; i >= 0; i-- {
-		pts = append(pts, g.Point(nodes[i]))
+	for i := len(states) - 1; i >= 0; i-- {
+		pts = append(pts, g.Point(node(states[i])))
 	}
 	pts = append(pts, dsts[bestDst].Q)
 	return dedupePoints(pts), LegRouted
+}
+
+// turnOK reports whether a rail route may go p -> n -> q: a change of heading
+// of at most maxTurn degrees, or straight back (q == p) when n has no other
+// edge of kinds ks (a dead end).
+func (g *Graph) turnOK(p, n, q uint32, ks Kinds) bool {
+	if q == p {
+		for e := g.Off[n]; e < g.Off[n+1]; e++ {
+			if g.Kind[e]&ks != 0 && g.To[e] != p {
+				return false
+			}
+		}
+		return true
+	}
+	a, b, c := g.Point(p), g.Point(n), g.Point(q)
+	cos := math.Cos(b[1] * math.Pi / 180)
+	x1, y1 := (b[0]-a[0])*cos, b[1]-a[1]
+	x2, y2 := (c[0]-b[0])*cos, c[1]-b[1]
+	turn := math.Abs(math.Atan2(x1*y2-y1*x2, x1*x2+y1*y2)) * 180 / math.Pi
+	return turn <= maxTurn
 }
 
 // sameComponent drops candidates whose component no candidate on the other
