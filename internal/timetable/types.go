@@ -34,7 +34,7 @@ type Trip struct {
 	Color      string // "#rrggbb" from route_color, or "" (frontend picks by mode)
 	Mode       gtfs.Mode
 	Stops      []StopTime
-	Path       [][2]float64 // [lon, lat]; one point per stop in this plan
+	Path       [][2]float64 // [lon, lat]; routed polyline; every stop lies on it at StopTime.Dist
 	Start, End int64        // unix seconds, scheduled first Dep and last Arr
 	BBox       [4]float64   // minLon, minLat, maxLon, maxLat
 }
@@ -45,6 +45,7 @@ type FeedInfo struct {
 	Built                 time.Time
 	Trips                 int
 	Skipped               map[string]int // reason -> count
+	Geometry              map[string]int // leg outcome -> count
 }
 
 type FeedData struct {
