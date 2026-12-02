@@ -48,7 +48,7 @@ curl -LO https://download.geofabrik.de/europe/france/rhone-alpes-latest.osm.pbf
 make graph PBF="switzerland-latest.osm.pbf rhone-alpes-latest.osm.pbf"
 ```
 
-The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. Run time and memory: to be measured (Task 8). Use the full France extract (5.1 GB) only once French feeds are added.
+The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. Measured with the two extracts above on a 12-core machine: the build takes about 27 s and peaks at about 0.8 GB of RAM, the file is 42 MB (2.5 million nodes, 4.5 million edges), and loading it at server start takes 1 to 2 s. Routing every trip of the Swiss feed adds about 3 s to a timetable rebuild (13 to 20 s without the graph, 17 to 21 s with it) and about 1.2 GB to its peak heap; the whole server peaked at 3.2 GB of resident memory during that rebuild. A `/api/trips` response for the Geneva area (`bbox=6.0,46.1,6.4,46.3&zoom=12`, 08:00) is about 760 KB gzipped (1.9 MB raw, 1423 trips, 361 distinct paths). Use the full France extract (5.1 GB) only once French feeds are added.
 
 The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. It notices that the cached snapshot was routed with a different graph (or none), serves that snapshot at once and re-routes in the background; the new routes appear when that rebuild finishes. Later rebuilds (daily at 03:30 Zurich, or when a feed changes) use the graph too. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
 
