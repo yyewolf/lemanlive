@@ -110,6 +110,67 @@ describe('Live', () => {
     }
   });
 
+  describe('cusp stop', () => {
+    // north 2224 m to a stop at the cusp, then straight back south 1112 m
+    const enc = (v: number) => {
+      let n = Math.round(v * 1e5) << 1;
+      if (v < 0) n = ~n;
+      let r = '';
+      while (n >= 0x20) {
+        r += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+        n >>= 5;
+      }
+      return r + String.fromCharCode(n + 63);
+    };
+    const pts = [46.2, 46.22, 46.21];
+    const PATH2 = enc(pts[0]) + enc(6.1) + pts.slice(1).map((l, i) => enc(l - pts[i]) + enc(0)).join('');
+    const g = makePath(decodePolyline(PATH2));
+    const cusp = g.cusps[0];
+    const L = trainLength(dimsFor('rail', 'IC'));
+
+    it('holds the train on the incoming leg until it leaves, then on the outgoing leg', async () => {
+      expect(g.cusps).toHaveLength(1);
+      tr.trips = [
+        trip({
+          category: 'IC',
+          path: PATH2,
+          stops: [[0, 0, 0], [200, 300, cusp], [500, 500, g.length]],
+        }),
+      ];
+      await start();
+      const frame = (at: number) => {
+        // the 300 ms debounce in start() ran before the trips response set the clock offset
+        vi.setSystemTime(new Date((T0 + at) * 1000 + 300));
+        return live.vehicles(Date.now())[0];
+      };
+      let v = frame(250);
+      expect(v.legHi).toBeCloseTo(cusp, 6);
+      expect(v.drawDist).toBeLessThanOrEqual(cusp - L / 2 + 1e-6);
+      v = frame(299.9);
+      expect(v.legHi).toBeCloseTo(cusp, 6);
+      expect(v.drawDist).toBeLessThanOrEqual(cusp - L / 2 + 1e-6);
+      v = frame(300);
+      expect(v.legLo).toBeCloseTo(cusp, 6);
+      expect(v.drawDist).toBeGreaterThanOrEqual(cusp + L / 2 - 1e-6);
+
+      // frame by frame across the dwell and the departure
+      let prev = { ...frame(150) };
+      let jumps = 0;
+      for (let at = 150.1; at <= 400; at += 0.1) {
+        const cur = { ...frame(at) };
+        expect(cur.drawDist).toBeGreaterThanOrEqual(prev.drawDist - 1e-6);
+        const step = cur.drawDist - prev.drawDist;
+        // the whole body still moves under 100 m/s; the single hand-over at departure is the only jump
+        if (step > 100 * 0.1 + 1e-6) {
+          jumps++;
+          expect(step).toBeCloseTo(L, 3);
+        }
+        prev = cur;
+      }
+      expect(jumps).toBe(1);
+    });
+  });
+
   describe('delay updates', () => {
     const DELAY: [number, number][] = [[0, 0], [60, 60], [60, 60]];
     const metres = (a: { lon: number; lat: number }, b: { lon: number; lat: number }) =>

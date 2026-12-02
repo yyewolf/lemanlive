@@ -223,7 +223,7 @@ export class Live {
       }
       const [lo, hi] = legAt(v.geom.cusps, v.geom.length, dist, leaving);
       v.legLo = Math.max(lo, first);
-      v.legHi = Math.min(hi, last);
+      v.legHi = Math.max(Math.min(hi, last), v.legLo);
       v.drawDist = drawDistance(dist, v.legLo, v.legHi, t.length);
       v.geom.poseAt(v.drawDist, POSE);
       v.lon = POSE.lon;
