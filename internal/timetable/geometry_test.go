@@ -117,12 +117,15 @@ func bend(a, b geo.Point, dlat float64) geo.Point {
 	return geo.Point{(a[0] + b[0]) / 2, (a[1]+b[1])/2 + dlat}
 }
 
+// snap returns where the real router would put a stop: beside it, on the track.
+func snap(p geo.Point) geo.Point { return geo.Point{p[0], p[1] + 0.0009} } // about 100 m
+
 func routes() *fakeRouter {
-	bAB := bend(ptA, ptB, 0.001)
-	bBC := bend(ptB, ptC, 0.001)
+	bAB := bend(snap(ptA), snap(ptB), 0.001)
+	bBC := bend(snap(ptB), snap(ptC), 0.001)
 	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
-	ab := []geo.Point{ptA, bAB, ptB}
-	bc := []geo.Point{ptB, bBC, {ptC[0] + 0.01, ptC[1]}} // overshoots C, which is a terminus
+	ab := []geo.Point{snap(ptA), bAB, snap(ptB)}
+	bc := []geo.Point{snap(ptB), bBC, {snap(ptC)[0] + 0.01, snap(ptC)[1]}} // overshoots C, which is a terminus
 	f.legs[[2]geo.Point{ptA, ptB}] = fakeLeg{ab, railgraph.LegRouted}
 	f.legs[[2]geo.Point{ptB, ptA}] = fakeLeg{rev(ab), railgraph.LegRouted}
 	f.legs[[2]geo.Point{ptB, ptC}] = fakeLeg{bc, railgraph.LegRouted}
@@ -147,11 +150,11 @@ func TestApply_ReversalAndRepeatStop(t *testing.T) {
 		t.Fatal("return leg must equal outbound leg", d)
 	}
 	tr := fd.Trips[0]
-	assertStopsOnPath(t, fd, tr)
+	assertStopsOnPath(t, tr)
 }
 
-// assertStopsOnPath checks every stop's Dist matches a point on the polyline.
-func assertStopsOnPath(t *testing.T, fd *FeedData, tr Trip) {
+// assertStopsOnPath checks every stop's Dist matches a vertex of the polyline.
+func assertStopsOnPath(t *testing.T, tr Trip) {
 	t.Helper()
 	dec := decodeForTest(EncodePolyline(tr.Path))
 	cum := make([]float64, len(dec))
@@ -159,10 +162,9 @@ func assertStopsOnPath(t *testing.T, fd *FeedData, tr Trip) {
 		cum[i] = cum[i-1] + geo.Haversine(dec[i-1], dec[i])
 	}
 	for _, s := range tr.Stops {
-		want := r5(geo.Point{fd.Stops[s.Stop].Lon, fd.Stops[s.Stop].Lat})
 		found := false
-		for i, p := range dec {
-			if p == want && math.Abs(cum[i]-float64(s.Dist)) < 0.5 {
+		for _, c := range cum {
+			if math.Abs(c-float64(s.Dist)) < 0.5 {
 				found = true
 			}
 		}
@@ -170,6 +172,15 @@ func assertStopsOnPath(t *testing.T, fd *FeedData, tr Trip) {
 			t.Fatalf("stop %d at dist %v is not on the polyline", s.Stop, s.Dist)
 		}
 	}
+}
+
+func contains(path [][2]float64, p geo.Point) bool {
+	for _, q := range path {
+		if q == r5(p) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestApply_MixedFallback(t *testing.T) {
@@ -184,17 +195,17 @@ func TestApply_MixedFallback(t *testing.T) {
 	}
 	tr := fd.Trips[0]
 	last := tr.Path[len(tr.Path)-2:]
-	if last[0] != r5(ptB) || last[1] != r5(ptC) {
-		t.Fatal("B->C must be a straight segment", last)
+	if last[0] != r5(snap(ptB)) || last[1] != r5(ptC) {
+		t.Fatal("B->C must be a straight segment from B's snap to C", last)
 	}
-	if len(tr.Path) != 4 { // A, bend, B, C
+	if len(tr.Path) != 4 { // snapA, bend, snapB, C
 		t.Fatal(tr.Path)
 	}
 	d := dists(tr)
 	if d[0] != 0 || d[1] <= d[0] || d[2] <= d[1] {
 		t.Fatal(d)
 	}
-	assertStopsOnPath(t, fd, tr)
+	assertStopsOnPath(t, tr)
 	if tr.BBox[3] < ptA[1]+0.001-1e-9 {
 		t.Fatal("bbox must cover the routed bend", tr.BBox)
 	}
@@ -275,7 +286,7 @@ func TestApply_SimplifiesAt5m(t *testing.T) {
 		for i := 0; i <= 99; i++ {
 			f := float64(i) / 99
 			p := geo.Point{ptA[0] + f*(ptB[0]-ptA[0]), ptA[1]}
-			if i%2 == 1 {
+			if i%2 == 1 && i < 99 { // ends stay on the snaps
 				p[1] += 0.00001 // about 1.1 m
 			}
 			p[1] += bendDLat * (1 - math.Abs(float64(i-50))/50) // triangular bump
@@ -317,5 +328,112 @@ func TestApply_ConsecutiveSameStop(t *testing.T) {
 	if d[0] != 0 || d[1] != 0 || d[2] <= 0 {
 		t.Fatal(d)
 	}
-	assertStopsOnPath(t, fd, fd.Trips[0])
+	assertStopsOnPath(t, fd.Trips[0])
+}
+
+// straightRouter routes any leg as a straight line between the snapped stops.
+func routedLeg(f *fakeRouter, a, b geo.Point, interior ...geo.Point) {
+	pts := append(append([]geo.Point{snap(a)}, interior...), snap(b))
+	f.legs[[2]geo.Point{a, b}] = fakeLeg{pts, railgraph.LegRouted}
+}
+
+func TestApply_NoSpurAtStops(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptB, ptC})
+	addTrip(fd, gtfs.ModeRail, "t", 0, 1, 2)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
+	routedLeg(f, ptA, ptB)
+	routedLeg(f, ptB, ptC)
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	for _, p := range []geo.Point{ptA, ptB, ptC} {
+		if contains(tr.Path, p) {
+			t.Fatal("stop coordinates in path", tr.Path)
+		}
+	}
+	want := geo.Haversine(snap(ptA), snap(ptC))
+	if got := cumHaversine(tr.Path); math.Abs(got-want) > 1 {
+		t.Fatal("spur: length", got, "want", want)
+	}
+	if d := dists(tr); math.Abs(d[2]-want) > 1 || d[0] != 0 {
+		t.Fatal(d)
+	}
+}
+
+func TestApply_MixedMiddleStopsUseSnaps(t *testing.T) {
+	stops := []geo.Point{ptA, ptB, ptC, {6.14500, 46.20000}}
+	ptD := stops[3]
+	fd := feedOf(stops)
+	addTrip(fd, gtfs.ModeRail, "t", 0, 1, 2, 3)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
+	routedLeg(f, ptA, ptB)
+	routedLeg(f, ptC, ptD)
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	want := [][2]float64{r5(snap(ptA)), r5(snap(ptB)), r5(snap(ptC)), r5(snap(ptD))}
+	if len(tr.Path) != 4 {
+		t.Fatal(tr.Path)
+	}
+	for i := range want {
+		if tr.Path[i] != want[i] {
+			t.Fatal(tr.Path)
+		}
+	}
+	for _, p := range stops {
+		if contains(tr.Path, p) {
+			t.Fatal("own coordinates present", tr.Path)
+		}
+	}
+	assertStopsOnPath(t, tr)
+}
+
+func TestApply_UnroutedAroundStopUsesOwnCoords(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptB, ptC})
+	addTrip(fd, gtfs.ModeRail, "t", 0, 1, 2)
+	ApplyGeometry(fd, &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}})
+	tr := fd.Trips[0]
+	if len(tr.Path) != 3 || tr.Path[1] != r5(ptB) {
+		t.Fatal(tr.Path)
+	}
+}
+
+func TestApply_ArrivalAndDepartureSnapsDiffer(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptB, ptC})
+	addTrip(fd, gtfs.ModeRail, "t", 0, 1, 2)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
+	arrive := geo.Point{ptB[0] - 0.0002, ptB[1] + 0.0009}
+	depart := geo.Point{ptB[0] + 0.0002, ptB[1] + 0.0013} // off the line, survives simplification
+	f.legs[[2]geo.Point{ptA, ptB}] = fakeLeg{[]geo.Point{snap(ptA), arrive}, railgraph.LegRouted}
+	f.legs[[2]geo.Point{ptB, ptC}] = fakeLeg{[]geo.Point{depart, snap(ptC)}, railgraph.LegRouted}
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	want := [][2]float64{r5(snap(ptA)), r5(arrive), r5(depart), r5(snap(ptC))}
+	if len(tr.Path) != 4 {
+		t.Fatal(tr.Path)
+	}
+	for i := range want {
+		if tr.Path[i] != want[i] {
+			t.Fatal(tr.Path)
+		}
+	}
+	if d := float64(tr.Stops[1].Dist); math.Abs(d-geo.Haversine(want[0], want[1])) > 0.5 {
+		t.Fatal("stop dist must be at the arriving end", d)
+	}
+}
+
+func TestApply_OnePointLeg(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptB, ptC})
+	addTrip(fd, gtfs.ModeRail, "t", 0, 1, 2)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
+	f.legs[[2]geo.Point{ptA, ptB}] = fakeLeg{[]geo.Point{snap(ptA)}, railgraph.LegRouted}
+	routedLeg(f, ptB, ptC)
+	ApplyGeometry(fd, f)
+	d := dists(fd.Trips[0])
+	for i := 1; i < len(d); i++ {
+		if d[i] < d[i-1] {
+			t.Fatal(d)
+		}
+	}
+	if d[1] != 0 || d[2] <= 0 {
+		t.Fatal(d)
+	}
 }

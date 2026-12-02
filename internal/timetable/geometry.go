@@ -175,7 +175,12 @@ func stopPoint(fd *FeedData, i uint32) geo.Point {
 	return geo.Point{fd.Stops[i].Lon, fd.Stops[i].Lat}
 }
 
-// buildPath fills so.path, so.dist and so.bbox.
+// buildPath fills so.path, so.dist and so.bbox. A router leg runs from the
+// snap of its first stop to the snap of its second, never through the stops'
+// own coordinates, so a stop's path point is the snapped end of its arriving
+// routed leg, else the snapped start of its departing routed leg, else its own
+// coordinates. If arrival and departure snaps differ both are in the path and
+// the stop sits at the arrival. Unrouted legs are straight between those points.
 func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal) {
 	pts := make([]geo.Point, 0, 2*len(so.stops))
 	idx := make([]int, len(so.stops))
@@ -185,16 +190,44 @@ func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal) {
 			pts = append(pts, p)
 		}
 	}
-	add(stopPoint(fd, so.stops[0]))
-	idx[0] = len(pts) - 1
-	for i := 1; i < len(so.stops); i++ {
-		if so.stops[i-1] != so.stops[i] {
-			for _, p := range legs[legKey{so.stops[i-1], so.stops[i], so.ks}].pts {
-				add(p)
-			}
+	// routed returns the points of leg i (stop i to stop i+1), or nil.
+	routed := func(i int) []geo.Point {
+		if i < 0 || i+1 >= len(so.stops) || so.stops[i] == so.stops[i+1] {
+			return nil
 		}
-		add(stopPoint(fd, so.stops[i]))
-		idx[i] = len(pts) - 1
+		l := legs[legKey{so.stops[i], so.stops[i+1], so.ks}]
+		if so.ks == 0 || l.res != railgraph.LegRouted {
+			return nil
+		}
+		return l.pts // may be empty: treated as unrouted
+	}
+	for i := range so.stops {
+		if i > 0 && so.stops[i-1] == so.stops[i] {
+			idx[i] = idx[i-1] // repeated stop: same point, zero-length leg
+			continue
+		}
+		last := i
+		for last+1 < len(so.stops) && so.stops[last+1] == so.stops[i] {
+			last++
+		}
+		arr, dep := routed(i-1), routed(last)
+		switch {
+		case len(arr) > 0:
+			add(arr[len(arr)-1])
+			idx[i] = len(pts) - 1
+			if len(dep) > 0 {
+				add(dep[0])
+			}
+		case len(dep) > 0:
+			add(dep[0])
+			idx[i] = len(pts) - 1
+		default:
+			add(stopPoint(fd, so.stops[i]))
+			idx[i] = len(pts) - 1
+		}
+		for k := 1; k < len(dep)-1; k++ {
+			add(dep[k])
+		}
 	}
 	pts, idx = geo.Simplify(pts, 5, idx)
 
