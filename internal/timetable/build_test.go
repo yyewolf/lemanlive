@@ -230,3 +230,14 @@ func TestAssemble(t *testing.T) {
 		t.Error("Assemble mutated its input")
 	}
 }
+
+func TestBuildFeed_KeepsDidok(t *testing.T) {
+	fd := build(t, threeDays...)
+	tr := tripsByGTFS(fd, "t_rail")["ch:20261202:t_rail"]
+	if got := fd.Stops[tr.Stops[0].Stop].Didok; got != "8501008" {
+		t.Errorf("Didok of first stop = %q, want 8501008", got)
+	}
+	if got := fd.Stops[tr.Stops[1].Stop].Didok; got != "" {
+		t.Errorf("Didok of a stop without one = %q, want empty", got)
+	}
+}

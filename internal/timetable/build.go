@@ -231,7 +231,7 @@ func (b *builder) readStops() error {
 			lat >= 30 && lat <= 65 && lon >= -15 && lon <= 35
 		id := strings.Clone(r.Get("stop_id"))
 		b.stopIdx[id] = uint32(len(b.stops))
-		b.stops = append(b.stops, Stop{ID: id, Name: strings.Clone(r.Get("stop_name")), Lat: lat, Lon: lon})
+		b.stops = append(b.stops, Stop{ID: id, Name: strings.Clone(r.Get("stop_name")), Didok: strings.Clone(r.Get("didok")), Lat: lat, Lon: lon})
 		b.stopOK = append(b.stopOK, ok)
 		return nil
 	})

@@ -10,6 +10,7 @@ import (
 
 type Stop struct {
 	ID, Name string
+	Didok    string // UIC/Didok number, matches the real-time stop_id; may be empty
 	Lat, Lon float64
 }
 

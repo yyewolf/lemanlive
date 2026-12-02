@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"lemanlive/internal/api"
+	"lemanlive/internal/realtime"
 	"lemanlive/internal/timetable"
 )
 
@@ -44,8 +45,32 @@ func run() error {
 	defer stop()
 
 	store := timetable.NewStore(cacheDir)
-	a := api.New(store, api.NoDelays{}, time.Now)
+	rt := realtime.NewStore(store, time.Now)
+	a := api.New(store, rt, time.Now)
 	go store.Run(ctx, cfgs)
+	for _, cfg := range cfgs {
+		if cfg.RealtimeURL == "" {
+			continue
+		}
+		key := ""
+		if cfg.AuthEnv != "" {
+			if key = os.Getenv(cfg.AuthEnv); key == "" {
+				slog.Warn("real-time disabled: key variable is empty", "feed", cfg.ID, "env", cfg.AuthEnv)
+				continue
+			}
+		}
+		go func() {
+			// nothing to match updates against before the first snapshot
+			for !store.Ready() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+			realtime.Poll(ctx, cfg, key, rt)
+		}()
+	}
 
 	srv := &http.Server{Addr: addr, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
