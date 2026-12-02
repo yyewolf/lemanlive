@@ -1,7 +1,7 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { colorFor } from './palette';
 import { decodePolyline, makeSampler } from './polyline';
-import { distanceAt, effective, type Timing } from './position';
+import { distanceAt, ease, effective, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
 
@@ -65,6 +65,7 @@ const REFETCH_MS = 5 * 60_000;
 const FRAME_GAP_MS = 30_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
+const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
 const FETCH_TIMEOUT_MS = 15_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000]; // then 30 s again
 
@@ -78,6 +79,8 @@ type Tracked = {
   end: number; // effective last arrival, seconds after t0
   sample: ReturnType<typeof makeSampler>;
   vehicle: Vehicle;
+  /** Rendering only: metres still to be removed from the position after a timing change. */
+  blend?: { offset: number; startMs: number };
 };
 
 export class Live {
@@ -175,7 +178,7 @@ export class Live {
       }
       const d = distanceAt(t.eff, at);
       if (!d.ok) continue;
-      const p = t.sample(d.dist);
+      const p = t.sample(blended(t, d.dist, nowMs));
       const v = t.vehicle;
       v.lon = p.lon;
       v.lat = p.lat;
@@ -289,8 +292,15 @@ export class Live {
         this.touch();
         const t = this.trips.get(e.id);
         if (t) {
+          const nowMs = this.clock();
+          const at = (nowMs + this.offsetMs) / 1000 - t.t0;
+          const shown = distanceAt(t.eff, at);
           t.eff = effective(t.sched, e.delays);
           t.end = lastArrival(t.eff);
+          // Keep the dot where it is drawn and let it slide to the new timing.
+          const next = distanceAt(t.eff, at);
+          const from = shown.ok && next.ok ? blended(t, shown.dist, nowMs) : 0;
+          t.blend = shown.ok && next.ok ? { offset: from - next.dist, startMs: nowMs } : undefined;
         }
       },
       cancel: (e) => {
@@ -348,6 +358,19 @@ export class Live {
     if (nowMs - this.lastContact > SILENCE_MS) this.statusStore.set('reconnecting');
     else this.statusStore.set(this.feedsStore.get().some((f) => f.realtime === 'live') ? 'live' : 'timetable');
   }
+}
+
+/** The distance to draw: the model's distance plus what is left of a timing-change blend. Clears a finished blend. */
+function blended(t: Tracked, dist: number, nowMs: number): number {
+  const b = t.blend;
+  if (!b) return dist;
+  const k = (nowMs - b.startMs) / BLEND_MS;
+  if (k >= 1) {
+    t.blend = undefined;
+    return dist;
+  }
+  const d = dist + b.offset * (1 - ease(Math.max(k, 0)));
+  return Math.min(Math.max(d, t.eff[0].dist), t.eff[t.eff.length - 1].dist);
 }
 
 const lastArrival = (eff: Timing[]) => (eff.length ? eff[eff.length - 1].arr : -Infinity);

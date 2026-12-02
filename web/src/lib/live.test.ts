@@ -85,15 +85,54 @@ describe('Live', () => {
     expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, color: '#ff8c42' });
   });
 
-  it('moves the vehicle back when a delay arrives', async () => {
-    await start();
-    tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [60, 60], [60, 60]] });
-    const v = live.vehicles(Date.now())[0];
-    const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
-    const eff = effective(sched, [[0, 0], [60, 60], [60, 60]]);
-    const want = makeSampler(decodePolyline(PATH))(distanceAt(eff, 100).dist);
-    expect(v.lon).toBeCloseTo(want.lon, 9);
-    expect(v.lon).toBeLessThan(expected(100).lon);
+  describe('delay updates', () => {
+    const DELAY: [number, number][] = [[0, 0], [60, 60], [60, 60]];
+    const metres = (a: { lon: number; lat: number }, b: { lon: number; lat: number }) =>
+      Math.hypot((a.lon - b.lon) * 111_320 * Math.cos((46.2 * Math.PI) / 180), (a.lat - b.lat) * 111_320);
+
+    it('blends to the delayed position instead of jumping, then settles on it', async () => {
+      await start();
+      let prev = { ...live.vehicles(Date.now())[0] };
+      const before = { ...prev };
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: DELAY });
+      let maxStep = 0;
+      let moved = 0;
+      for (let ms = 0; ms < 6_000; ms += 16) {
+        vi.advanceTimersByTime(16);
+        const v = live.vehicles(Date.now())[0];
+        maxStep = Math.max(maxStep, metres(prev, v));
+        prev = { ...v };
+        moved = Math.max(moved, metres(before, v));
+      }
+      // a snap would move it about a kilometre in one frame
+      expect(maxStep).toBeLessThan(12);
+      expect(moved).toBeGreaterThan(100);
+      const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
+      const eff = effective(sched, DELAY);
+      const want = makeSampler(decodePolyline(PATH))(distanceAt(eff, 100 + 6).dist);
+      expect(prev.lon).toBeCloseTo(want.lon, 6);
+      expect(prev.lat).toBeCloseTo(want.lat, 6);
+    });
+
+    it('does not move on the first frame after the update, and drops the blend state when done', async () => {
+      await start();
+      const v0 = { ...live.vehicles(Date.now())[0] };
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: DELAY });
+      expect(metres(v0, live.vehicles(Date.now())[0])).toBeLessThan(1);
+      vi.advanceTimersByTime(5_000);
+      live.vehicles(Date.now());
+      expect((live as unknown as { trips: Map<string, { blend?: unknown }> }).trips.get('ch:20261202:a')!.blend).toBeUndefined();
+    });
+
+    it('stays continuous when a second update arrives mid-blend', async () => {
+      await start();
+      live.vehicles(Date.now());
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: DELAY });
+      vi.advanceTimersByTime(1_500);
+      const mid = { ...live.vehicles(Date.now())[0] };
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [-30, -30], [-30, -30]] });
+      expect(metres(mid, live.vehicles(Date.now())[0])).toBeLessThan(1);
+    });
   });
 
   it('ignores delays for unknown trips', async () => {
