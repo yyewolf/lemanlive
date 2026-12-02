@@ -101,6 +101,7 @@ test('stays inside a 360 px screen with the attribution visible', async ({ page 
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Timetable only' })).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('link', { name: 'OpenStreetMap' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('OpenStreetMap');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

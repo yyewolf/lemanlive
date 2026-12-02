@@ -36,6 +36,27 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
 
+## Track and road geometry
+
+Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Without it they move in straight lines between stops; the server starts and works either way.
+
+Download the extracts (Switzerland is about 553 MB, Rhône-Alpes about 535 MB, which covers the Geneva and Annemasse area):
+
+```
+curl -LO https://download.geofabrik.de/europe/switzerland-latest.osm.pbf
+curl -LO https://download.geofabrik.de/europe/france/rhone-alpes-latest.osm.pbf
+make graph PBF="switzerland-latest.osm.pbf rhone-alpes-latest.osm.pbf"
+```
+
+The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. Run time and memory: to be measured (Task 8). Use the full France extract (5.1 GB) only once French feeds are added.
+
+The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. Routes appear after the next rebuild (daily at 03:30 Zurich, or when a feed changes). A snapshot cached before the graph existed is not re-routed on start; to apply the graph at once, delete `snapshot.gob` from the cache directory before starting. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
+
+In Docker the graph is expected at `/cache/graph.bin` on the `/cache` volume. The image does not build it; put the file in the volume.
+
 ## Data
 
+
 Data: opentransportdata.swiss
+
+Map data © OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright
