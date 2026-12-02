@@ -2,19 +2,19 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/joho/godotenv"
 
 	"lemanlive/internal/api"
 	"lemanlive/internal/realtime"
@@ -29,8 +29,16 @@ func main() {
 }
 
 func run() error {
-	if err := loadDotEnv(".env"); err != nil {
-		slog.Warn("could not read .env", "err", err)
+	// Variables already set in the environment win over .env. A missing .env is normal.
+	if err := godotenv.Load(".env"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// godotenv parse errors quote the offending file text, which can hold secret
+		// values, so only the file-access error is logged verbatim.
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			slog.Warn("could not read .env", "err", err)
+		} else {
+			slog.Warn("could not parse .env", "err", fmt.Sprintf("%T", err))
+		}
 	}
 	var conf config
 	if err := env.Parse(&conf); err != nil {
@@ -111,38 +119,4 @@ type config struct {
 	Cache string `env:"LEMANLIVE_CACHE" envDefault:"./cache"`
 	Feeds string `env:"LEMANLIVE_FEEDS" envDefault:"./feeds.yaml"`
 	Addr  string `env:"LEMANLIVE_ADDR" envDefault:":8080"`
-}
-
-// loadDotEnv reads KEY=VALUE lines from path into the environment without
-// overriding variables that are already set. A missing file is not an error.
-// Values are never logged.
-func loadDotEnv(path string) error {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		k, v, ok := strings.Cut(line, "=")
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		if !ok || k == "" {
-			continue
-		}
-		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
-			v = v[1 : len(v)-1]
-		}
-		if _, set := os.LookupEnv(k); !set {
-			os.Setenv(k, v)
-		}
-	}
-	return sc.Err()
 }
