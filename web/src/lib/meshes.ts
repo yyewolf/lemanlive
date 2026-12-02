@@ -207,17 +207,17 @@ export function carMesh(kind: Kind, variant: Variant = 'single'): ColoredMesh {
 const MIN_WIDTH_PX = 4;
 const MAP_LATITUDE = 46.4; // metres per pixel only needs the region's latitude
 /** At most this many times the real width, and this many times the real height. */
-export const MAX_WIDTH_BOOST = 2.2;
-export const MAX_HEIGHT_BOOST = 1.5;
+export const MAX_WIDTH_BOOST = 1.5; // 2.9 m x 1.5 = 4.35 m: bodies on tracks about 4.5 m apart do not overlap
+export const MAX_HEIGHT_BOOST = 1.25;
 
-/** How much to widen a kind's body so it stays a few pixels wide when zoomed out: 1 at true scale, never over 2.2.
+/** How much to widen a kind's body so it stays a few pixels wide when zoomed out: 1 at true scale, never over 1.5.
  *  Lengths are never exaggerated. */
 export function widthBoost(kind: Kind, zoom: number): number {
   const metresPerPixel = (78271.517 * Math.cos((MAP_LATITUDE * Math.PI) / 180)) / 2 ** zoom; // 512 px tiles
   return Math.min(MAX_WIDTH_BOOST, Math.max(1, (MIN_WIDTH_PX * metresPerPixel) / SIZE[kind].w));
 }
 
-/** How much to heighten a body alongside `widthBoost`: the same, capped at 1.5. */
+/** How much to heighten a body alongside `widthBoost`: the same, capped at 1.25. */
 export function heightBoost(kind: Kind, zoom: number): number {
   return Math.min(MAX_HEIGHT_BOOST, widthBoost(kind, zoom));
 }

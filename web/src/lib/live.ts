@@ -94,6 +94,8 @@ type Tracked = {
   length: number; // train length, metres
   /** Where the path reverses: its folds that have a stop within 30 m, each with that stop. */
   rev: Reversals;
+  /** Per cusp, whether the leg has switched there (see placeOnPath); a re-added trip starts afresh. */
+  latch: Uint8Array;
   vehicle: Vehicle;
   /** Rendering only: metres still to be removed from the position after a timing change. */
   blend?: { offset: number; startMs: number };
@@ -229,7 +231,8 @@ export class Live {
     const d = distanceInto(t.eff, at, this.at);
     if (!d.ok) return;
     const v = t.vehicle;
-    placeOnPath(blended(t, d.dist, this.frameMs), at, t.rev, t.eff, v.geom.length, t.length, v);
+    const dist = blended(t, d.dist, this.frameMs);
+    placeOnPath(dist, at, t.rev, t.eff, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
     v.geom.poseAt(v.drawDist, POSE);
     v.lon = POSE.lon;
     v.lat = POSE.lat;
@@ -392,6 +395,7 @@ export class Live {
     }
     const sched: Timing[] = dto.stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
     const eff = effective(sched, dto.delays);
+    const rev = reversals(geom.folds, sched.map((s) => s.dist));
     const mode = dto.mode as Mode;
     const dims = dimsFor(mode, dto.category);
     this.trips.set(dto.id, {
@@ -400,7 +404,8 @@ export class Live {
       eff,
       end: lastArrival(eff),
       length: trainLength(dims),
-      rev: reversals(geom.folds, sched.map((s) => s.dist)),
+      rev,
+      latch: new Uint8Array(rev.at.length),
       vehicle: {
         id: dto.id,
         lon: 0,

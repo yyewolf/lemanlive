@@ -47,7 +47,7 @@ describe('chain', () => {
     let prev = -Infinity;
     let maxStep = 0;
     for (let d = L / 2; d <= g.length - L / 2; d += step) {
-      placeOnPath(d, 0, cusps, stops, g.length, L, p);
+      placeOnPath(d, 0, cusps, stops, g.length, L, p, new Uint8Array(4));
       expect(p.drawDist).toBeGreaterThan(prev);
       if (prev > -Infinity) maxStep = Math.max(maxStep, p.drawDist - prev);
       prev = p.drawDist;
@@ -67,7 +67,7 @@ describe('chain', () => {
     // out 1000 m, back 1000 m; the cusp at 1000
     const run = (rev: Reversals, stops: { arr: number; dep: number; dist: number }[], model: (t: number) => number, t0: number, t1: number) => {
       const out: { t: number; mid: number }[] = [];
-      for (let t = t0; t <= t1 + 1e-9; t += 0.25) out.push({ t, mid: placeOnPath(model(t), t, rev, stops, 2000, L, p).drawDist });
+      for (let t = t0; t <= t1 + 1e-9; t += 0.25) out.push({ t, mid: placeOnPath(model(t), t, rev, stops, 2000, L, p, new Uint8Array(4)).drawDist });
       return out;
     };
 
@@ -90,15 +90,15 @@ describe('chain', () => {
       }
       expect(jumps).toBe(1);
       // passing the cusp on the way to the stop does not move the train off its incoming clamp
-      expect(placeOnPath(1008, 99, rev, stops, 2000, L, p).drawDist).toBeCloseTo(1000 - L / 2, 9);
+      expect(placeOnPath(1008, 99, rev, stops, 2000, L, p, new Uint8Array(4)).drawDist).toBeCloseTo(1000 - L / 2, 9);
     });
 
     it('with its stop exactly on the cusp: holds until the departure, then the outgoing leg', () => {
       const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 100, dep: 130, dist: 1000 }, { arr: 230, dep: 230, dist: 2000 }];
       const rev = reversals(Float64Array.of(1000), stops.map((s) => s.dist));
-      expect(placeOnPath(1000, 129.9, rev, stops, 2000, L, p)).toEqual({ drawDist: 1000 - L / 2, legLo: 0, legHi: 1000 });
-      expect(placeOnPath(1000, 130, rev, stops, 2000, L, p)).toEqual({ drawDist: 1000 + L / 2, legLo: 1000, legHi: 2000 });
-      expect(placeOnPath(1300, 160, rev, stops, 2000, L, p).drawDist).toBe(1300);
+      expect(placeOnPath(1000, 129.9, rev, stops, 2000, L, p, new Uint8Array(4))).toEqual({ drawDist: 1000 - L / 2, legLo: 0, legHi: 1000 });
+      expect(placeOnPath(1000, 130, rev, stops, 2000, L, p, new Uint8Array(4))).toEqual({ drawDist: 1000 + L / 2, legLo: 1000, legHi: 2000 });
+      expect(placeOnPath(1300, 160, rev, stops, 2000, L, p, new Uint8Array(4)).drawDist).toBe(1300);
     });
 
     it('an outgoing leg shorter than the train: a jump smaller than L, the train straddles the fold, nothing NaN', () => {
@@ -110,8 +110,8 @@ describe('chain', () => {
       const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 100, dep: 130, dist: 1000 }, { arr: 160, dep: 160, dist: g.length }];
       const rev = reversals(g.folds, stops.map((s) => s.dist));
       expect(rev.at.length).toBe(1);
-      const before = placeOnPath(1000, 129.9, rev, stops, g.length, L, { drawDist: 0, legLo: 0, legHi: 0 }).drawDist;
-      const after = placeOnPath(1000, 130, rev, stops, g.length, L, { drawDist: 0, legLo: 0, legHi: 0 });
+      const before = placeOnPath(1000, 129.9, rev, stops, g.length, L, { drawDist: 0, legLo: 0, legHi: 0 }, new Uint8Array(4)).drawDist;
+      const after = placeOnPath(1000, 130, rev, stops, g.length, L, { drawDist: 0, legLo: 0, legHi: 0 }, new Uint8Array(4));
       expect(before).toBeCloseTo(1000 - L / 2, 6);
       expect(after.drawDist).toBeCloseTo(g.length - L / 2, 6); // the whole path clamps it: 990.5
       expect(after.drawDist - before).toBeLessThan(L);

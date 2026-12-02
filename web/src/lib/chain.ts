@@ -99,6 +99,18 @@ const LEG = { lo: 0, hi: 0 };
  * and takes the outgoing leg from then on. Between the cusp and that stop it counts as standing at the cusp: before
  * the departure when the stop lies beyond the cusp, and from the departure on whichever side the stop is. The leg is
  * limited to the first and last stop; the midpoint is clamped by `drawDistance`. Written into `out`, no allocation.
+ *
+ * A stop short of the cusp: before its departure the train is placed by its own distance on the incoming leg (so it
+ * rests at the incoming clamp, short of the cusp); at the departure it switches to the outgoing leg and holds there
+ * until its distance passes the cusp. That pause while it covers stop-to-cusp is accepted.
+ *
+ * Latch: `latch[i]` (one byte per cusp, owned by the trip) records that the switch at cusp i has happened. A delay
+ * update can move the stop's departure back into the future while the 4 s blend still carries the distance
+ * smoothly; deciding the leg from the new times alone would flip it back (a jump of L) and forward again. With the
+ * latch the leg stays switched, so (distance, leg) stays continuous: while switched, a distance sliding back to the
+ * cusp is held at the outgoing clamp. The latch clears only once no blend is running, the departure lies ahead and
+ * the distance is clearly back on the incoming side (where `legAt` gives the incoming leg anyway). A vehicle first
+ * seen after its departure latches on its first frame, so it is placed like one that travelled there.
  */
 export function placeOnPath(
   dist: number,
@@ -108,13 +120,20 @@ export function placeOnPath(
   pathLength: number,
   trainLen: number,
   out: Placement,
+  latch: Uint8Array,
+  blending = false,
 ): Placement {
+  for (let i = 0; i < rev.at.length; i++) {
+    const s = stops[rev.stop[i]];
+    if (at >= s.dep) latch[i] = 1;
+    else if (latch[i] && !blending && dist < Math.min(rev.at[i], s.dist) - SAME_M) latch[i] = 0;
+  }
   let leaving = false;
   for (let i = 0; i < rev.at.length; i++) {
     const c = rev.at[i];
     const s = stops[rev.stop[i]];
     if (dist < Math.min(c, s.dist) - SAME_M || dist > Math.max(c, s.dist) + SAME_M) continue;
-    leaving = at >= s.dep;
+    leaving = latch[i] === 1;
     if (leaving || dist >= c) dist = c; // before the departure, a stop short of the cusp is on the incoming leg as it is
     break;
   }

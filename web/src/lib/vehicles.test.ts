@@ -253,7 +253,7 @@ describe('CarScene variants, fade and short paths', () => {
     const L = trainLength({ cars: 8, carLength: 26, gap: 1 }); // 215
     const p = { drawDist: 0, legLo: 0, legHi: 0 };
     // a cusp at 560 with stops at 400 (start), 560 (the cusp) and 1000: the leg 400..560 is 160 m
-    placeOnPath(500, 0, { at: Float64Array.of(560), stop: Int32Array.of(1) }, [{ arr: 0, dep: 0, dist: 400 }, { arr: 9, dep: 9, dist: 560 }, { arr: 99, dep: 99, dist: 1000 }], 1000, L, p);
+    placeOnPath(500, 0, { at: Float64Array.of(560), stop: Int32Array.of(1) }, [{ arr: 0, dep: 0, dist: 400 }, { arr: 9, dep: 9, dist: 560 }, { arr: 99, dep: 99, dist: 1000 }], 1000, L, p, new Uint8Array(4));
     expect(p.legLo).toBe(400);
     expect(p.legHi).toBe(560);
     expect(p.drawDist).toBe(500); // inside [107.5, 892.5] of the path: not moved
@@ -281,7 +281,7 @@ describe('CarScene variants, fade and short paths', () => {
     const stopAt = 515; // the tip of the join
     for (const at of [480, 515, 530, 560]) {
       const p = { drawDist: 0, legLo: 0, legHi: 0 };
-      placeOnPath(at, 0, { at: new Float64Array(0), stop: new Int32Array(0) }, [{ arr: 0, dep: 0, dist: 0 }, { arr: 9, dep: 9, dist: stopAt }, { arr: 99, dep: 99, dist: g.length }], g.length, trainLength(d), p);
+      placeOnPath(at, 0, { at: new Float64Array(0), stop: new Int32Array(0) }, [{ arr: 0, dep: 0, dist: 0 }, { arr: 9, dep: 9, dist: stopAt }, { arr: 99, dep: 99, dist: g.length }], g.length, trainLength(d), p, new Uint8Array(4));
       const v = { ...train([[6, 46], [6, 46.001]], 0, d), geom: g, drawDist: p.drawDist, legLo: p.legLo, legHi: p.legHi } as Vehicle;
       const cars = carsOf(fill([v]), 'railcar');
       expect(cars).toHaveLength(8);

@@ -73,18 +73,25 @@ describe('folds and reversals on dense paths', () => {
   it('the linear fold scan finds exactly what the binary-search scan found, on random paths', () => {
     let seed = 42;
     const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (let k = 0; k < 60; k++) {
+    let withFolds = 0;
+    for (let k = 0; k < 90; k++) {
       const xy: [number, number][] = [[0, 0]];
       let h = rand() * 360;
-      for (let i = 0; i < 400; i++) {
+      const kind = k % 3; // wandering with fold-backs; short (< 40 m); an exact retrace of itself
+      const n = kind === 1 ? 5 + Math.floor(rand() * 10) : 400;
+      for (let i = 0; i < n; i++) {
         h += rand() < 0.04 ? 150 + rand() * 60 : (rand() - 0.5) * 40; // mostly wandering, sometimes folding back
-        const step = rand() < 0.05 ? 0 : 0.5 + rand() * 4; // with repeated points
+        const step = rand() < 0.05 ? 0 : kind === 1 ? 0.5 + rand() * 2.5 : 0.5 + rand() * 4; // with repeated points
         const [x, y] = xy[xy.length - 1];
         xy.push([x + step * Math.sin((h * Math.PI) / 180), y + step * Math.cos((h * Math.PI) / 180)]);
       }
+      if (kind === 2) xy.push(...xy.slice(0, -1).reverse()); // back along exactly the same points
       const p = pts(xy);
-      expect(Array.from(foldCandidates(p))).toEqual(Array.from(oldFoldScan(p)));
+      const got = foldCandidates(p);
+      if (got.length) withFolds++;
+      expect(Array.from(got)).toEqual(Array.from(oldFoldScan(p)));
     }
+    expect(withFolds).toBeGreaterThan(20); // the comparison covers paths that do fold, not only ones that never do
   });
 
   it('a path of one point or none has length 0 and no fold', () => {

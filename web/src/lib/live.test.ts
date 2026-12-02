@@ -209,6 +209,59 @@ describe('Live', () => {
       }
       expect(jumps).toBe(1);
     });
+
+    const reversing = async () => {
+      tr.trips = [trip({ category: 'IC', path: PATH2, stops: [[0, 0, 0], [200, 300, cusp], [500, 500, g.length]] })];
+      await start();
+      return (at: number) => {
+        vi.setSystemTime(new Date((T0 + at) * 1000 + 300));
+        return live.vehicles(Date.now())[0];
+      };
+    };
+    /** Midpoints every 0.1 s from `a` to `b`; the largest step either way, and the steps of about L. */
+    const sweep = (frame: (at: number) => { drawDist: number }, a: number, b: number, from?: number) => {
+      // `from`: the midpoint drawn at `a` before an update that arrived at `a`
+      let prev = from ?? frame(a).drawDist;
+      if (from !== undefined) a -= 0.1;
+      let maxStep = 0;
+      let switches = 0;
+      for (let at = a + 0.1; at <= b + 1e-9; at += 0.1) {
+        const cur = frame(at).drawDist;
+        const step = Math.abs(cur - prev);
+        if (Math.abs(step - L) < 1) switches++;
+        else maxStep = Math.max(maxStep, step);
+        prev = cur;
+      }
+      return { maxStep, switches };
+    };
+
+    it('a +60 s delay after leaving the reversal stop does not flip the leg back: no jump either way', async () => {
+      const frame = await reversing();
+      // departed at 300; 50 m out along the outgoing leg a little later
+      let at = 300;
+      while (frame(at).drawDist < cusp + L / 2 + 50 && at < 400) at += 0.1;
+      const before = { ...frame(at) };
+      expect(before.legLo).toBeCloseTo(cusp, 6);
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [60, 60], [60, 60]] });
+      const { maxStep, switches } = sweep(frame, at, 450, before.drawDist);
+      expect(switches).toBe(0);
+      // per 0.1 s: travel under 1.2 m plus the blend sliding back the distance it had made (about 160 m) over 4 s,
+      // eased (at most 1.5 x offset / 4 s)
+      const offset = before.drawDist - cusp;
+      expect(maxStep).toBeLessThan(1.2 + 0.1 * 1.5 * (offset / 4) + 0.1);
+      expect(frame(450).legLo).toBeCloseTo(cusp, 6); // still the outgoing leg after the new departure (360)
+    });
+
+    it('a -60 s update while dwelling at the reversal stop switches the leg once', async () => {
+      const frame = await reversing();
+      sweep(frame, 220, 250);
+      const dwelling = frame(250).drawDist;
+      expect(dwelling).toBeCloseTo(cusp - L / 2, 6);
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [-60, -60], [-60, -60]] });
+      const { switches, maxStep } = sweep(frame, 250, 320, dwelling);
+      expect(switches).toBe(1);
+      expect(maxStep).toBeLessThan(10);
+    });
   });
 
   describe('delay updates', () => {

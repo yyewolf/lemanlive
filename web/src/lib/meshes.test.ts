@@ -76,15 +76,16 @@ describe('meshes', () => {
     }
   });
 
-  it('widens bodies while they would be thinner than 4 px, at most 2.2x; heightens at most 1.5x', () => {
+  it('widens bodies while they would be thinner than 4 px, at most 1.5x; heightens at most 1.25x', () => {
     const mpp = (z: number) => (78271.517 * Math.cos((46.4 * Math.PI) / 180)) / 2 ** z;
-    expect(widthBoost('railcar', 14)).toBe(2.2); // uncapped it would be about 4.5
-    expect(heightBoost('railcar', 14)).toBe(1.5);
+    expect(widthBoost('railcar', 14)).toBe(1.5); // uncapped it would be about 4.5
+    expect(heightBoost('railcar', 14)).toBe(1.25);
+    expect(widthBoost('railcar', 15.5)).toBe(1.5); // where models begin: 4.35 m, about 3 px
     expect(widthBoost('railcar', 16)).toBeCloseTo((4 * mpp(16)) / 2.9, 9); // 1.15: under the cap
-    expect(heightBoost('railcar', 16)).toBeCloseTo((4 * mpp(16)) / 2.9, 9);
+    expect(heightBoost('railcar', 16)).toBeCloseTo((4 * mpp(16)) / 2.9, 9); // 1.15: under both caps
     expect(widthBoost('railcar', 17)).toBe(1);
     expect(heightBoost('railcar', 17)).toBe(1);
-    expect(widthBoost('boat', 14)).toBeCloseTo((4 * mpp(14)) / 9, 9);
+    expect(widthBoost('boat', 14)).toBeCloseTo((4 * mpp(14)) / 9, 9); // 1.46
     expect(widthBoost('boat', 16)).toBe(1); // 9 m wide is wide enough
   });
 
