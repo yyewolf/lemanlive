@@ -62,11 +62,25 @@ func TestEffective(t *testing.T) {
 		{Arr: 290, Dep: 290, Dist: 3000},
 	}
 
-	t.Run("delay clamps following stops", func(t *testing.T) {
+	t.Run("arrival delay raises departure, following stop unchanged", func(t *testing.T) {
 		delays := [][2]int32{{0, 0}, {120, 0}, {0, 0}}
 		got := Effective(sched, delays)
-		if got[2].Arr < got[1].Dep {
-			t.Fatalf("C.Arr = %d before B.Dep = %d", got[2].Arr, got[1].Dep)
+		if got[1].Arr != 280 || got[1].Dep != 280 {
+			t.Fatalf("B = {Arr:%d Dep:%d}, want {Arr:280 Dep:280}", got[1].Arr, got[1].Dep)
+		}
+		if got[2].Arr != 290 {
+			t.Fatalf("C.Arr = %d, want 290", got[2].Arr)
+		}
+	})
+
+	t.Run("departure delay forces following stop to clamp", func(t *testing.T) {
+		delays := [][2]int32{{0, 0}, {0, 200}, {0, 0}}
+		got := Effective(sched, delays)
+		if got[1].Dep != 390 {
+			t.Fatalf("B.Dep = %d, want 390", got[1].Dep)
+		}
+		if got[2].Arr != 390 || got[2].Arr != got[1].Dep {
+			t.Fatalf("C.Arr = %d, want 390 (clamped to B.Dep)", got[2].Arr)
 		}
 	})
 
