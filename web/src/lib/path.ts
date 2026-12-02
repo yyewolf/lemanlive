@@ -1,12 +1,18 @@
 const EARTH_RADIUS = 6371008.8; // metres, same as the Go server
 const RAD = Math.PI / 180;
 const CUSP_DEG = 150;
+/** Path length (metres) over which the direction before and after a vertex is measured for a reversal. */
+export const FOLD_WINDOW_M = 20;
+/** A fold is a reversal only with a stop this close (metres along the path). */
+export const REVERSAL_STOP_M = 30;
 
 export type Pose = { lon: number; lat: number; bearing: number }; // bearing deg clockwise from north, 0..360
 
 export interface PathGeom {
   readonly length: number; // metres
-  readonly cusps: Float64Array; // distances where the path reverses (turn > 150°)
+  /** Distances of folds: vertices where the direction over 20 m before and 20 m after turns by more than 150°.
+   *  Only a fold near a stop is a reversal (see `reversals`). */
+  readonly folds: Float64Array;
   poseAt(dist: number, out: Pose): Pose; // clamps dist to [0, length]; writes into out
 }
 
@@ -52,21 +58,11 @@ export function makePath(points: [number, number][]): PathGeom {
     bearings[i] = heading;
   }
 
-  const cusps: number[] = [];
-  let prev = -1; // previous real segment
-  for (let i = 0; i < segs; i++) {
-    if (!real(i)) continue;
-    if (prev >= 0) {
-      const turn = Math.abs(((bearings[i] - bearings[prev] + 540) % 360) - 180);
-      if (turn > CUSP_DEG) cusps.push(cum[i]);
-    }
-    prev = i;
-  }
-
+  const folds = findFolds(points, cum, bearings);
   const length = n > 0 ? cum[n - 1] : 0;
   return {
     length,
-    cusps: Float64Array.from(cusps),
+    folds,
     poseAt(dist, out) {
       if (n === 0) {
         out.lon = 0;
@@ -99,4 +95,92 @@ export function makePath(points: [number, number][]): PathGeom {
       return out;
     },
   };
+}
+
+/** The point `d` metres along the polyline (clamped), written into `out` as [lon, lat]. */
+function pointAt(points: [number, number][], cum: Float64Array, d: number, out: [number, number]): [number, number] {
+  const n = points.length;
+  const x = Math.min(Math.max(d, 0), cum[n - 1]);
+  let lo = 0;
+  let hi = n - 2;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cum[mid] <= x) lo = mid;
+    else hi = mid - 1;
+  }
+  const seg = cum[lo + 1] - cum[lo];
+  const f = seg > 0 ? (x - cum[lo]) / seg : 0;
+  out[0] = points[lo][0] + f * (points[lo + 1][0] - points[lo][0]);
+  out[1] = points[lo][1] + f * (points[lo + 1][1] - points[lo][1]);
+  return out;
+}
+
+const turnOf = (a: number, b: number) => Math.abs(((b - a + 540) % 360) - 180);
+
+/**
+ * Vertices where the chord heading over the 20 m before (less where the path starts sooner) and the 20 m after turns
+ * by more than 150°. Neighbouring vertices of one fold all pass that test; the one with the sharpest turn between its
+ * own two segments stands for them.
+ */
+function findFolds(points: [number, number][], cum: Float64Array, bearings: Float64Array): Float64Array {
+  const n = points.length;
+  const out: number[] = [];
+  const back: [number, number] = [0, 0];
+  const ahead: [number, number] = [0, 0];
+  let best = -1; // vertex standing for the fold being collected
+  let bestTurn = -1;
+  let lastHit = -Infinity; // distance of the last vertex that passed
+  const flush = () => {
+    if (best >= 0) out.push(cum[best]);
+    best = -1;
+    bestTurn = -1;
+  };
+  for (let i = 1; i < n - 1; i++) {
+    const d = cum[i];
+    if (d <= 0 || d >= cum[n - 1] || cum[i + 1] === d) continue; // of repeated vertices, the last one
+    pointAt(points, cum, d - FOLD_WINDOW_M, back);
+    pointAt(points, cum, d + FOLD_WINDOW_M, ahead);
+    const v = points[i];
+    if ((back[0] === v[0] && back[1] === v[1]) || (ahead[0] === v[0] && ahead[1] === v[1])) continue;
+    const turn = turnOf(bearingOf(back, v), bearingOf(v, ahead));
+    if (turn <= CUSP_DEG) continue;
+    if (d - lastHit > FOLD_WINDOW_M) flush();
+    lastHit = d;
+    const local = turnOf(bearings[i - 1], bearings[i]);
+    if (local > bestTurn) {
+      best = i;
+      bestTurn = local;
+    }
+  }
+  flush();
+  return Float64Array.from(out);
+}
+
+/** The folds that are reversals: those with a stop within 30 m along the path. `stops` are the stops' distances. */
+export function reversals(folds: Float64Array, stops: ArrayLike<number>): Float64Array {
+  const keep: number[] = [];
+  for (let i = 0; i < folds.length; i++) {
+    for (let j = 0; j < stops.length; j++) {
+      if (Math.abs(stops[j] - folds[i]) <= REVERSAL_STOP_M) {
+        keep.push(folds[i]);
+        break;
+      }
+    }
+  }
+  return Float64Array.from(keep);
+}
+
+const chordA: Pose = { lon: 0, lat: 0, bearing: 0 };
+const chordB: Pose = { lon: 0, lat: 0, bearing: 0 };
+
+/** Heading (degrees clockwise from north) of the chord from `dist - half` to `dist + half` along the path; the path's
+ *  own heading at `dist` when the chord is too short to have one. */
+export function chordBearing(geom: PathGeom, dist: number, half: number): number {
+  geom.poseAt(dist + half, chordA);
+  geom.poseAt(dist - half, chordB);
+  const my = (chordA.lat + chordB.lat) / 2;
+  const dx = (chordA.lon - chordB.lon) * Math.cos(my * RAD);
+  const dy = chordA.lat - chordB.lat;
+  if (Math.hypot(dx, dy) > 1e-12) return (Math.atan2(dx, dy) / RAD + 360) % 360;
+  return geom.poseAt(dist, chordA).bearing;
 }

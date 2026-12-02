@@ -13,6 +13,8 @@ export type SyntheticSpec = {
   path: [number, number][]; // lon, lat
   mid: number; // metres along the path
   alpha?: number;
+  /** Metres per second along the path (debug and perf runs); the vehicle wraps round inside the path. */
+  speed?: number;
 };
 
 /** A stationary vehicle on a given path, for looking at bends and colours in dev and e2e (never used in production). */
@@ -20,7 +22,7 @@ export function syntheticVehicle(s: SyntheticSpec): Vehicle {
   const dims = dimsFor(s.mode, s.category);
   const geom = makePath(s.path);
   // clamped inside the leg (the whole path) like a real vehicle's midpoint
-  const drawDist = drawDistance(s.mid, 0, geom.length, trainLength(dims));
+  const drawDist = drawDistance(s.mid, 0, geom.length, trainLength(dims), geom.length);
   const pose: Pose = geom.poseAt(drawDist, { lon: 0, lat: 0, bearing: 0 });
   const trip = { color: s.color, mode: s.mode, category: s.category, operator: s.operator ?? '' };
   return {
@@ -38,4 +40,18 @@ export function syntheticVehicle(s: SyntheticSpec): Vehicle {
     legLo: 0,
     legHi: geom.length,
   };
+}
+
+/** Moves a synthetic vehicle `elapsedSec` seconds of `s.speed` from its `mid`, wrapping inside the path. */
+export function moveSynthetic(v: Vehicle, s: SyntheticSpec, elapsedSec: number, pose: Pose): void {
+  if (!s.speed) return;
+  const half = trainLength(v.dims) / 2;
+  const span = v.geom.length - 2 * half;
+  if (span <= 0) return;
+  const run = (((s.mid - half + s.speed * elapsedSec) % span) + span) % span;
+  v.drawDist = half + run;
+  v.geom.poseAt(v.drawDist, pose);
+  v.lon = pose.lon;
+  v.lat = pose.lat;
+  v.bearing = pose.bearing;
 }

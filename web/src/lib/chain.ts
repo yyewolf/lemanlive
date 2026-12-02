@@ -1,4 +1,5 @@
 import type { Mode } from './live';
+import type { Timing } from './position';
 
 export type Dims = { cars: number; carLength: number; gap: number }; // metres
 
@@ -25,31 +26,105 @@ export function trainLength(d: Dims): number {
   return d.cars * d.carLength + (d.cars - 1) * d.gap;
 }
 
-/** Midpoint distance of the vehicle: d clamped to [lo + L/2, hi - L/2]; if hi-lo < L, (lo+hi)/2. */
-export function drawDistance(d: number, lo: number, hi: number, length: number): number {
-  if (hi - lo < length) return (lo + hi) / 2;
-  return Math.min(Math.max(d, lo + length / 2), hi - length / 2);
+/** A train never shrinks below this share of its length; a path shorter than that draws one car. */
+export const MIN_CAR_SCALE = 0.5;
+
+/**
+ * Midpoint distance of the vehicle: d clamped to [lo + L/2, hi - L/2]. A leg shorter than the train clamps to the
+ * whole path [L/2, pathLength - L/2] instead (the cars then run on past the leg's ends); a path shorter than the
+ * train puts the midpoint in its middle.
+ */
+export function drawDistance(d: number, lo: number, hi: number, length: number, pathLength: number): number {
+  if (hi - lo >= length) return Math.min(Math.max(d, lo + length / 2), hi - length / 2);
+  if (pathLength < length) return pathLength / 2;
+  return Math.min(Math.max(d, length / 2), pathLength - length / 2);
 }
 
-/** [lo, hi] of the leg containing d; at a cusp the incoming leg until `leaving`. */
-export function legAt(cusps: Float64Array, length: number, d: number, leaving: boolean): [number, number] {
+/** The leg [lo, hi] containing d, written into `out`; at a cusp the incoming leg until `leaving`. */
+export function legAt(cusps: Float64Array, length: number, d: number, leaving: boolean, out: { lo: number; hi: number }): { lo: number; hi: number } {
   let lo = 0;
   for (let i = 0; i < cusps.length; i++) {
     const c = cusps[i];
-    if (d < c || (d === c && !leaving)) return [lo, c];
+    if (d < c || (d === c && !leaving)) {
+      out.lo = lo;
+      out.hi = c;
+      return out;
+    }
     lo = c;
   }
-  return [lo, length];
+  out.lo = lo;
+  out.hi = length;
+  return out;
 }
 
-/** Car centre distances, front first, for a midpoint; cars shrink evenly if the leg is shorter than the train. */
-export function carDistances(mid: number, lo: number, hi: number, d: Dims, out: Float64Array): number {
+/** How much the cars are scaled on a path of this length: 1, or path / train when shorter, never below 0.5;
+ *  0 when the path is too short even for that (one car of nominal length is drawn instead). */
+export function carScale(pathLength: number, d: Dims): number {
   const full = trainLength(d);
-  const avail = hi - lo;
-  const k = avail < full ? avail / full : 1;
+  if (pathLength >= full) return 1;
+  const k = pathLength / full;
+  return k >= MIN_CAR_SCALE ? k : 0;
+}
+
+/** Length of each drawn car on a path of this length (see `carScale`). */
+export function carLengthOn(pathLength: number, d: Dims): number {
+  const k = carScale(pathLength, d);
+  return k === 0 ? d.carLength : d.carLength * k;
+}
+
+/** Car centre distances, front first, for a midpoint; returns how many cars are drawn (one when `carScale` is 0). */
+export function carDistances(mid: number, pathLength: number, d: Dims, out: Float64Array): number {
+  const k = carScale(pathLength, d);
+  if (k === 0) {
+    out[0] = mid;
+    return 1;
+  }
   const carLength = d.carLength * k;
   const gap = d.gap * k;
-  const front = mid + (full * k) / 2 - carLength / 2;
+  const front = mid + (trainLength(d) * k) / 2 - carLength / 2;
   for (let i = 0; i < d.cars; i++) out[i] = front - i * (carLength + gap);
   return d.cars;
+}
+
+/** A stop this close (metres) to a cusp is at the cusp. */
+export const CUSP_SNAP_M = 5;
+
+export type Placement = { drawDist: number; legLo: number; legHi: number };
+const LEG = { lo: 0, hi: 0 };
+
+/**
+ * Where to draw a vehicle whose model distance is `dist` at trip time `at` (seconds): at a cusp stop it snaps onto
+ * the cusp and keeps the incoming leg until it has left the stop; the leg is limited to the first and last stop; the
+ * midpoint is clamped by `drawDistance`. Written into `out`, no allocation.
+ */
+export function placeOnPath(
+  dist: number,
+  at: number,
+  cusps: Float64Array,
+  stops: Timing[],
+  pathLength: number,
+  trainLen: number,
+  out: Placement,
+): Placement {
+  let leaving = false;
+  for (let i = 0; i < cusps.length; i++) {
+    const c = cusps[i];
+    if (Math.abs(dist - c) >= CUSP_SNAP_M) continue;
+    dist = c;
+    for (let j = 0; j < stops.length; j++) {
+      const s = stops[j];
+      if (Math.abs(s.dist - c) < CUSP_SNAP_M && at >= s.dep) {
+        leaving = true;
+        break;
+      }
+    }
+    break;
+  }
+  const leg = legAt(cusps, pathLength, dist, leaving, LEG);
+  const first = stops.length ? stops[0].dist : 0;
+  const last = stops.length ? stops[stops.length - 1].dist : pathLength;
+  out.legLo = Math.max(leg.lo, first);
+  out.legHi = Math.max(Math.min(leg.hi, last), out.legLo);
+  out.drawDist = drawDistance(dist, out.legLo, out.legHi, trainLen, pathLength);
+  return out;
 }

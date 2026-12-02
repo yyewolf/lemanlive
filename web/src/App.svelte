@@ -3,7 +3,7 @@
   import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
   import { Vehicles } from './lib/vehicles';
   import { Live, type Status, type Vehicle } from './lib/live';
-  import { syntheticVehicle, type SyntheticSpec } from './lib/debug';
+  import { moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
   import { createMap } from './lib/map';
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
@@ -131,6 +131,9 @@
     });
 
     const extra: Vehicle[] = [];
+    const extraSpecs: { spec: SyntheticSpec; t0: number }[] = []; // debug hook: what each injected vehicle was made from
+    const extraPose = { lon: 0, lat: 0, bearing: 0 };
+    const withExtra: Vehicle[] = []; // the frame's vehicles plus the injected ones, reused
     const frames: number[] = []; // debug hook: rAF timestamps of the last 2 s
     const stamp = (t: number) => {
       frames.push(t);
@@ -160,8 +163,14 @@
         inject: (spec: SyntheticSpec) => {
           const v = syntheticVehicle(spec);
           const at = extra.findIndex((x) => x.id === v.id);
-          if (at >= 0) extra[at] = v; // same id, new object: what Live does when a trip is re-added
-          else extra.push(v);
+          const made = { spec, t0: Date.now() };
+          if (at >= 0) {
+            extra[at] = v; // same id, new object: what Live does when a trip is re-added
+            extraSpecs[at] = made;
+          } else {
+            extra.push(v);
+            extraSpecs.push(made);
+          }
         },
         // light the models and headlights as of an instant (ISO string), or back to the clock with null
         setTime: (iso: string | null) => (debugNowMs = iso === null ? null : Date.parse(iso)),
@@ -267,7 +276,15 @@
       if (!reduced.matches || now - lastDraw >= 1000) {
         lastDraw = now;
         vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
-        const all = extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now);
+        // Live reuses the array it returns; Vehicles.update copies what it keeps
+        let all = live.vehicles(now);
+        if (extra.length) {
+          for (let i = 0; i < extra.length; i++) moveSynthetic(extra[i], extraSpecs[i].spec, (now - extraSpecs[i].t0) / 1000, extraPose);
+          withExtra.length = 0;
+          for (let i = 0; i < all.length; i++) withExtra.push(all[i]);
+          for (let i = 0; i < extra.length; i++) withExtra.push(extra[i]);
+          all = withExtra;
+        }
         // a restored follow starts once the trip is on screen (its clock may not have synced before)
         if (pending.armed()) {
           const id = pending.poll(now, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));

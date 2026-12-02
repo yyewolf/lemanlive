@@ -1,9 +1,9 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { bodyColor, colorFor } from './palette';
-import { dimsFor, drawDistance, legAt, trainLength, type Dims } from './chain';
-import { makePath, type PathGeom, type Pose } from './path';
+import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
+import { makePath, reversals, type PathGeom, type Pose } from './path';
 import { decodePolyline } from './polyline';
-import { distanceAt, ease, effective, type Timing } from './position';
+import { distanceAt, distanceInto, ease, effective, type At, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
 
@@ -21,7 +21,8 @@ export type Vehicle = {
   category: string;
   dims: Dims;
   geom: PathGeom;
-  /** Distance along `geom` of the vehicle's midpoint, clamped so no car overshoots its leg. */
+  /** Distance along `geom` of the vehicle's midpoint, clamped so no car overshoots its leg (or, when the leg is
+   *  shorter than the train, the whole path). */
   drawDist: number;
   legLo: number;
   legHi: number;
@@ -77,7 +78,7 @@ const FRAME_GAP_MS = 30_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
 const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
-const CUSP_SNAP_M = 1; // a stop this close to a cusp is at the cusp
+const MIN_PATH_M = 1; // a shorter path draws no vehicle
 const POSE: Pose = { lon: 0, lat: 0, bearing: 0 };
 const FETCH_TIMEOUT_MS = 15_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000]; // then 30 s again
@@ -91,6 +92,8 @@ type Tracked = {
   eff: Timing[];
   end: number; // effective last arrival, seconds after t0
   length: number; // train length, metres
+  /** Where the path reverses: its folds that have a stop within 30 m. */
+  cusps: Float64Array;
   vehicle: Vehicle;
   /** Rendering only: metres still to be removed from the position after a timing change. */
   blend?: { offset: number; startMs: number };
@@ -193,49 +196,47 @@ export class Live {
     this.closeStream = undefined;
   }
 
-  /** Positions for this frame. The Vehicle objects are reused between calls. */
+  /**
+   * Positions for this frame. Allocation-free: the returned array and the Vehicle objects in it are reused and
+   * rewritten by the next call, so a caller that keeps the list across frames must copy it.
+   */
   vehicles(nowMs: number): Vehicle[] {
     if (this.lastFrame !== null && nowMs - this.lastFrame > FRAME_GAP_MS) this.reload(true);
     this.lastFrame = nowMs;
 
     const silence = nowMs - this.lastContact;
-    const alpha = silence <= SILENCE_MS ? 1 : Math.max(0, 1 - (silence - SILENCE_MS) / FADE_MS);
-    const serverSec = (nowMs + this.offsetMs) / 1000;
-
-    const out: Vehicle[] = [];
-    for (const [id, t] of this.trips) {
-      const at = serverSec - t.t0;
-      if (at > t.end) {
-        this.trips.delete(id);
-        continue;
-      }
-      const d = distanceAt(t.eff, at);
-      if (!d.ok) continue;
-      const v = t.vehicle;
-      const first = t.eff[0].dist;
-      const last = t.eff[t.eff.length - 1].dist;
-      let dist = blended(t, d.dist, nowMs);
-      // at a cusp stop, snap onto the cusp and pick the leg by whether the train has left
-      let leaving = false;
-      for (const c of v.geom.cusps) {
-        if (Math.abs(dist - c) >= CUSP_SNAP_M) continue;
-        dist = c;
-        leaving = t.eff.some((s) => Math.abs(s.dist - c) < CUSP_SNAP_M && at >= s.dep);
-        break;
-      }
-      const [lo, hi] = legAt(v.geom.cusps, v.geom.length, dist, leaving);
-      v.legLo = Math.max(lo, first);
-      v.legHi = Math.max(Math.min(hi, last), v.legLo);
-      v.drawDist = drawDistance(dist, v.legLo, v.legHi, t.length);
-      v.geom.poseAt(v.drawDist, POSE);
-      v.lon = POSE.lon;
-      v.lat = POSE.lat;
-      v.bearing = POSE.bearing;
-      v.alpha = alpha;
-      out.push(v);
-    }
-    return out;
+    this.frameAlpha = silence <= SILENCE_MS ? 1 : Math.max(0, 1 - (silence - SILENCE_MS) / FADE_MS);
+    this.frameSec = (nowMs + this.offsetMs) / 1000;
+    this.frameMs = nowMs;
+    this.out.length = 0;
+    this.trips.forEach(this.place);
+    return this.out;
   }
+
+  private out: Vehicle[] = [];
+  private frameAlpha = 1;
+  private frameSec = 0;
+  private frameMs = 0;
+  private at: At = { dist: 0, ok: false };
+
+  /** One trip of the frame `vehicles` is building (a bound method, so the Map walk allocates nothing). */
+  private place = (t: Tracked, id: string): void => {
+    const at = this.frameSec - t.t0;
+    if (at > t.end) {
+      this.trips.delete(id);
+      return;
+    }
+    const d = distanceInto(t.eff, at, this.at);
+    if (!d.ok) return;
+    const v = t.vehicle;
+    placeOnPath(blended(t, d.dist, this.frameMs), at, t.cusps, t.eff, v.geom.length, t.length, v);
+    v.geom.poseAt(v.drawDist, POSE);
+    v.lon = POSE.lon;
+    v.lat = POSE.lat;
+    v.bearing = POSE.bearing;
+    v.alpha = this.frameAlpha;
+    this.out.push(v);
+  };
 
   private applyView(): void {
     if (this.destroyed) return;
@@ -383,6 +384,12 @@ export class Live {
       this.trips.delete(dto.id);
       return;
     }
+    const geom = makePath(decodePolyline(dto.path));
+    if (!(geom.length >= MIN_PATH_M)) {
+      // nowhere to draw it (one point, or none): no vehicle; the panel's detail is fetched on its own
+      this.trips.delete(dto.id);
+      return;
+    }
     const sched: Timing[] = dto.stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
     const eff = effective(sched, dto.delays);
     const mode = dto.mode as Mode;
@@ -393,6 +400,7 @@ export class Live {
       eff,
       end: lastArrival(eff),
       length: trainLength(dims),
+      cusps: reversals(geom.folds, sched.map((s) => s.dist)),
       vehicle: {
         id: dto.id,
         lon: 0,
@@ -405,7 +413,7 @@ export class Live {
         alpha: 1,
         category: dto.category,
         dims,
-        geom: makePath(decodePolyline(dto.path)),
+        geom,
         drawDist: 0,
         legLo: 0,
         legHi: 0,

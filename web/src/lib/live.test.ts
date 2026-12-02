@@ -85,16 +85,40 @@ describe('Live and Labels', () => {
     const labels = new Labels();
     const before = live.vehicles(Date.now());
     labels.update(before, 14);
-    expect(labels.data[0]).toBe(before[0]);
+    const first = before[0]; // the array itself is reused by the next call
+    expect(labels.data[0]).toBe(first);
     tr.handlers.trip!({ trip: trip() }); // same id: Live builds a new Vehicle
     const after = live.vehicles(Date.now());
-    expect(after[0]).not.toBe(before[0]);
+    expect(after[0]).not.toBe(first);
     expect(labels.update(after, 14)).toBe(true);
     expect(labels.data[0]).toBe(after[0]);
   });
 });
 
 describe('Live', () => {
+  it('reuses its result: the same array and the same Vehicle objects on consecutive frames', async () => {
+    tr.trips = [trip(), trip({ id: 'ch:20261202:b' })];
+    await start();
+    const one = live.vehicles(Date.now());
+    const members = [...one];
+    vi.advanceTimersByTime(1000);
+    const two = live.vehicles(Date.now());
+    expect(two).toBe(one);
+    expect(two).toHaveLength(2);
+    expect(two[0]).toBe(members[0]);
+    expect(two[1]).toBe(members[1]);
+  });
+
+  it('makes no vehicle for a path of one point or none, and never draws one at 0,0', async () => {
+    tr.trips = [trip({ id: 'one', path: '_m~xG_lfd@' }), trip({ id: 'none', path: '' }), trip({ id: 'same', path: '_m~xG_lfd@??' })];
+    await start();
+    expect(live.vehicles(Date.now())).toEqual([]);
+    expect(live.has('one')).toBe(false);
+    tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:a' }) });
+    tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:a', path: '_m~xG_lfd@' }) }); // re-added with no usable path
+    expect(live.vehicles(Date.now())).toEqual([]);
+  });
+
   it('places a fetched trip at the sampler position', async () => {
     await start();
     const vs = live.vehicles(Date.now());
@@ -141,11 +165,11 @@ describe('Live', () => {
     const pts = [46.2, 46.22, 46.21];
     const PATH2 = enc(pts[0]) + enc(6.1) + pts.slice(1).map((l, i) => enc(l - pts[i]) + enc(0)).join('');
     const g = makePath(decodePolyline(PATH2));
-    const cusp = g.cusps[0];
+    const cusp = g.folds[0];
     const L = trainLength(dimsFor('rail', 'IC'));
 
     it('holds the train on the incoming leg until it leaves, then on the outgoing leg', async () => {
-      expect(g.cusps).toHaveLength(1);
+      expect(g.folds).toHaveLength(1); // a fold with a stop on it: a reversal
       tr.trips = [
         trip({
           category: 'IC',

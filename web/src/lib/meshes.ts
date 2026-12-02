@@ -1,8 +1,16 @@
 import type { Mode } from './live';
 
-/** Metres for X (across) and Z (up); Y is a unit length (-0.5 tail .. +0.5 nose) that the layer scales to the car length. */
+/** Metres: X across, Y along (tail -NOMINAL/2 .. nose +NOMINAL/2), Z up. The layer scales Y by length / NOMINAL. */
 export type Mesh = { positions: Float32Array; normals: Float32Array; indices: Uint16Array };
+/** A mesh with a per-vertex colour factor (RGB, 0..1) that deck multiplies by the instance colour. */
+export type ColoredMesh = Mesh & { colors: Float32Array };
 export type Kind = 'railcar' | 'tramcar' | 'bus' | 'boat' | 'small';
+
+/** Length (metres) each kind's mesh is built at; the instance scale stretches Y to the real car (a factor near 1). */
+export const NOMINAL: Record<Kind, number> = { railcar: 24, tramcar: 14, bus: 12, boat: 48, small: 12 };
+
+/** Colour factor of the windows: the body colour darkened to this share (white bodies give a dark grey). */
+export const GLASS_FACTOR = 0.15;
 
 /** Where a car sits in its train: a nose (tapered end) only on the outer ends of the first and last car. */
 export type Variant = 'single' | 'head' | 'middle' | 'tail';
@@ -39,7 +47,7 @@ export const kindFor = (mode: Mode): Kind => KIND[mode] ?? 'bus';
 export const yawFor = (bearing: number): number => -bearing;
 
 type V3 = [number, number, number];
-/** A cross-section: centred on X, from z0 to z1, at unit position y. */
+/** A cross-section: centred on X, from z0 to z1, at position y (metres). */
 type Section = { y: number; w: number; z0: number; z1: number };
 
 class Builder {
@@ -103,65 +111,70 @@ class Builder {
  * Body of a road or rail car: a box whose tapered ends (in plan, lowered at the roof) depend on the variant.
  * The nose is +Y: `head` is tapered at +Y only, `tail` at -Y only, `middle` at neither, `single` at both.
  */
-function carSections(kind: Kind, length: number, variant: Variant): Section[] {
+function carSections(kind: Kind, variant: Variant): Section[] {
   const { w, h, end } = SIZE[kind];
-  const e = Math.min(end / length, 0.3);
+  const half = NOMINAL[kind] / 2;
+  const e = Math.min(end, 0.3 * NOMINAL[kind]);
   const cap = (y: number): Section => ({ y, w: w * 0.72, z0: 0, z1: h * 0.9 });
   const full = (y: number): Section => ({ y, w, z0: 0, z1: h });
   const tailEnd = variant === 'tail' || variant === 'single';
   const headEnd = variant === 'head' || variant === 'single';
   return [
-    ...(tailEnd ? [cap(-0.5), full(-0.5 + e)] : [full(-0.5)]),
-    ...(headEnd ? [full(0.5 - e), cap(0.5)] : [full(0.5)]),
+    ...(tailEnd ? [cap(-half), full(-half + e)] : [full(-half)]),
+    ...(headEnd ? [full(half - e), cap(half)] : [full(half)]),
   ];
 }
 
-/** Flat-shaded low-poly body. `length` (metres) only sets how long the tapered ends are in the unit-length mesh. */
-export function bodyMesh(kind: Kind, length: number, variant: Variant = 'single'): Mesh {
+/** Flat-shaded low-poly body, built in metres at the kind's nominal length. */
+export function bodyMesh(kind: Kind, variant: Variant = 'single'): Mesh {
   const { w, h, end } = SIZE[kind];
+  const N = NOMINAL[kind];
   const b = new Builder();
-  if (kind !== 'boat') return b.prism(carSections(kind, length, variant)).build();
-  // hull with a pointed bow, then a deckhouse and a wheelhouse
+  if (kind !== 'boat') return b.prism(carSections(kind, variant)).build();
+  // hull with a pointed bow, then a deckhouse and a wheelhouse (fractions of the length, as metres)
+  const y = (f: number) => f * N;
   const hull = 2.4;
-  const bow = Math.min(end / length, 0.3);
-  const stern = Math.min(4 / length, 0.2);
+  const bow = Math.min(end, 0.3 * N);
+  const stern = Math.min(4, 0.2 * N);
   b.prism([
-    { y: -0.5, w: w * 0.85, z0: 0, z1: hull },
-    { y: -0.5 + stern, w, z0: 0, z1: hull },
-    { y: 0.5 - bow, w, z0: 0, z1: hull },
-    { y: 0.5, w: w * 0.1, z0: 0, z1: hull },
+    { y: -N / 2, w: w * 0.85, z0: 0, z1: hull },
+    { y: -N / 2 + stern, w, z0: 0, z1: hull },
+    { y: N / 2 - bow, w, z0: 0, z1: hull },
+    { y: N / 2, w: w * 0.1, z0: 0, z1: hull },
   ]);
   b.prism([
-    { y: -0.3, w: w * 0.62, z0: hull, z1: 4.4 },
-    { y: 0.2, w: w * 0.62, z0: hull, z1: 4.4 },
+    { y: y(-0.3), w: w * 0.62, z0: hull, z1: 4.4 },
+    { y: y(0.2), w: w * 0.62, z0: hull, z1: 4.4 },
   ]);
   b.prism([
-    { y: 0.0, w: w * 0.4, z0: 4.4, z1: h },
-    { y: 0.16, w: w * 0.4, z0: 4.4, z1: h },
+    { y: y(0.0), w: w * 0.4, z0: 4.4, z1: h },
+    { y: y(0.16), w: w * 0.4, z0: 4.4, z1: h },
   ]);
   return b.build();
 }
 
-/** The window band, dark, standing 3 cm proud of the body so it never z-fights with it. */
-export function glassMesh(kind: Kind, length: number, variant: Variant = 'single'): Mesh {
+/** The window band, standing 3 cm proud of the body so it never z-fights with it. */
+export function glassMesh(kind: Kind, variant: Variant = 'single'): Mesh {
   const { w, h, end } = SIZE[kind];
+  const N = NOMINAL[kind];
+  const y = (f: number) => f * N;
   const o = 0.03;
   const b = new Builder();
   if (kind === 'boat') {
     b.prism([
-      { y: -0.27, w: w * 0.62 + 2 * o, z0: 2.8, z1: 3.9 },
-      { y: 0.17, w: w * 0.62 + 2 * o, z0: 2.8, z1: 3.9 },
+      { y: y(-0.27), w: w * 0.62 + 2 * o, z0: 2.8, z1: 3.9 },
+      { y: y(0.17), w: w * 0.62 + 2 * o, z0: 2.8, z1: 3.9 },
     ]);
     b.prism([
-      { y: 0.02, w: w * 0.4 + 2 * o, z0: 4.8, z1: 5.7 },
-      { y: 0.14, w: w * 0.4 + 2 * o, z0: 4.8, z1: 5.7 },
+      { y: y(0.02), w: w * 0.4 + 2 * o, z0: 4.8, z1: 5.7 },
+      { y: y(0.14), w: w * 0.4 + 2 * o, z0: 4.8, z1: 5.7 },
     ]);
     return b.build();
   }
-  const e = Math.min(end / length, 0.3);
-  const flat = 0.005; // a flat end keeps the band just short of the joint
-  const y0 = variant === 'tail' || variant === 'single' ? -0.5 + e : -0.5 + flat;
-  const y1 = variant === 'head' || variant === 'single' ? 0.5 - e : 0.5 - flat;
+  const e = Math.min(end, 0.3 * N);
+  const flat = 0.005 * N; // a flat end keeps the band just short of the joint
+  const y0 = variant === 'tail' || variant === 'single' ? -N / 2 + e : -N / 2 + flat;
+  const y1 = variant === 'head' || variant === 'single' ? N / 2 - e : N / 2 - flat;
   return b
     .prism([
       { y: y0, w: w + 2 * o, z0: h * 0.52, z1: h * 0.82 },
@@ -170,11 +183,41 @@ export function glassMesh(kind: Kind, length: number, variant: Variant = 'single
     .build();
 }
 
+/** Body and windows in one mesh: body vertices white (the instance colour shows as is), windows GLASS_FACTOR. */
+export function carMesh(kind: Kind, variant: Variant = 'single'): ColoredMesh {
+  const body = bodyMesh(kind, variant);
+  const glass = glassMesh(kind, variant);
+  const nb = body.positions.length / 3;
+  const ng = glass.positions.length / 3;
+  const positions = new Float32Array((nb + ng) * 3);
+  positions.set(body.positions);
+  positions.set(glass.positions, nb * 3);
+  const normals = new Float32Array((nb + ng) * 3);
+  normals.set(body.normals);
+  normals.set(glass.normals, nb * 3);
+  const colors = new Float32Array((nb + ng) * 3);
+  colors.fill(1, 0, nb * 3);
+  colors.fill(GLASS_FACTOR, nb * 3);
+  const indices = new Uint16Array(body.indices.length + glass.indices.length);
+  indices.set(body.indices);
+  for (let i = 0; i < glass.indices.length; i++) indices[body.indices.length + i] = glass.indices[i] + nb;
+  return { positions, normals, colors, indices };
+}
+
 const MIN_WIDTH_PX = 4;
 const MAP_LATITUDE = 46.4; // metres per pixel only needs the region's latitude
+/** At most this many times the real width, and this many times the real height. */
+export const MAX_WIDTH_BOOST = 2.2;
+export const MAX_HEIGHT_BOOST = 1.5;
 
-/** How much to widen (and heighten) a kind's body so it stays at least a few pixels wide when zoomed out; 1 once true scale is wide enough. Lengths are never exaggerated. */
-export function bodyBoost(kind: Kind, zoom: number): number {
+/** How much to widen a kind's body so it stays a few pixels wide when zoomed out: 1 at true scale, never over 2.2.
+ *  Lengths are never exaggerated. */
+export function widthBoost(kind: Kind, zoom: number): number {
   const metresPerPixel = (78271.517 * Math.cos((MAP_LATITUDE * Math.PI) / 180)) / 2 ** zoom; // 512 px tiles
-  return Math.max(1, (MIN_WIDTH_PX * metresPerPixel) / SIZE[kind].w);
+  return Math.min(MAX_WIDTH_BOOST, Math.max(1, (MIN_WIDTH_PX * metresPerPixel) / SIZE[kind].w));
+}
+
+/** How much to heighten a body alongside `widthBoost`: the same, capped at 1.5. */
+export function heightBoost(kind: Kind, zoom: number): number {
+  return Math.min(MAX_HEIGHT_BOOST, widthBoost(kind, zoom));
 }

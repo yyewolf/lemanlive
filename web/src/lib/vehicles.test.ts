@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Vehicle } from './live';
 import { makePath } from './path';
-import { dimsFor, drawDistance, trainLength } from './chain';
+import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
-import { CarBuffers, fillCandidates, Headlights, Labels, metresPerPixel, Vehicles, VehicleBuffers } from './vehicles';
+import { CarScene, fillCandidates, Headlights, Labels, metresPerPixel, Vehicles, VehicleBuffers } from './vehicles';
+import { VARIANTS, type Kind } from './meshes';
+import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
 
 // the overlay records the layers it is given, so a test can read the props deck would receive
@@ -25,9 +27,9 @@ describe('VehicleBuffers', () => {
 
   it('reuses its arrays', () => {
     const b = new VehicleBuffers();
-    b.fill(three);
+    b.fill(three, 1);
     const p = b.positions;
-    b.fill(three);
+    b.fill(three, 1);
     expect(b.positions).toBe(p);
     expect(b.count).toBe(3);
     expect(b.ids).toEqual(['a', 'b', 'c']);
@@ -40,9 +42,9 @@ describe('VehicleBuffers', () => {
   it('grows by doubling and keeps the data', () => {
     const b = new VehicleBuffers();
     const many = Array.from({ length: 700 }, (_, i) => v(`t${i}`, 6 + i / 1000, 45));
-    b.fill(three);
+    b.fill(three, 1);
     const small = b.positions.length;
-    b.fill(many);
+    b.fill(many, 1);
     expect(b.count).toBe(700);
     expect(b.positions.length).toBe(small * 4); // 256 -> 512 -> 1024 vehicles
     expect(b.ids[699]).toBe('t699');
@@ -52,6 +54,27 @@ describe('VehicleBuffers', () => {
 
 const M_PER_DEG = 111195.0802;
 
+type Car = { variant: string; lon: number; lat: number; yaw: number; length: number; owner: number; color: number[] };
+/** The cars of one kind as the scene wrote them: single, head, middles, tail (path order for one vehicle). */
+function carsOf(scene: CarScene, kind: Kind): Car[] {
+  const out: Car[] = [];
+  for (const variant of VARIANTS) {
+    const b = scene.get(kind, variant);
+    for (let i = 0; i < b.count; i++) {
+      out.push({
+        variant, lon: b.positions[i * 3], lat: b.positions[i * 3 + 1], yaw: b.orientations[i * 3 + 1], length: b.lengths[i],
+        owner: b.owner[i], color: Array.from(b.colors.slice(i * 4, i * 4 + 4)),
+      });
+    }
+  }
+  return out;
+}
+const fill = (vs: Vehicle[], selected: string | null = null) => {
+  const scene = new CarScene();
+  scene.fill(vs, selected);
+  return scene;
+};
+
 function train(points: [number, number][], mid: number, dims = { cars: 8, carLength: 26, gap: 1 }): Vehicle {
   const geom = makePath(points);
   return {
@@ -60,39 +83,51 @@ function train(points: [number, number][], mid: number, dims = { cars: 8, carLen
   } as Vehicle;
 }
 
-describe('CarBuffers', () => {
+describe('CarScene', () => {
   const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
 
   it('places each car at its own distance', () => {
-    // 8 cars of 26 m and 7 gaps of 1 m = 215 m; first car centre at 500 + 107.5 - 13 = 594.5 m... minus half a car: 594.5? no: 500 + 107.5 - 13.25 below
-    const cars = new CarBuffers();
-    cars.fill([train(north, 500)], 'railcar');
-    expect(cars.count).toBe(8);
-    expect(cars.positions[1]).toBeCloseTo(46 + (500 + 107.5 - 13) / M_PER_DEG, 7);
-    expect(cars.positions[4]).toBeCloseTo(46 + (500 + 107.5 - 13 - 27) / M_PER_DEG, 7);
-    expect(cars.lengths[0]).toBe(26);
-    expect(cars.orientations[1]).toBeCloseTo(0, 6); // heading north: yaw 0
-    expect(Array.from(cars.owner.slice(0, 8))).toEqual(Array(8).fill(0));
+    // 8 cars of 26 m and 7 gaps of 1 m = 215 m: the first car's centre is 215 / 2 - 26 / 2 = 94.5 m ahead of the midpoint
+    const cars = carsOf(fill([train(north, 500)]), 'railcar');
+    expect(cars).toHaveLength(8);
+    expect(cars[0].lat).toBeCloseTo(46 + (500 + 94.5) / M_PER_DEG, 7);
+    expect(cars[1].lat).toBeCloseTo(46 + (500 + 94.5 - 27) / M_PER_DEG, 7);
+    expect(cars[0].length).toBe(26);
+    expect(cars[1].yaw).toBeCloseTo(0, 6); // heading north: yaw 0
+    expect(cars.map((c) => c.owner)).toEqual(Array(8).fill(0));
   });
 
-  it('only takes vehicles of its kind, and lightens the selected one', () => {
+  it('sorts cars by kind in one pass, and lightens the selected one', () => {
     const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), id: 'b', mode: 'bus', body: '#000000' } as Vehicle;
-    const cars = new CarBuffers();
-    cars.fill([train(north, 500), bus], 'bus', 'b');
-    expect(cars.count).toBe(1);
-    expect(cars.owner[0]).toBe(1);
-    expect(Array.from(cars.colors.slice(0, 4))).toEqual([64, 64, 64, 255]);
+    const scene = fill([train(north, 500), bus], 'b');
+    const buses = carsOf(scene, 'bus');
+    expect(buses).toHaveLength(1);
+    expect(buses[0].owner).toBe(1);
+    expect(buses[0].color).toEqual([64, 64, 64, 255]);
+    expect(carsOf(scene, 'railcar')).toHaveLength(8);
+    expect(scene.buffers.reduce((n, b) => n + b.count, 0)).toBe(9);
+  });
+
+  it('reuses its buffers between frames and grows them by doubling', () => {
+    const scene = new CarScene();
+    scene.fill([train(north, 500)]);
+    const mid = scene.get('railcar', 'middle');
+    const arrays = mid.positions;
+    scene.fill([train(north, 500)]);
+    expect(mid.positions).toBe(arrays);
+    expect(mid.positions.length).toBe(64 * 3);
+    scene.fill(Array.from({ length: 20 }, () => train(north, 500))); // 120 middle cars
+    expect(mid.count).toBe(120);
+    expect(mid.positions.length).toBe(128 * 3);
   });
 
   it('heads east along an eastbound path', () => {
     const east: [number, number][] = [[6, 46], [6 + 1000 / (M_PER_DEG * Math.cos((46 * Math.PI) / 180)), 46]];
-    const cars = new CarBuffers();
-    cars.fill([train(east, 500)], 'railcar');
-    expect(cars.orientations[1]).toBeCloseTo(-90, 3);
+    expect(carsOf(fill([train(east, 500)]), 'railcar')[1].yaw).toBeCloseTo(-90, 3);
   });
 
   it('bends through a curve: cars lie on the arc, nose to tail', () => {
-    // quarter circle of radius 150 m, from heading north to heading east
+    // quarter circle of radius 150 m, from heading north to heading east; a regional train (4 cars of 18.5 m)
     const R = 150;
     const cx = 6;
     const cy = 46;
@@ -102,29 +137,25 @@ describe('CarBuffers', () => {
       const a = (i * Math.PI) / 180; // swept clockwise around a centre R east of the start
       pts.push([cx + (R - R * Math.cos(a)) / kx, cy + (R * Math.sin(a)) / M_PER_DEG]);
     }
-    const v = train(pts, (Math.PI / 2) * R * 0.5, { cars: 4, carLength: 26, gap: 1 });
-    const cars = new CarBuffers();
-    cars.fill([v], 'railcar');
-    expect(cars.count).toBe(4);
+    const dims = dimsFor('rail', 'S');
+    const pitch = dims.carLength + dims.gap; // 19.5 m between car centres along the arc
+    const cars = carsOf(fill([train(pts, (Math.PI / 2) * R * 0.5, dims)]), 'railcar');
+    expect(cars).toHaveLength(4);
     const centre = [cx + R / kx, cy]; // circle centre: east of the start
-    const at = (i: number) => [cars.positions[i * 3], cars.positions[i * 3 + 1]];
-    const yaws = [] as number[];
     for (let i = 0; i < 4; i++) {
-      const [x, y] = at(i);
+      const { lon: x, lat: y } = cars[i];
       const r = Math.hypot((x - centre[0]) * kx, (y - centre[1]) * M_PER_DEG);
       expect(r).toBeLessThan(R + 0.01);
-      expect(r).toBeGreaterThan(R - 1.5); // a 26 m chord sits ~0.56 m inside the arc
-      yaws.push(cars.orientations[i * 3 + 1]);
+      expect(r).toBeGreaterThan(R - 0.4); // an 18.5 m chord sits 0.29 m inside the arc
       if (i > 0) {
-        const [px, py] = at(i - 1);
-        const gap = Math.hypot((px - x) * kx, (py - y) * M_PER_DEG);
-        expect(gap).toBeGreaterThan(26.5); // centres a car + gap apart along the arc, chord a hair shorter
-        expect(gap).toBeLessThan(27.01);
+        const gap = Math.hypot((cars[i - 1].lon - x) * kx, (cars[i - 1].lat - y) * M_PER_DEG);
+        expect(gap).toBeGreaterThan(pitch - 0.06); // centres a car + gap apart along the arc; chord midpoints sit inside it
+        expect(gap).toBeLessThan(pitch + 0.01);
       }
     }
-    // the front car (index 0) has turned further toward east than the rear car: yaw falls from 0 toward -90
-    expect(yaws[0]).toBeLessThan(yaws[3]);
-    expect(yaws[0] - yaws[3]).toBeCloseTo(-(3 * 27 * 180) / (Math.PI * R), 0);
+    // the front car has turned further toward east than the rear car: yaw falls from 0 toward -90
+    expect(cars[0].yaw).toBeLessThan(cars[3].yaw);
+    expect(cars[0].yaw - cars[3].yaw).toBeCloseTo(-(3 * pitch * 180) / (Math.PI * R), 0);
   });
 });
 
@@ -186,68 +217,102 @@ describe('fillCandidates', () => {
   });
 });
 
-describe('CarBuffers variants, fade and legs', () => {
+describe('CarScene variants, fade and short paths', () => {
   const M = 111195.0802;
   const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
 
   it('uses head, middle x3, tail in path order for 5 cars, and single for one', () => {
-    const cars = new CarBuffers();
-    cars.fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })], 'railcar');
-    expect(cars.variants.slice(0, cars.count)).toEqual(['head', 'middle', 'middle', 'middle', 'tail']);
+    expect(carsOf(fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })]), 'railcar').map((c) => c.variant)).toEqual(['head', 'middle', 'middle', 'middle', 'tail']);
     const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), mode: 'bus' } as Vehicle;
-    cars.fill([bus], 'bus');
-    expect(cars.variants.slice(0, cars.count)).toEqual(['single']);
+    expect(carsOf(fill([bus]), 'bus').map((c) => c.variant)).toEqual(['single']);
   });
 
-  it('writes only the asked variant', () => {
-    const cars = new CarBuffers();
-    cars.fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })], 'railcar', null, 'middle');
-    expect(cars.count).toBe(3);
-    cars.fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })], 'railcar', null, 'head');
-    expect(cars.count).toBe(1);
-    expect(cars.positions[1]).toBeCloseTo(46 + (500 + (5 * 20 + 4) / 2 - 10) / M, 7); // the front car
+  it('the front car is the head', () => {
+    const scene = fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })]);
+    expect(scene.get('railcar', 'middle').count).toBe(3);
+    expect(scene.get('railcar', 'head').count).toBe(1);
+    expect(scene.get('railcar', 'head').positions[1]).toBeCloseTo(46 + (500 + (5 * 20 + 4) / 2 - 10) / M, 7);
   });
 
-  it('glass alpha follows the body alpha for every car', () => {
-    const half = { ...train(north, 500), alpha: 0.5 } as Vehicle;
-    const cars = new CarBuffers();
-    cars.fill([half], 'railcar');
-    expect(cars.count).toBe(8);
-    for (let i = 0; i < 8; i++) {
-      expect(cars.colors[i * 4 + 3]).toBe(128);
-      expect(cars.glassColors[i * 4 + 3]).toBe(cars.colors[i * 4 + 3]);
-      expect(Array.from(cars.glassColors.slice(i * 4, i * 4 + 3))).toEqual([22, 28, 38]);
-    }
+  it('carries the vehicle alpha on every car (the windows are in the same mesh, so they fade with the body)', () => {
+    const cars = carsOf(fill([{ ...train(north, 500), alpha: 0.5 } as Vehicle]), 'railcar');
+    expect(cars).toHaveLength(8);
+    for (const c of cars) expect(c.color[3]).toBe(128);
   });
 
   it('long-distance dims (26.5 m cars): first car centre from its own arithmetic', () => {
     const d = dimsFor('rail', 'IC');
     const full = d.cars * d.carLength + (d.cars - 1) * d.gap; // 219
-    const cars = new CarBuffers();
-    cars.fill([train(north, 500, d)], 'railcar');
-    expect(cars.count).toBe(d.cars);
-    expect(cars.positions[1]).toBeCloseTo(46 + (500 + full / 2 - d.carLength / 2) / M, 7);
-    expect(cars.lengths[0]).toBeCloseTo(26.5, 5);
+    const cars = carsOf(fill([train(north, 500, d)]), 'railcar');
+    expect(cars).toHaveLength(d.cars);
+    expect(cars[0].lat).toBeCloseTo(46 + (500 + full / 2 - d.carLength / 2) / M, 7);
+    expect(cars[0].length).toBeCloseTo(26.5, 5);
   });
 
-  it('keeps every car inside a leg shorter than the train, and near a path end', () => {
-    const geom = makePath(north);
-    // wanted midpoints as the model would give them; Live clamps them to the leg with drawDistance
-    for (const [want, lo, hi] of [[100, 0, 100], [500, 400, 560], [20, 0, 1000], [990, 0, 1000]] as const) {
-      const mid = drawDistance(want, lo, hi, trainLength({ cars: 8, carLength: 26, gap: 1 }));
-      const v = { ...train(north, mid), geom, drawDist: mid, legLo: lo, legHi: hi } as Vehicle;
-      const cars = new CarBuffers();
-      cars.fill([v], 'railcar');
-      for (let i = 0; i < cars.count; i++) {
-        const lat = cars.positions[i * 3 + 1];
-        expect(Number.isFinite(lat)).toBe(true);
-        const d = (lat - 46) * M;
-        expect(d).toBeGreaterThanOrEqual(lo - 1e-3);
-        expect(d).toBeLessThanOrEqual(hi + 1e-3);
-        expect(Number.isFinite(cars.orientations[i * 3 + 1])).toBe(true);
-        expect(cars.lengths[i]).toBeGreaterThan(0);
+  it('never shrinks cars for a short leg: a leg shorter than the train clamps to the whole path', () => {
+    const L = trainLength({ cars: 8, carLength: 26, gap: 1 }); // 215
+    const p = { drawDist: 0, legLo: 0, legHi: 0 };
+    // a cusp at 560 with stops at 400 (start), 560 (the cusp) and 1000: the leg 400..560 is 160 m
+    placeOnPath(500, 0, Float64Array.of(560), [{ arr: 0, dep: 0, dist: 400 }, { arr: 9, dep: 9, dist: 560 }, { arr: 99, dep: 99, dist: 1000 }], 1000, L, p);
+    expect(p.legLo).toBe(400);
+    expect(p.legHi).toBe(560);
+    expect(p.drawDist).toBe(500); // inside [107.5, 892.5] of the path: not moved
+    const cars = carsOf(fill([{ ...train(north, p.drawDist), legLo: p.legLo, legHi: p.legHi } as Vehicle]), 'railcar');
+    expect(cars.map((c) => c.length)).toEqual(Array(8).fill(26));
+  });
+
+  it('a path shorter than the train shrinks the cars to fit, never below half; shorter still, one car of nominal length', () => {
+    const d = { cars: 8, carLength: 26, gap: 1 }; // 215 m
+    const path = (len: number): [number, number][] => [[6, 46], [6, 46 + len / M]];
+    const shrunk = carsOf(fill([train(path(150), 75, d)]), 'railcar');
+    expect(shrunk).toHaveLength(8);
+    for (const c of shrunk) expect(c.length).toBeCloseTo((26 * 150) / 215, 4);
+    expect(shrunk[0].length / 26).toBeGreaterThanOrEqual(0.5);
+    const one = carsOf(fill([train(path(100), 50, d)]), 'railcar');
+    expect(one).toHaveLength(1);
+    expect(one[0].variant).toBe('single');
+    expect(one[0].length).toBe(26);
+    expect(one[0].lat).toBeCloseTo(46 + 50 / M, 7); // centred on the vehicle
+  });
+
+  it('a 15 m sideways join at a stop does not shrink a 219 m train, and nothing is NaN', () => {
+    const g = makePath(eastWithJoin(15));
+    const d = dimsFor('rail', 'IC');
+    const stopAt = 515; // the tip of the join
+    for (const at of [480, 515, 530, 560]) {
+      const p = { drawDist: 0, legLo: 0, legHi: 0 };
+      placeOnPath(at, 0, new Float64Array(0), [{ arr: 0, dep: 0, dist: 0 }, { arr: 9, dep: 9, dist: stopAt }, { arr: 99, dep: 99, dist: g.length }], g.length, trainLength(d), p);
+      const v = { ...train([[6, 46], [6, 46.001]], 0, d), geom: g, drawDist: p.drawDist, legLo: p.legLo, legHi: p.legHi } as Vehicle;
+      const cars = carsOf(fill([v]), 'railcar');
+      expect(cars).toHaveLength(8);
+      for (const c of cars) {
+        expect(c.length).toBe(26.5);
+        expect(Number.isFinite(c.lon) && Number.isFinite(c.lat) && Number.isFinite(c.yaw)).toBe(true);
       }
     }
+  });
+});
+
+describe('shape heading', () => {
+  it('is constant within 2° along a noisy straight line of 1 m segments', () => {
+    const xy: [number, number][] = [];
+    let seed = 11;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
+    for (let x = 0; x <= 800; x++) xy.push([x, 0.3 * rand()]);
+    const geom = makePath(pts(xy));
+    const mpp = metresPerPixel(12.5, 46);
+    const vs: Vehicle[] = [];
+    for (let d = 200; d <= 600; d += 2.3) vs.push({ ...v(`s${d}`, 6, 0), mode: 'bus', geom, drawDist: d, bearing: geom.poseAt(d, { lon: 0, lat: 0, bearing: 0 }).bearing } as Vehicle);
+    const b = new VehicleBuffers();
+    b.fill(vs, mpp);
+    for (let i = 0; i < b.count; i++) expect(Math.abs(-b.angles[i] - 90)).toBeLessThan(2);
+    const lamps = new Headlights();
+    lamps.addShapes(vs.slice(0, 1), mpp);
+    const kx = M_PER_DEG * Math.cos((46 * Math.PI) / 180);
+    const dLat = ((lamps.positions[1] + lamps.positions[4]) / 2 - vs[0].lat) * M_PER_DEG;
+    const dLon = ((lamps.positions[0] + lamps.positions[3]) / 2 - vs[0].lon) * kx;
+    expect(Math.abs((Math.atan2(dLon, dLat) * 180) / Math.PI - 90)).toBeLessThan(2); // the lamps are ahead along the chord too
+    expect(Math.max(...vs.map((x) => Math.abs(x.bearing - 90)))).toBeGreaterThan(10); // segment bearings would flicker
   });
 });
 
@@ -290,7 +355,7 @@ describe('fillCandidates at the models level', () => {
 });
 
 describe('Vehicles at the models level', () => {
-  it('hands deck the same mesh objects on consecutive updates, and fades the glass with the body', () => {
+  it('hands deck the same mesh objects on consecutive updates: one layer per (kind, variant), windows in the mesh', () => {
     vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const M = 111195.0802;
@@ -300,12 +365,35 @@ describe('Vehicles at the models level', () => {
     vehicles.update(vs, 16, null);
     vi.unstubAllGlobals();
     const [one, two] = given.slice(-2).map((g) => new Map(g.layers.map((l) => [l.id, l.props])));
-    const meshIds = [...one.keys()].filter((id) => /^(body|glass)-/.test(id));
-    expect(meshIds.sort()).toEqual(['body-railcar-head', 'body-railcar-middle', 'body-railcar-tail', 'glass-railcar-head', 'glass-railcar-middle', 'glass-railcar-tail']);
+    const meshIds = [...one.keys()].filter((id) => /^car-/.test(id));
+    expect(meshIds.sort()).toEqual(['car-railcar-head', 'car-railcar-middle', 'car-railcar-tail']);
+    expect([...one.keys()].some((id) => /^(body|glass)-/.test(id))).toBe(false);
     for (const id of meshIds) expect(two.get(id)!.mesh).toBe(one.get(id)!.mesh);
+    const mesh = two.get('car-railcar-middle')!.mesh as { attributes: { colors: { value: Float32Array; size: number } } };
+    expect(mesh.attributes.colors.size).toBe(3);
+    expect(Math.min(...mesh.attributes.colors.value)).toBeCloseTo(0.15, 6);
     const colors = (id: string) => ((two.get(id)!.data as never) as { attributes: { getColor: { value: Uint8Array } } }).attributes.getColor.value;
-    expect(colors('glass-railcar-middle')[3]).toBe(128);
-    expect(colors('body-railcar-middle')[3]).toBe(128);
+    expect(colors('car-railcar-middle')[3]).toBe(128);
+    expect(vehicles.drawn()).toMatchObject({ 'car-railcar-head': 1, 'car-railcar-middle': 6, 'car-railcar-tail': 1 });
+  });
+
+  it('keeps its own copy of the vehicle list: a caller rewriting its array cannot change what is drawn or picked', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const M = 111195.0802;
+    const vehicles = new Vehicles({ addControl: () => {}, getCenter: () => ({ lat: 46 }) } as never);
+    vi.unstubAllGlobals();
+    const shared = [{ ...train([[6, 46], [6, 46 + 1000 / M]], 500), lon: 6, lat: 46.004 } as Vehicle];
+    vehicles.update(shared, 11, null);
+    const dots1 = given[given.length - 1].layers.find((l) => l.id === 'core')!.props.data;
+    shared.length = 0; // what Live does at the start of its next frame
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    expect(vehicles.candidates({ project: () => ({ x: 0, y: 0 }) } as never, out)).toBe(1);
+    expect(vehicles.drawnPoint('ic')).not.toBeNull();
+    vehicles.update([], 11, null);
+    const dots2 = given[given.length - 1].layers.find((l) => l.id === 'core')!.props.data;
+    expect(dots2).not.toBe(dots1); // a new data reference each frame, so deck notices the count change
+    expect(dots2).toHaveLength(0);
   });
 });
 
@@ -327,10 +415,9 @@ describe('Labels identity', () => {
 describe('Headlights', () => {
   it('puts two lamps at the nose of the leading car only', () => {
     const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
-    const cars = new CarBuffers();
-    cars.fill([train(north, 500)], 'railcar'); // 8 cars: head, 6 middle, tail
+    const scene = fill([train(north, 500)]); // 8 cars: head, 6 middle, tail
     const lamps = new Headlights();
-    lamps.addCars(cars);
+    for (const b of scene.buffers) lamps.addCars(b);
     expect(lamps.count).toBe(2);
     const noseLat = 46 + (500 + 107.5 - 13 + 13 + 0.2) / M_PER_DEG; // head centre + half a car + 0.2 m
     expect(lamps.positions[1]).toBeCloseTo(noseLat, 6);
@@ -338,6 +425,18 @@ describe('Headlights', () => {
     expect(lamps.positions[3] - lamps.positions[0]).toBeGreaterThan(0); // the pair spans the track, west lamp first
     expect(lamps.positions[3] - lamps.positions[0]).toBeCloseTo(1.6 / (M_PER_DEG * Math.cos((46 * Math.PI) / 180)), 7);
     expect(lamps.colors[3]).toBe(255);
+    expect(lamps.radii[0]).toBeCloseTo(0.35, 6);
+  });
+
+  it('follows the body width boost: lamps stay on the nose corners of a widened body', () => {
+    const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
+    const lamps = new Headlights();
+    lamps.addCars(fill([train(north, 500)]).get('railcar', 'head'), 2.2, 1.5);
+    const kx = M_PER_DEG * Math.cos((46 * Math.PI) / 180);
+    expect((lamps.positions[3] - lamps.positions[0]) * kx).toBeCloseTo(1.6 * 2.2, 3);
+    expect((lamps.positions[3] - lamps.positions[0]) * kx).toBeLessThan(2.9 * 0.72 * 2.2); // inside the widened nose
+    expect(lamps.radii[0]).toBeCloseTo(0.35 * 2.2, 6);
+    expect(lamps.positions[2]).toBeCloseTo(1.5, 9);
   });
 
   it('keeps earlier lamps when it grows, and reuses its arrays', () => {
