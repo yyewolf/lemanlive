@@ -10,7 +10,7 @@ make test     # Go tests (and frontend tests once web/package.json exists)
 make build    # frontend build, then bin/lemanlive
 ```
 
-The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2 GB of RAM during the nightly rebuild. `/healthz` returns 200 once that start-up load is done.
+The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2.2 GB of RAM during a rebuild with the track graph (measured peak resident size of the whole server); set `GOMEMLIMIT` on smaller hosts. `/healthz` returns 200 once that start-up load is done.
 
 ## Configuration
 
@@ -48,15 +48,15 @@ curl -LO https://download.geofabrik.de/europe/france/rhone-alpes-latest.osm.pbf
 make graph PBF="switzerland-latest.osm.pbf rhone-alpes-latest.osm.pbf"
 ```
 
-The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set.
+The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. After `make graph`, restart the server for the new graph to be used; it then re-routes automatically.
 
 Measured with the two extracts above on a 12-core machine:
 
 - Graph build: about 27 s, about 0.8 GB of RAM, a 42 MB file (2.5 million nodes, 4.5 million edges).
 - Graph load at server start: 1 to 2 s.
-- Timetable rebuild of the Swiss feed (about 650,000 trips over three days): 13 to 22 s without the graph and 17 to 28 s with it over five runs. Routing every trip takes 6 to 9 s on two workers.
-- Memory: the peak heap of a routed rebuild was 612 to 765 MiB above the same rebuild without routing (budget: 800 MiB). The budget is met with a small margin, and the margin varies from run to run. The growth in resident memory is larger because the Go runtime keeps freed pages: 944 MiB in the last run. The whole server peaked at 3.2 GB resident during a rebuild before routing was limited to two workers.
-- Quality: about 98.6 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 93 % of bus legs between Swiss stops follow a road (72.5 % of all bus legs).
+- Timetable rebuild of the Swiss feed (about 650,000 trips over three days): 13 to 23 s without the graph and 17 to 33 s with it. Routing every trip takes 6 to 11 s on two workers.
+- Memory: the whole server peaked at 2.1 GiB resident (`VmHWM`) over a start with no snapshot cache, a full routed rebuild and the cache write, with routing on two workers. In the real-feed test the peak heap of a routed rebuild was 256 to 325 MiB above the same rebuild without routing (budget: 800 MiB); the resident growth is larger, about 700 MiB, because the Go runtime keeps freed pages. Before routing was limited to two workers the server peaked at 3.2 GB.
+- Quality: about 98.6 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 93 % of bus legs between Swiss stops follow a road (74 % of all bus legs). Rail routes never turn by more than 120 degrees at a junction, except to reverse at a dead end.
 - Payload: a `/api/trips` response for the Geneva area (`bbox=6.0,46.1,6.4,46.3&zoom=12`, 08:00) is about 760 KB gzipped (1.9 MB raw, 1423 trips, 361 distinct paths), above the 400 KB target.
 
 Use the full France extract (5.1 GB) only once French feeds are added.
