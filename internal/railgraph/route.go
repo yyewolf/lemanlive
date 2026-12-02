@@ -133,18 +133,25 @@ func (s *scratch) pop() heapItem {
 	}
 }
 
+// snapPenalty weighs how far a stop is from the edge it snaps to: choosing a
+// route costs its length plus snapPenalty times each end's stop-to-edge offset,
+// so a far parallel track only wins when it saves more than twice the extra
+// offset. The penalty only steers the choice; the cut-offs use plain length.
+const snapPenalty = 2
+
 // seed is a search start: the node reached by leaving a source candidate.
 type seed struct {
 	node uint32
 	src  int
-	cost float32
+	cost float32 // along-edge length to node plus the source snap penalty
 }
 
 // Leg returns the path from a to b over edges whose Kind&ks != 0, starting at
 // the projection of a and ending at the projection of b (a and b themselves are
-// not included). Consecutive points are never equal: a zero-length leg is the
-// one projected point. On anything but LegRouted, pts is nil and the caller draws a
-// straight line.
+// not included). Among the candidate snaps it picks the route of least length
+// plus snapPenalty times both stop-to-edge offsets. Consecutive points are
+// never equal: a zero-length leg is the one projected point. On anything but
+// LegRouted, pts is nil and the caller draws a straight line.
 func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
 	g := r.g
 	radius := Radius(ks)
@@ -160,21 +167,28 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	if len(srcs) == 0 {
 		return nil, LegNoPath
 	}
-
-	if p, ok := directLeg(g, srcs, dsts); ok {
-		return p, LegRouted
-	}
-
 	straight := geo.Haversine(a, b)
-	bound := 3*straight + 2*radius
-	var maxSnap float64
+
+	// A source and target on the same edge give a candidate without search;
+	// it competes with the search results on the same penalised cost.
+	best, direct, directLen := directLeg(g, srcs, dsts)
+
+	minSnap := math.Inf(1)
 	for _, d := range dsts {
-		maxSnap = math.Max(maxSnap, d.Dist)
+		minSnap = math.Min(minSnap, d.Dist)
 	}
-	// Every target point is within maxSnap of b, so this never overestimates.
+	// Admissible: a path from n ends at some target projection Q, |Q b| = d.Dist,
+	// and costs at least |n Q| + snapPenalty*d.Dist. By the triangle inequality
+	// |n Q| >= |n b| - d.Dist, so the rest costs at least
+	// |n b| + (snapPenalty-1)*d.Dist >= |n b| + minSnap (snapPenalty >= 2).
+	// Haversine is also consistent (|n b| <= len(n m) + |m b|), so settled
+	// nodes are final.
 	h := func(n uint32) float32 {
-		return float32(math.Max(0, geo.Haversine(g.Point(n), b)-maxSnap))
+		return float32(geo.Haversine(g.Point(n), b) + minSnap)
 	}
+	// Penalties add at most snapPenalty*radius per end, so a partial cost f
+	// above this cannot become a path of plain length 3*straight + 2*radius.
+	bound := 3*straight + 2*radius + 2*snapPenalty*radius
 
 	s := r.pool.Get().(*scratch)
 	defer r.pool.Put(s)
@@ -189,19 +203,19 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	}
 	var seeds []seed
 	for i, c := range srcs {
-		l := g.Len[c.E]
+		l := float64(g.Len[c.E])
+		pen := snapPenalty * c.Dist
 		if c.Fwd {
-			seeds = append(seeds, seed{c.To, i, float32((1 - c.T) * float64(l))})
+			seeds = append(seeds, seed{c.To, i, float32((1-c.T)*l + pen)})
 		}
 		if c.Bwd {
-			seeds = append(seeds, seed{c.From, i, float32(c.T * float64(l))})
+			seeds = append(seeds, seed{c.From, i, float32(c.T*l + pen)})
 		}
 	}
 	for _, sd := range seeds {
 		relax(sd.node, sd.cost, noPrev)
 	}
 
-	best := float32(math.Inf(1))
 	bestNode, bestDst := uint32(0), -1
 	boundHit := false
 	var settled int64
@@ -222,13 +236,14 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		settled++
 		for j, d := range dsts { // finishing here means entering the target edge from this node
 			l := float64(g.Len[d.E])
+			pen := snapPenalty * d.Dist
 			if d.Fwd && d.From == n {
-				if c := s.dist[n] + float32(d.T*l); c < best {
+				if c := s.dist[n] + float32(d.T*l+pen); c < best {
 					best, bestNode, bestDst = c, n, j
 				}
 			}
 			if d.Bwd && d.To == n {
-				if c := s.dist[n] + float32((1-d.T)*l); c < best {
+				if c := s.dist[n] + float32((1-d.T)*l+pen); c < best {
 					best, bestNode, bestDst = c, n, j
 				}
 			}
@@ -245,13 +260,13 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	r.visited.Add(settled)
 
 	if bestDst < 0 {
-		if boundHit {
+		switch {
+		case direct != nil && directLen <= 3*straight:
+			return direct, LegRouted
+		case direct != nil || boundHit:
 			return nil, LegTooLong
 		}
 		return nil, LegNoPath
-	}
-	if float64(best) > 3*straight {
-		return nil, LegTooLong
 	}
 
 	// Walk back from the target node to the seed that started the path.
@@ -268,6 +283,10 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		if sd.node == start && sd.cost < srcCost {
 			src, srcCost = sd.src, sd.cost
 		}
+	}
+	plain := float64(best) - snapPenalty*(srcs[src].Dist+dsts[bestDst].Dist)
+	if plain > 3*straight {
+		return nil, LegTooLong
 	}
 	pts = append(pts, srcs[src].Q)
 	for i := len(nodes) - 1; i >= 0; i-- {
@@ -302,20 +321,21 @@ func sameComponent(g *Graph, srcs, dsts []edgeHit) (s, d []edgeHit) {
 }
 
 // directLeg handles a source and a target on the same edge, reached in a
-// permitted direction without leaving the edge. It picks the shortest. When
-// both stops project to the same point the leg has zero length and is the
+// permitted direction without leaving the edge. It returns the cheapest such
+// leg by length plus snap penalties (cost +Inf and nil when there is none) and
+// its plain length. When both stops project to the same point the leg is the
 // single point (never two identical points).
-func directLeg(g *Graph, srcs, dsts []edgeHit) ([]geo.Point, bool) {
+func directLeg(g *Graph, srcs, dsts []edgeHit) (cost float32, pts []geo.Point, length float64) {
 	best := math.Inf(1)
-	var pts []geo.Point
 	for _, s := range srcs {
 		for _, d := range dsts {
 			if s.E != d.E {
 				continue
 			}
 			if (s.Fwd && s.T <= d.T) || (s.Bwd && d.T <= s.T) {
-				if c := math.Abs(d.T-s.T) * float64(g.Len[s.E]); c < best {
-					best, pts = c, []geo.Point{s.Q, d.Q}
+				l := math.Abs(d.T-s.T) * float64(g.Len[s.E])
+				if c := l + snapPenalty*(s.Dist+d.Dist); c < best {
+					best, pts, length = c, []geo.Point{s.Q, d.Q}, l
 				}
 			}
 		}
@@ -323,7 +343,7 @@ func directLeg(g *Graph, srcs, dsts []edgeHit) ([]geo.Point, bool) {
 	if pts != nil {
 		pts = dedupePoints(pts)
 	}
-	return pts, pts != nil
+	return float32(best), pts, length
 }
 
 func dedupePoints(pts []geo.Point) []geo.Point {

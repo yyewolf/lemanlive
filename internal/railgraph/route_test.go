@@ -316,9 +316,11 @@ func TestLeg_FarTargetSnapKeepsHeuristicAdmissible(t *testing.T) {
 	// Target b is 145 m (radius is 150) off edge n1-n2 and only that edge is
 	// within the radius; it snaps 50 m from n2 and 150 m from n1. Haversine
 	// from n2 to b is 153 m, 103 m above the true remaining cost, while n1
-	// (209 m) is overestimated by less. An unreduced heuristic expands n1 first,
-	// finds S -> n1 (100 m) plus 150 m and prunes the optimal S -> n2 (175 m)
-	// plus 50 m.
+	// (209 m) is overestimated by less. A heuristic that overestimates expands
+	// n1 first, finds S -> n1 (100 m) plus 150 m and prunes the optimal
+	// S -> n2 (175 m) plus 50 m. Both routes carry the same target snap penalty
+	// (2 x 145 m), so the heuristic |n b| + minSnap (298 m at n2 against a true
+	// 340 m) stays below the penalised remaining cost and the optimum holds.
 	pts := []geo.Point{m(48.4, -300), m(48.4, -87.5), m(0, 0), m(200, 0)}
 	g := mkGraph(pts, []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {1, 3, KindRail, false}, {2, 3, KindRail, false}})
 	a, b := m(48.4, -290), m(150, 145)
@@ -376,5 +378,72 @@ func TestLeg_ConcurrentMatchesSerial(t *testing.T) {
 	close(errs)
 	for e := range errs {
 		t.Error(e)
+	}
+}
+
+// parallelTracks: track A at y=0 bulges 60 m south between x=0 and x=1000
+// (1007 m), track B runs straight at y=140 (1000 m). With split, B has a node
+// at x=500 so the search, not directLeg, finds its route.
+func parallelTracks(split bool) *Graph {
+	pts := []geo.Point{m(-100, 0), m(0, 0), m(500, -60), m(1000, 0), m(1100, 0), m(-100, 140), m(1100, 140), m(500, 140)}
+	edges := []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {3, 4, KindRail, false}}
+	if split {
+		edges = append(edges, EdgeIn{5, 7, KindRail, false}, EdgeIn{7, 6, KindRail, false})
+	} else {
+		edges = append(edges, EdgeIn{5, 6, KindRail, false})
+	}
+	return mkGraph(pts, edges)
+}
+
+func TestLeg_NearTrackBeatsShorterFarTrack(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		r := NewRouter(parallelTracks(split))
+		for _, ab := range [][2]geo.Point{{m(0, 5), m(1000, 5)}, {m(1000, 5), m(0, 5)}} {
+			pts, res := r.Leg(ab[0], ab[1], KindRail)
+			if res != LegRouted {
+				t.Fatal(split, res)
+			}
+			for _, p := range pts {
+				if p[1] > m(0, 70)[1] {
+					t.Fatalf("split %v: path uses the far track B: %v", split, pts)
+				}
+			}
+			if geo.Haversine(pts[0], ab[0]) > 6 || geo.Haversine(pts[len(pts)-1], ab[1]) > 6 {
+				t.Fatalf("split %v: ends not at the 5 m snaps: %v", split, pts)
+			}
+		}
+	}
+}
+
+func TestLeg_StopBetweenTwoEdgesOfOneLine(t *testing.T) {
+	// one line in three edges; stop a sits 5 m off the node joining the first two
+	g := mkGraph([]geo.Point{m(0, 0), m(300, 0), m(600, 0), m(900, 0)},
+		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}})
+	pts, res := NewRouter(g).Leg(m(300, 5), m(800, 5), KindRail)
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	if math.Abs(pathLen(pts)-500) > 1 {
+		t.Fatal(pathLen(pts), pts)
+	}
+}
+
+func TestLeg_CutOffUsesPlainLength(t *testing.T) {
+	// stops 100 m apart, both 60 m off the line: plain length 100 m (under
+	// 3 x 100 m), penalised 340 m (over it). Routed, with and without search.
+	// The split node sits near b: one midway would let both stops snap onto
+	// it, a zero-length leg that is cheaper once penalised (4 x 78 m).
+	for _, split := range []bool{false, true} {
+		pts := []geo.Point{m(-500, 0), m(500, 0)}
+		edges := []EdgeIn{{0, 1, KindRail, false}}
+		if split {
+			pts = append(pts, m(95, 0))
+			edges = []EdgeIn{{0, 2, KindRail, false}, {2, 1, KindRail, false}}
+		}
+		got, res := NewRouter(mkGraph(pts, edges)).Leg(m(0, 60), m(100, 60), KindRail)
+		// split: b snaps to the node (60.2 m off), plain 95 m, penalised 335 m
+		if l := pathLen(got); res != LegRouted || l < 94 || l > 101 {
+			t.Fatal(split, res, pathLen(got))
+		}
 	}
 }

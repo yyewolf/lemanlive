@@ -376,7 +376,7 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 		at   geo.Point
 		turn float64
 	}
-	type stat struct{ interior, gaps, folds, paths, foldPaths int }
+	type stat struct{ interior, gaps, folds, foldsAtStop, paths, foldPaths int }
 	stats := map[gtfs.Mode]*stat{}
 	var gaps []gapEx
 	var folds []foldEx
@@ -422,10 +422,14 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 			cum[k] = float32(c)
 		}
 		reversal := map[int]bool{} // path vertices at a stop whose departing leg retraces the arriving one
+		atStop := map[int]bool{}   // path vertices within one of a stop's vertex
 		k := 0
 		for j := 1; j+1 < len(tr.Stops); j++ {
 			for k < len(cum)-1 && cum[k] < tr.Stops[j].Dist {
 				k++
+			}
+			for v := max(0, k-1); v <= min(len(cum)-1, k+1); v++ {
+				atStop[v] = true
 			}
 			if retraces(leg(tr, j-1), leg(tr, j)) || tr.Stops[j-1].Stop == tr.Stops[j+1].Stop {
 				for v := max(0, k-1); v <= min(len(cum)-1, k+1); v++ {
@@ -438,6 +442,9 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 			turn := turnAngle(tr.Path[v-1], tr.Path[v], tr.Path[v+1])
 			if turn > 150 && !reversal[v] {
 				st.folds++
+				if atStop[v] {
+					st.foldsAtStop++
+				}
 				hit = true
 				folds = append(folds, foldEx{mname, tr.Path[v], turn})
 			}
@@ -451,8 +458,8 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 		if st == nil {
 			continue
 		}
-		t.Logf("continuity %-9s interior stops %d, arrival/departure gap > 20 m %d (%.2f%%); fold-back vertices %d in %d of %d paths (%.2f%%)",
-			m.name, st.interior, st.gaps, pct(st.gaps, st.interior), st.folds, st.foldPaths, st.paths, pct(st.foldPaths, st.paths))
+		t.Logf("continuity %-9s interior stops %d, arrival/departure gap > 20 m %d (%.2f%%); fold-back vertices %d (%d next to a stop) in %d of %d paths (%.2f%%)",
+			m.name, st.interior, st.gaps, pct(st.gaps, st.interior), st.folds, st.foldsAtStop, st.foldPaths, st.paths, pct(st.foldPaths, st.paths))
 	}
 	sort.Slice(gaps, func(i, j int) bool { return gaps[i].gap > gaps[j].gap })
 	shownStops := map[string]bool{}
