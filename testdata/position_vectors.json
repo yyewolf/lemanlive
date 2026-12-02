@@ -1,0 +1,90 @@
+[
+  {
+    "name": "before start",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 59,
+    "dist": 0,
+    "ok": false
+  },
+  {
+    "name": "at departure",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 60,
+    "dist": 0,
+    "ok": true
+  },
+  {
+    "name": "quarter of leg",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 85,
+    "dist": 156.25,
+    "ok": true
+  },
+  {
+    "name": "mid leg",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 110,
+    "dist": 500,
+    "ok": true
+  },
+  {
+    "name": "dwelling",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 175,
+    "dist": 1000,
+    "ok": true
+  },
+  {
+    "name": "mid second leg",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 240,
+    "dist": 2000,
+    "ok": true
+  },
+  {
+    "name": "at end",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 290,
+    "dist": 3000,
+    "ok": true
+  },
+  {
+    "name": "after end",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 291,
+    "dist": 3000,
+    "ok": false
+  }
+]
