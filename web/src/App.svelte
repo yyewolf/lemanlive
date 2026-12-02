@@ -191,6 +191,12 @@
         moving: () => map.isMoving(),
         drawn: () => vehicles.drawn(),
         drawnPoint: (id: string) => vehicles.drawnPoint(id),
+        ring: () => vehicles.ring(),
+        project: (lon: number, lat: number) => {
+          const p = map.project([lon, lat]);
+          return { x: p.x, y: p.y };
+        },
+        cands: () => { const c: Candidate[] = []; c.length = vehicles.candidates(map, c); return c.map((x) => ({ ...x })); },
         // the vehicles of the last drawn frame (a copy: asking never advances Live or touches its objects)
         vehicles: () => vehicles.drawnVehicles(),
         // stop the vehicles' clock where it is (true), or let it run again (false): click targets then hold still

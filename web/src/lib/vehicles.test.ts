@@ -3,7 +3,7 @@ import type { Vehicle } from './live';
 import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
-import { CarScene, fillCandidates, Headlights, Labels, metresPerPixel, Vehicles, VehicleBuffers } from './vehicles';
+import { CarScene, fillCandidates, Headlights, Labels, metresPerPixel, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
@@ -533,5 +533,41 @@ describe('Vehicles.setSun', () => {
     centre.lat -= 1.5;
     vehicles.setSun(noon, centre.lng, centre.lat);
     expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+  });
+});
+
+describe('selection ring: a constant size on screen', () => {
+  it('has a pixel radius per level and mode', () => {
+    // dots: the dot's radius + 3; shapes: half the glyph's length + 3; models: 16 px whatever the train's length
+    expect(ringRadiusPx('dots', 'rail')).toBe(10);
+    expect(ringRadiusPx('dots', 'bus')).toBe(6.5);
+    expect(ringRadiusPx('shapes', 'rail')).toBe(17);
+    expect(ringRadiusPx('shapes', 'tram')).toBe(14);
+    expect(ringRadiusPx('shapes', 'bus')).toBe(11);
+    expect(ringRadiusPx('models', 'rail')).toBe(16);
+    expect(ringRadiusPx('models', 'bus')).toBe(16);
+  });
+
+  it('is drawn in pixels at every level, never in metres, and a 200 m train does not enlarge it', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const M = 111195.0802;
+    const long = { ...train([[6, 46], [6, 46 + 1000 / M]], 500), id: 'ic' } as Vehicle;
+    const vehicles = new Vehicles({ addControl: () => {}, getCenter: () => ({ lat: 46 }) } as never);
+    vi.unstubAllGlobals();
+    for (const [zoom, px] of [[11, 10], [14, 17], [17, 16]] as const) {
+      vehicles.update([long], zoom, 'ic');
+      const ring = given[given.length - 1].layers.find((l) => l.id === 'selected')!.props as {
+        radiusUnits: string;
+        radiusMinPixels: number;
+        getRadius: (v: Vehicle) => number;
+      };
+      expect(ring.radiusUnits).toBe('pixels');
+      expect(ring.radiusMinPixels).toBe(0);
+      expect(ring.getRadius(long)).toBe(px);
+      expect(vehicles.ring()).toEqual({ radiusPx: px, lon: long.lon, lat: long.lat });
+    }
+    vehicles.update([long], 17, null);
+    expect(vehicles.ring()).toBeNull();
   });
 });

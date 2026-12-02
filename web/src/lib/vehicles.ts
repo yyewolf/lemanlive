@@ -6,7 +6,7 @@ import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
 import { chordBearing, type Pose } from './path';
-import { carDistances, carLengthOn, carScale, trainLength } from './chain';
+import { carDistances, carLengthOn, carScale } from './chain';
 import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
 import { lighten, parseHex, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
@@ -22,6 +22,17 @@ const LABEL_OFFSET = 14; // px above the shape's centre
 /** Shape length in pixels by mode. */
 const LENGTH: Record<Mode, number> = { rail: 28, tram: 22, boat: 24, bus: 16, metro: 16, funicular: 16, cablecar: 16 };
 const lengthFor = (mode: Mode) => LENGTH[mode] ?? LENGTH.bus;
+
+/** Selection ring radius in pixels at the models level: it marks the vehicle's midpoint and does not grow with the train
+ *  (a 200 m train at zoom 17 is 500 px long). */
+export const RING_MODELS_PX = 16;
+const RING_GAP_PX = 3;
+
+/** The selection ring's radius in screen pixels: just outside the dot or the whole glyph, a fixed size at models level. */
+export function ringRadiusPx(level: Level, mode: Mode): number {
+  if (level === 'models') return RING_MODELS_PX;
+  return (level === 'dots' ? radiusFor(mode) : lengthFor(mode) / 2) + RING_GAP_PX;
+}
 
 const rgbCache = new Map<string, [number, number, number]>();
 function rgb(hex: string): [number, number, number] {
@@ -519,8 +530,8 @@ export class Vehicles {
       id: 'selected',
       data: this.ringData,
       pickable: false,
-      radiusUnits: models ? 'meters' : 'pixels',
-      radiusMinPixels: models ? 14 : 0,
+      radiusUnits: 'pixels',
+      radiusMinPixels: 0,
       billboard: true,
       parameters: { depthCompare: 'always' as const },
       filled: false,
@@ -717,10 +728,13 @@ export class Vehicles {
     map.removeControl(this.overlay);
   }
 
-  private ringRadius = (v: Vehicle) =>
-    this.lvl === 'models'
-      ? trainLength(v.dims) / 2 + 4
-      : (this.lvl === 'dots' ? radiusFor(v.mode) : lengthFor(v.mode) / 2) + 3;
+  private ringRadius = (v: Vehicle) => ringRadiusPx(this.lvl, v.mode);
+
+  /** The selection ring as last drawn: its radius in screen pixels and where it is centred (debug hook). */
+  ring(): { radiusPx: number; lon: number; lat: number } | null {
+    const v = this.ringFor;
+    return v ? { radiusPx: ringRadiusPx(this.lvl, v.mode), lon: v.lon, lat: v.lat } : null;
+  }
 
   private positionOf = (v: Vehicle, { target }: { target: Target }) => {
     target[0] = v.lon;
