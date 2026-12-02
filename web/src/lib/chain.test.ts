@@ -117,7 +117,7 @@ describe('chain', () => {
       expect(after.drawDist - before).toBeLessThan(L);
       expect(after.drawDist - before).toBeCloseTo(100, 6);
       const scene = new CarScene();
-      const v = { id: 'r', mode: 'rail', body: '#eb0000', alpha: 1, dims: dimsFor('rail', 'IC'), geom: g, ...after } as unknown as Vehicle;
+      const v = { id: 'r', mode: 'rail', rgb: [235, 0, 0], alpha: 1, dims: dimsFor('rail', 'IC'), geom: g, ...after } as unknown as Vehicle;
       scene.fill([v]);
       const cars = scene.buffers.flatMap((b) => Array.from({ length: b.count }, (_, i) => b.positions[i * 3 + 1]));
       expect(cars).toHaveLength(8);

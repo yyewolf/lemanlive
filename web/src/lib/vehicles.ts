@@ -8,7 +8,7 @@ import { MODE_RANK, type Candidate } from './pick';
 import { chordBearing, type Pose } from './path';
 import { carDistances, carLengthOn, carScale } from './chain';
 import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
-import { lighten, parseHex, radiusFor } from './palette';
+import { lighten, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
 import { offset } from './geo';
 import { FILL_DIRECTION, lightFor, MATERIAL, sunPosition } from './sun';
@@ -32,13 +32,6 @@ const RING_GAP_PX = 3;
 export function ringRadiusPx(level: Level, mode: Mode): number {
   if (level === 'models') return RING_MODELS_PX;
   return (level === 'dots' ? radiusFor(mode) : lengthFor(mode) / 2) + RING_GAP_PX;
-}
-
-const rgbCache = new Map<string, [number, number, number]>();
-function rgb(hex: string): [number, number, number] {
-  let c = rgbCache.get(hex);
-  if (!c) rgbCache.set(hex, (c = parseHex(hex)));
-  return c;
 }
 
 /** A design token resolved once to RGB through a canvas. */
@@ -110,7 +103,7 @@ export class VehicleBuffers {
     this.ids.length = vs.length;
     for (let i = 0; i < vs.length; i++) {
       const v = vs[i];
-      const c = rgb(v.color);
+      const c = v.rgb;
       this.ids[i] = v.id;
       this.positions[i * 3] = v.lon;
       this.positions[i * 3 + 1] = v.lat;
@@ -207,7 +200,7 @@ export class CarScene {
       if (this.dist.length < dims.cars) this.dist = new Float64Array(dims.cars);
       const cars = carDistances(v.drawDist, v.geom.length, dims, this.dist);
       const length = carLengthOn(v.geom.length, dims);
-      let c = rgb(v.body);
+      let c = v.rgb;
       if (v.id === selected) c = lighten(c, SELECTED_LIGHTEN);
       const alpha = Math.round(v.alpha * 255);
       for (let i = 0; i < cars; i++) {
@@ -745,7 +738,7 @@ export class Vehicles {
 
   private dotLayers(vs: Vehicle[], frame: number) {
     const colorWith = (alpha: number) => (v: Vehicle, { target }: { target: Target }) => {
-      const c = rgb(v.color);
+      const c = v.rgb;
       target[0] = c[0];
       target[1] = c[1];
       target[2] = c[2];

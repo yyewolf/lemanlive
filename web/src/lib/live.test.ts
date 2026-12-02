@@ -127,7 +127,7 @@ describe('Live', () => {
     expect(vs[0].lon).toBeCloseTo(want.lon, 9);
     expect(vs[0].lat).toBeCloseTo(want.lat, 9);
     expect(vs[0].bearing).toBeCloseTo(want.bearing, 6);
-    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, color: '#ff8c42' });
+    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, rgb: [235, 0, 0] });
   });
 
   it('drawDist is the same for a trip at its terminus whatever the zoom', async () => {
@@ -325,7 +325,7 @@ describe('Live', () => {
     tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:b', mode: 'bus', category: 'B' }) });
     const vs = live.vehicles(Date.now());
     expect(vs.map((v) => v.id).sort()).toEqual(['ch:20261202:a', 'ch:20261202:b']);
-    expect(vs.find((v) => v.id.endsWith(':b'))!.color).toBe('#4cc9f0');
+    expect(vs.find((v) => v.id.endsWith(':b'))!.rgb).toEqual([128, 216, 240]);
   });
 
   it('removes a cancelled trip and never draws one fetched as cancelled', async () => {

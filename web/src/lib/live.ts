@@ -1,5 +1,5 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
-import { bodyColor, colorFor } from './palette';
+import { vehicleColor, type Rgb } from './palette';
 import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
 import { makePath, reversals, type PathGeom, type Pose, type Reversals } from './path';
 import { decodePolyline } from './polyline';
@@ -13,9 +13,8 @@ export type Vehicle = {
   lat: number;
   bearing: number;
   mode: Mode;
-  color: string;
-  /** Colour of the 3D body: line colour, else operator livery. */
-  body: string;
+  /** The one colour of the vehicle at every level of detail (see `vehicleColor`); shared, never changed. */
+  rgb: Rgb;
   line: string;
   alpha: number;
   category: string;
@@ -412,8 +411,7 @@ export class Live {
         lat: 0,
         bearing: 0,
         mode,
-        color: colorFor(dto),
-        body: bodyColor(dto),
+        rgb: vehicleColor(dto),
         line: dto.line,
         alpha: 1,
         category: dto.category,

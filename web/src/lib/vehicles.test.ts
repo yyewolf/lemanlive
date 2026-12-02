@@ -3,6 +3,7 @@ import type { Vehicle } from './live';
 import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
+import { vehicleColor } from './palette';
 import { CarScene, fillCandidates, Headlights, Labels, metresPerPixel, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
@@ -19,7 +20,7 @@ vi.mock('@deck.gl/mapbox', () => ({
 }));
 
 function v(id: string, lon: number, bearing: number, alpha = 1): Vehicle {
-  return { id, lon, lat: 46.2, bearing, mode: 'rail', color: '#ff0000', alpha } as Vehicle;
+  return { id, lon, lat: 46.2, bearing, mode: 'rail', rgb: [255, 0, 0], alpha } as Vehicle;
 }
 
 describe('VehicleBuffers', () => {
@@ -78,7 +79,7 @@ const fill = (vs: Vehicle[], selected: string | null = null) => {
 function train(points: [number, number][], mid: number, dims = { cars: 8, carLength: 26, gap: 1 }): Vehicle {
   const geom = makePath(points);
   return {
-    id: 'ic', mode: 'rail', color: '#ff0000', body: '#eb0000', alpha: 1, lon: 0, lat: 0, bearing: 0,
+    id: 'ic', mode: 'rail', rgb: [235, 0, 0], alpha: 1, lon: 0, lat: 0, bearing: 0,
     dims, geom, drawDist: mid, legLo: 0, legHi: geom.length,
   } as Vehicle;
 }
@@ -98,7 +99,7 @@ describe('CarScene', () => {
   });
 
   it('sorts cars by kind in one pass, and lightens the selected one', () => {
-    const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), id: 'b', mode: 'bus', body: '#000000' } as Vehicle;
+    const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), id: 'b', mode: 'bus', rgb: [0, 0, 0] } as Vehicle;
     const scene = fill([train(north, 500), bus], 'b');
     const buses = carsOf(scene, 'bus');
     expect(buses).toHaveLength(1);
@@ -570,4 +571,49 @@ describe('selection ring: a constant size on screen', () => {
     vehicles.update([long], 17, null);
     expect(vehicles.ring()).toBeNull();
   });
+});
+
+describe('one colour at every level', () => {
+  const M = 111195.0802;
+  const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
+  type Spec = { mode: Vehicle['mode']; line: string; category: string; operator: string; color?: string };
+  const kinds: [string, Spec, [number, number, number]][] = [
+    ['an IC', { mode: 'rail', line: 'IC1', category: 'IC', operator: 'SBB' }, [235, 0, 0]],
+    ['a Léman Express train', { mode: 'rail', line: 'RL4', category: 'R', operator: 'SBB' }, [0x4f, 0x2e, 0x83]],
+    ['a TER', { mode: 'rail', line: 'C13', category: 'TER', operator: 'SNCF' }, [0x5a, 0x6b, 0x7b]],
+    ['a tram', { mode: 'tram', line: '15', category: 'T', operator: 'TPG' }, [0xe0, 0xa0, 0x40]],
+    ['a bus', { mode: 'bus', line: '3', category: 'B', operator: 'TPG' }, [0x80, 0xd8, 0xf0]],
+    ['a boat', { mode: 'boat', line: 'M1', category: '', operator: 'Mouettes' }, [0x40, 0xd8, 0xa0]],
+    ['a coloured line', { mode: 'bus', line: '9', category: 'B', operator: 'TPG', color: '#123456' }, [0x12, 0x34, 0x56]],
+  ];
+
+  for (const [what, extra, want] of kinds) {
+    it(`${what} has the same colour as dots, shapes and 3D bodies`, () => {
+      vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+      vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+      const car = {
+        ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }),
+        mode: extra.mode,
+        line: extra.line,
+        id: 'x',
+        rgb: vehicleColor(extra),
+        lon: 6,
+        lat: 46.004,
+      } as Vehicle;
+      const vehicles = new Vehicles({ addControl: () => {}, getCenter: () => ({ lat: 46 }) } as never);
+      vi.unstubAllGlobals();
+      const colourOf = (zoom: number, layer: string): number[] => {
+        vehicles.update([car], zoom, null);
+        const props = given[given.length - 1].layers.find((l) => l.id === layer)!.props as Record<string, any>;
+        if (layer === 'core') return Array.from(props.getFillColor(car, { target: [0, 0, 0, 0] }) as number[]).slice(0, 3);
+        return Array.from(props.data.attributes.getColor.value.slice(0, 3) as Uint8Array);
+      };
+      expect(colourOf(11, 'core')).toEqual(want); // dots
+      expect(colourOf(14, 'shapes')).toEqual(want); // shapes
+      const models = given.length;
+      vehicles.update([car], 17, null);
+      const mesh = given[models].layers.find((l) => /^car-/.test(l.id))!.props as Record<string, any>;
+      expect(Array.from(mesh.data.attributes.getColor.value.slice(0, 3) as Uint8Array)).toEqual(want); // models
+    });
+  }
 });

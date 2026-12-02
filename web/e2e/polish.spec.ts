@@ -106,3 +106,56 @@ for (const [w, h, name] of [
     await shot(page, `fix-follow-${name}.png`);
   });
 }
+
+// One vehicle of each mode and network on parallel rows, seen as shapes and as 3D models by day and by night.
+test('one colour per mode and network at shapes and models levels, day and night', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  const kx = 111195.0802 * Math.cos((c.lat * Math.PI) / 180);
+  const place = (gap: number) =>
+    page.evaluate(
+      ([c, kx, gap]) => {
+        const l = (window as any).__lemanlive;
+        const specs = [
+          { id: 'c-ic', mode: 'rail', category: 'IC', line: 'IC1', operator: 'SBB' },
+          { id: 'c-lex', mode: 'rail', category: 'R', line: 'RL4', operator: 'SBB' },
+          { id: 'c-ter', mode: 'rail', category: 'TER', line: 'C13', operator: 'SNCF' },
+          { id: 'c-tram', mode: 'tram', category: 'T', line: '15', operator: 'TPG' },
+          { id: 'c-bus', mode: 'bus', category: 'B', line: '3', operator: 'TPG' },
+          { id: 'c-metro', mode: 'metro', category: 'M', line: 'm2', operator: 'TL' },
+          { id: 'c-boat', mode: 'boat', category: '', line: 'M1', operator: 'Mouettes' },
+          { id: 'c-funi', mode: 'funicular', category: 'F', line: 'F1', operator: 'x' },
+          { id: 'c-line', mode: 'bus', category: 'B', line: '9', operator: 'TPG', color: '#1b6ec2' },
+        ];
+        specs.forEach((s, n) => {
+          const y = c.lat + (60 + n * gap) / 111195.0802;
+          l.inject({ ...s, path: [[c.lon, y], [c.lon + 260 / kx, y]], mid: 130 });
+        });
+        return specs.length;
+      },
+      [c, kx, gap] as const,
+    );
+  const look = async (gap: number, zoom: number, pitch: number, iso: string, name: string) => {
+    const rows = await place(gap);
+    await page.evaluate(
+      ([c, kx, rows, gap, zoom, pitch, iso]) => {
+        const l = (window as any).__lemanlive;
+        l.setTime(iso);
+        l.camera({ lon: c.lon + 130 / kx, lat: c.lat + (60 + ((rows - 1) * gap) / 2) / 111195.0802, zoom, pitch });
+      },
+      [c, kx, rows, gap, zoom, pitch, iso] as const,
+    );
+    await settled(page);
+    await shot(page, name);
+  };
+  await look(55, 15.2, 0, '2026-12-02T11:30:00+01:00', 'fix-colours-shapes.png');
+  expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('shapes');
+  await look(20, 17.3, 35, '2026-12-02T11:30:00+01:00', 'fix-colours-models-day.png');
+  expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
+  await look(20, 17.3, 35, '2026-12-02T23:00:00+01:00', 'fix-colours-models-night.png');
+});
