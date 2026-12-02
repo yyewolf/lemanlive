@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
+
+	"lemanlive/internal/railgraph"
 )
 
 func TestDotEnvLoad(t *testing.T) {
@@ -70,5 +76,83 @@ func TestNewClock(t *testing.T) {
 
 	if _, _, err := newClock("yesterday", real, start); err == nil {
 		t.Error("newClock accepted a non-RFC 3339 value")
+	}
+}
+
+func TestLoadGraph_MissingOrOld(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	if loadRouter(filepath.Join(t.TempDir(), "none.bin")) != nil {
+		t.Fatal("missing file: want nil router")
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte("LLRG\x00\x00\x00\x00"))
+	zw.Close()
+	old := filepath.Join(t.TempDir(), "old.bin")
+	if err := os.WriteFile(old, gz.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loadRouter(old) != nil {
+		t.Fatal("old format: want nil router")
+	}
+	if strings.Count(buf.String(), "level=WARN") != 2 { // one per call
+		t.Fatal(buf.String())
+	}
+}
+
+func TestConfig_GraphDefault(t *testing.T) {
+	t.Setenv("LEMANLIVE_GRAPH", "") // registers the restore; Unsetenv then makes it truly unset
+	os.Unsetenv("LEMANLIVE_GRAPH")
+	var conf config
+	if err := env.Parse(&conf); err != nil {
+		t.Fatal(err)
+	}
+	if conf.Graph != "./cache/graph.bin" {
+		t.Fatalf("Graph = %q", conf.Graph)
+	}
+}
+
+func TestGraphFileID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "g.bin")
+	if got := graphFileID(path); got != "" {
+		t.Fatalf("missing file: %q", got)
+	}
+	if err := os.WriteFile(path, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := graphFileID(path)
+	if a == "" || a != graphFileID(path) {
+		t.Fatalf("unstable id %q", a)
+	}
+	if err := os.WriteFile(path, []byte("longer content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b := graphFileID(path); b == a {
+		t.Fatalf("id unchanged after rewrite: %q", b)
+	}
+}
+
+func TestIdentifiedRouter(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r := railgraph.NewRouter(railgraph.NewGraph(nil, nil, nil))
+	if got, id := identifiedRouter(r, "", "g.bin"); got != nil || id != "" {
+		t.Fatal("empty id: want no router", got, id)
+	}
+	if strings.Count(buf.String(), "level=WARN") != 1 {
+		t.Fatal(buf.String())
+	}
+	if got, id := identifiedRouter(nil, "1-2", "g.bin"); got != nil || id != "" {
+		t.Fatal("no router: want empty id", id)
+	}
+	if got, id := identifiedRouter(r, "1-2", "g.bin"); got != r || id != "1-2" {
+		t.Fatal(got, id)
 	}
 }

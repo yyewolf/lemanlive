@@ -17,6 +17,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"lemanlive/internal/api"
+	"lemanlive/internal/railgraph"
 	"lemanlive/internal/realtime"
 	"lemanlive/internal/timetable"
 )
@@ -69,6 +70,10 @@ func run() error {
 	rt := realtime.NewStore(store, clock)
 	a := api.New(store, rt, clock)
 	rt.Subscribe(a.Hub().OnChanges)
+	// The id is read before the graph, so a file replaced during the load gets
+	// an id that does not match the cached snapshot and is re-routed next start.
+	graphID := graphFileID(conf.Graph)
+	store.SetRouter(identifiedRouter(loadRouter(conf.Graph), graphID, conf.Graph))
 	go store.Run(ctx, cfgs)
 	go runHub(ctx, a.Hub())
 	for _, cfg := range cfgs {
@@ -127,6 +132,8 @@ type config struct {
 	Cache string `env:"LEMANLIVE_CACHE" envDefault:"./cache"`
 	Feeds string `env:"LEMANLIVE_FEEDS" envDefault:"./feeds.yaml"`
 	Addr  string `env:"LEMANLIVE_ADDR" envDefault:":8080"`
+	// Graph is the track graph built by `make graph`; absent means straight lines.
+	Graph string `env:"LEMANLIVE_GRAPH" envDefault:"./cache/graph.bin"`
 	// FakeNow is an RFC 3339 instant for tests; the clock then starts there and keeps running.
 	FakeNow string `env:"LEMANLIVE_FAKE_NOW"`
 }
@@ -142,4 +149,48 @@ func newClock(fakeNow string, real func() time.Time, start time.Time) (clock fun
 		return nil, false, fmt.Errorf("LEMANLIVE_FAKE_NOW: %w", err)
 	}
 	return func() time.Time { return at.Add(real().Sub(start)) }, true, nil
+}
+
+// loadRouter loads the track graph at path. It returns nil, after exactly one
+// warning, when the file is missing, unreadable or of another format version, so
+// the server then draws straight lines between stops.
+func loadRouter(path string) timetable.LegRouter {
+	g, err := railgraph.Load(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		slog.Warn("track graph not found, using straight lines (build it with make graph)", "path", path)
+		return nil
+	case errors.Is(err, railgraph.ErrFormat):
+		slog.Warn("track graph has another format version, using straight lines (rebuild it with make graph)", "path", path, "err", err)
+		return nil
+	case err != nil:
+		slog.Warn("track graph unreadable, using straight lines", "path", path, "err", err)
+		return nil
+	}
+	slog.Info("track graph loaded", "path", path)
+	return railgraph.NewRouter(g)
+}
+
+// identifiedRouter returns r with its graph id, or no router and an empty id
+// when there is no router or, after a warning, when the id is empty: a routed
+// snapshot cached without an id could not tell a later graph change.
+func identifiedRouter(r timetable.LegRouter, id, path string) (timetable.LegRouter, string) {
+	if r != nil && id == "" {
+		slog.Warn("track graph loaded but its file cannot be identified, using straight lines", "path", path)
+		r = nil
+	}
+	if r == nil {
+		return nil, ""
+	}
+	return r, id
+}
+
+// graphFileID identifies the graph file by size and modification time; it is ""
+// when the file cannot be read.
+func graphFileID(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", fi.Size(), fi.ModTime().UnixNano())
 }

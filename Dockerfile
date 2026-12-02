@@ -20,7 +20,8 @@ WORKDIR /app
 COPY --from=build /out/lemanlive /app/lemanlive
 COPY feeds.yaml /app/feeds.yaml
 ENV LEMANLIVE_CACHE=/cache \
-    LEMANLIVE_FEEDS=/app/feeds.yaml
+    LEMANLIVE_FEEDS=/app/feeds.yaml \
+    LEMANLIVE_GRAPH=/cache/graph.bin
 VOLUME /cache
 EXPOSE 8080
 ENTRYPOINT ["/app/lemanlive"]
