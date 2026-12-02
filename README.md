@@ -10,7 +10,7 @@ make test     # Go tests (and frontend tests once web/package.json exists)
 make build    # frontend build, then bin/lemanlive
 ```
 
-The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. `/healthz` returns 200 once that start-up load is done.
+The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2 GB of RAM during the nightly rebuild. `/healthz` returns 200 once that start-up load is done.
 
 ## Configuration
 

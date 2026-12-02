@@ -6,7 +6,7 @@ test:
 
 build:
 	pnpm -C web build
-	go build -o bin/lemanlive ./cmd/lemanlive
+	go build -tags timetzdata -o bin/lemanlive ./cmd/lemanlive
 
 dev:
-	go run ./cmd/lemanlive
+	go run -tags timetzdata ./cmd/lemanlive

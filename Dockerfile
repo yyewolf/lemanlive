@@ -13,7 +13,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist ./web/dist
-RUN go build -trimpath -ldflags="-s -w" -o /out/lemanlive ./cmd/lemanlive
+RUN go build -tags timetzdata -trimpath -ldflags="-s -w" -o /out/lemanlive ./cmd/lemanlive
 
 FROM gcr.io/distroless/static-debian12
 WORKDIR /app
