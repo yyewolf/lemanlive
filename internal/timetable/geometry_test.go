@@ -2,6 +2,7 @@ package timetable
 
 import (
 	"math"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -485,8 +486,14 @@ func TestApplyGeometry_CapsWorkers(t *testing.T) {
 	fd2 := build()
 	ApplyGeometry(fd2, &concurrencyRouter{})
 	for i := range fd.Trips {
-		if len(fd.Trips[i].Path) != len(fd2.Trips[i].Path) || fd.Trips[i].Stops[1].Dist != fd2.Trips[i].Stops[1].Dist {
-			t.Fatalf("trip %d differs between 16 and 1 procs", i)
+		a, b := fd.Trips[i], fd2.Trips[i]
+		if !reflect.DeepEqual(a.Path, b.Path) || a.BBox != b.BBox {
+			t.Fatalf("trip %d: path differs between 16 and 1 procs", i)
+		}
+		for j := range a.Stops {
+			if a.Stops[j].Dist != b.Stops[j].Dist {
+				t.Fatalf("trip %d stop %d: Dist %v and %v differ between 16 and 1 procs", i, j, a.Stops[j].Dist, b.Stops[j].Dist)
+			}
 		}
 	}
 }
