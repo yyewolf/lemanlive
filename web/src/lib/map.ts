@@ -1,4 +1,9 @@
 import * as maplibregl from 'maplibre-gl';
+// maplibre-gl 6 loads its worker from a separate file next to the bundle; bundling
+// moves the bundle, so point it at the emitted copy.
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+
+maplibregl.setWorkerUrl(workerUrl);
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 

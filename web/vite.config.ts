@@ -7,6 +7,6 @@ export default defineConfig({
     proxy: { '/api': 'http://localhost:8080' },
     fs: { allow: ['..'] },
   },
-  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
+  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 2500 },
   test: { include: ['src/**/*.test.ts'] },
 });

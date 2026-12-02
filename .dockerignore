@@ -1,0 +1,10 @@
+node_modules
+web/node_modules
+web/dist
+cache
+.env
+.git
+.superpowers
+bin
+web/test-results
+web/playwright-report

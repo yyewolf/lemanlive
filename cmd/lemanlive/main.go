@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // zone data for images without /usr/share/zoneinfo
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
@@ -57,9 +58,16 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	clock, fake, err := newClock(conf.FakeNow, time.Now, time.Now())
+	if err != nil {
+		return err
+	}
+	if fake {
+		slog.Warn("fake clock active: LEMANLIVE_FAKE_NOW is for tests only", "start", clock())
+	}
 	store := timetable.NewStore(cacheDir)
-	rt := realtime.NewStore(store, time.Now)
-	a := api.New(store, rt, time.Now)
+	rt := realtime.NewStore(store, clock)
+	a := api.New(store, rt, clock)
 	rt.Subscribe(a.Hub().OnChanges)
 	go store.Run(ctx, cfgs)
 	go runHub(ctx, a.Hub())
@@ -119,4 +127,19 @@ type config struct {
 	Cache string `env:"LEMANLIVE_CACHE" envDefault:"./cache"`
 	Feeds string `env:"LEMANLIVE_FEEDS" envDefault:"./feeds.yaml"`
 	Addr  string `env:"LEMANLIVE_ADDR" envDefault:":8080"`
+	// FakeNow is an RFC 3339 instant for tests; the clock then starts there and keeps running.
+	FakeNow string `env:"LEMANLIVE_FAKE_NOW"`
+}
+
+// newClock returns real when fakeNow is empty. Otherwise it returns a clock that
+// reads fakeNow plus the time real() has advanced since start.
+func newClock(fakeNow string, real func() time.Time, start time.Time) (clock func() time.Time, fake bool, err error) {
+	if fakeNow == "" {
+		return real, false, nil
+	}
+	at, err := time.Parse(time.RFC3339, fakeNow)
+	if err != nil {
+		return nil, false, fmt.Errorf("LEMANLIVE_FAKE_NOW: %w", err)
+	}
+	return func() time.Time { return at.Add(real().Sub(start)) }, true, nil
 }

@@ -1,0 +1,238 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
+import { Live, type Transport } from './live';
+import { distanceAt, effective } from './position';
+import { decodePolyline, makeSampler } from './polyline';
+
+// (lat 46.2, lon 6.1) -> (lat 46.2, lon 6.2), about 7.7 km, polyline precision 5.
+const PATH = '_m~xG_lfd@?_pR';
+const T0 = 1_000_000;
+const view: Box = { minLon: 6.0, minLat: 46.1, maxLon: 6.4, maxLat: 46.3 };
+
+function trip(over: Partial<TripDTO> = {}): TripDTO {
+  return {
+    id: 'ch:20261202:a',
+    line: 'S1',
+    category: 'S',
+    mode: 'rail',
+    operator: 'op',
+    headsign: 'x',
+    path: PATH,
+    t0: T0,
+    // three stops 0 m, 3500 m, 7000 m; no dwell
+    stops: [
+      [0, 0, 0],
+      [200, 200, 3500],
+      [400, 400, 7000],
+    ],
+    ...over,
+  } as TripDTO;
+}
+
+class FakeTransport implements Transport {
+  now = T0 + 100;
+  trips: TripDTO[] = [trip()];
+  fetches: { box: Box; zoom: number }[] = [];
+  streams: { box: Box; zoom: number; handlers: StreamHandlers; closed: boolean }[] = [];
+  fetchTrips = vi.fn(async (box: Box, zoom: number): Promise<TripsResponse> => {
+    this.fetches.push({ box, zoom });
+    return { now: this.now, trips: this.trips };
+  });
+  openStream = (box: Box, zoom: number, handlers: StreamHandlers) => {
+    const s = { box, zoom, handlers, closed: false };
+    this.streams.push(s);
+    return () => {
+      s.closed = true;
+    };
+  };
+  get handlers(): StreamHandlers {
+    return this.streams[this.streams.length - 1].handlers;
+  }
+}
+
+const expected = (distSec: number) => {
+  const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
+  return makeSampler(decodePolyline(PATH))(distanceAt(effective(sched, undefined), distSec).dist);
+};
+
+let tr: FakeTransport;
+let live: Live;
+const start = async (zoom = 12) => {
+  live.setView(view, zoom);
+  await vi.advanceTimersByTimeAsync(300);
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(T0 * 1000 + 100_000)); // local clock equals server now
+  tr = new FakeTransport();
+  live = new Live(tr, () => Date.now());
+});
+afterEach(() => {
+  live.destroy();
+  vi.useRealTimers();
+});
+
+describe('Live', () => {
+  it('places a fetched trip at the sampler position', async () => {
+    await start();
+    const vs = live.vehicles(Date.now());
+    expect(vs).toHaveLength(1);
+    const want = expected(100); // mid first leg
+    expect(vs[0].lon).toBeCloseTo(want.lon, 9);
+    expect(vs[0].lat).toBeCloseTo(want.lat, 9);
+    expect(vs[0].bearing).toBeCloseTo(want.bearing, 6);
+    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, color: '#ff8c42' });
+  });
+
+  it('moves the vehicle back when a delay arrives', async () => {
+    await start();
+    tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [60, 60], [60, 60]] });
+    const v = live.vehicles(Date.now())[0];
+    const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
+    const eff = effective(sched, [[0, 0], [60, 60], [60, 60]]);
+    const want = makeSampler(decodePolyline(PATH))(distanceAt(eff, 100).dist);
+    expect(v.lon).toBeCloseTo(want.lon, 9);
+    expect(v.lon).toBeLessThan(expected(100).lon);
+  });
+
+  it('ignores delays for unknown trips', async () => {
+    await start();
+    tr.handlers.delay!({ id: 'nope', delays: [[1, 1]] });
+    expect(live.vehicles(Date.now())).toHaveLength(1);
+  });
+
+  it('adds a trip from a trip event', async () => {
+    await start();
+    tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:b', mode: 'bus', category: 'B' }) });
+    const vs = live.vehicles(Date.now());
+    expect(vs.map((v) => v.id).sort()).toEqual(['ch:20261202:a', 'ch:20261202:b']);
+    expect(vs.find((v) => v.id.endsWith(':b'))!.color).toBe('#4cc9f0');
+  });
+
+  it('removes a cancelled trip and never draws one fetched as cancelled', async () => {
+    tr.trips = [trip(), trip({ id: 'ch:20261202:c', cancelled: true })];
+    await start();
+    expect(live.vehicles(Date.now()).map((v) => v.id)).toEqual(['ch:20261202:a']);
+    tr.handlers.cancel!({ id: 'ch:20261202:a' });
+    expect(live.vehicles(Date.now())).toHaveLength(0);
+  });
+
+  it('drops trips whose effective end is past and hides those not yet started', async () => {
+    await start();
+    expect(live.vehicles(Date.now() + 500_000)).toHaveLength(0);
+    expect(live.vehicles(Date.now())).toHaveLength(0); // dropped for good
+  });
+
+  it('refetches only when the view leaves the padded box', async () => {
+    await start();
+    expect(tr.fetches).toHaveLength(1);
+    // pad is 0.08 deg of longitude per side: stay inside
+    live.setView({ ...view, minLon: 6.05, maxLon: 6.45 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(1);
+    // far outside
+    live.setView({ ...view, minLon: 6.3, maxLon: 6.7 }, 12);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(tr.fetches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tr.fetches).toHaveLength(2);
+    expect(tr.fetches[1].box.minLon).toBe(6.3); // the request carries the current view
+    expect(tr.streams[0].closed).toBe(true);
+    expect(tr.streams).toHaveLength(2);
+  });
+
+  it('refetches when the zoom crosses 9 or 11 but not otherwise', async () => {
+    await start(11.5);
+    live.setView(view, 12.5);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(1);
+    live.setView(view, 10.9);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(2);
+    live.setView(view, 8.9);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(3);
+    live.setView(view, 8);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(3);
+  });
+
+  it('debounces rapid setView calls', async () => {
+    live.setView(view, 12);
+    await vi.advanceTimersByTimeAsync(200);
+    live.setView(view, 12);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(tr.fetches).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tr.fetches).toHaveLength(1);
+  });
+
+  it('refetches when the stream reopens, not on its first open', async () => {
+    await start();
+    tr.handlers.open!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(1);
+    tr.handlers.open!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2);
+  });
+
+  it('refetches on wake and every 5 minutes', async () => {
+    await start();
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(tr.fetches.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('refetches after a gap of more than 30 s between frames', async () => {
+    await start();
+    live.vehicles(Date.now());
+    live.vehicles(Date.now() + 10_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(1);
+    live.vehicles(Date.now() + 45_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2);
+  });
+
+  it('fades out and reports reconnecting after 60 s without contact, and recovers', async () => {
+    await start();
+    const seen: string[] = [];
+    live.status.subscribe((s) => seen.push(s));
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(live.vehicles(Date.now())[0].alpha).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000); // 61 s
+    expect(seen[seen.length - 1]).toBe('reconnecting');
+    expect(live.vehicles(Date.now())[0].alpha).toBeCloseTo(1 - 1 / 2, 1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(live.vehicles(Date.now())[0].alpha).toBe(0);
+
+    tr.handlers.clock!({ now: Date.now() / 1000 });
+    expect(live.vehicles(Date.now())[0].alpha).toBe(1);
+    expect(seen[seen.length - 1]).not.toBe('reconnecting');
+  });
+
+  it('derives live or timetable from the feed status', async () => {
+    await start();
+    const feed = (realtime: string) =>
+      ({ id: 'ch', name: 'Swiss', attribution: '', version: '', built: '', trips: 1, realtime, realtimeAge: 0, skipped: {}, error: '' }) as never;
+    let s = '';
+    live.status.subscribe((v) => (s = v));
+    tr.handlers.status!({ feeds: [feed('off')] });
+    expect(s).toBe('timetable');
+    tr.handlers.status!({ feeds: [feed('stale'), feed('live')] });
+    expect(s).toBe('live');
+  });
+
+  it('applies the server clock offset', async () => {
+    tr.now = T0 + 110; // server is 10 s ahead of the local clock (T0 + 100)
+    await start();
+    const v = live.vehicles(Date.now())[0];
+    const want = expected(110);
+    expect(v.lon).toBeCloseTo(want.lon, 9);
+    expect(v.lon).not.toBeCloseTo(expected(100).lon, 9);
+  });
+});

@@ -1,16 +1,77 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fetchStatus, fetchTrips, openStream } from './lib/api';
+  import { Dots } from './lib/dots';
+  import { Live, type Status } from './lib/live';
   import { createMap } from './lib/map';
+  import StatusPill from './StatusPill.svelte';
+  import type { FeedStatus } from './lib/api';
 
   let container: HTMLDivElement;
+  let status = $state<Status>('timetable');
+  let feeds = $state<FeedStatus[]>([]);
 
   onMount(() => {
+    const live = new Live({ fetchTrips, openStream }, Date.now);
+    const unsubStatus = live.status.subscribe((s) => (status = s));
+    const unsubFeeds = live.feeds.subscribe((f) => (feeds = f));
+    fetchStatus().then((s) => live.setFeeds(s.feeds), () => {});
+
     const map = createMap(container);
-    return () => map.remove();
+    const dots = new Dots(map);
+
+    if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
+      (window as unknown as Record<string, unknown>).__lemanlive = {
+        vehicles: () => live.vehicles(Date.now()),
+        status: () => status,
+      };
+    }
+
+    const sendView = () => {
+      const b = map.getBounds();
+      live.setView(
+        { minLon: b.getWest(), minLat: b.getSouth(), maxLon: b.getEast(), maxLat: b.getNorth() },
+        map.getZoom(),
+      );
+    };
+    map.on('moveend', sendView);
+    sendView();
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let raf = 0;
+    let lastDraw = -Infinity;
+    const tick = () => {
+      const now = Date.now();
+      if (!reduced.matches || now - lastDraw >= 1000) {
+        lastDraw = now;
+        dots.update(live.vehicles(now));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') live.wake();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const onOnline = () => live.wake();
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      unsubStatus();
+      unsubFeeds();
+      live.destroy();
+      dots.destroy(map);
+      map.remove();
+    };
   });
 </script>
 
 <div class="map" bind:this={container}></div>
+<StatusPill {status} {feeds} />
 
 <style>
   .map {

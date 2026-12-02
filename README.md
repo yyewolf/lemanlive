@@ -20,6 +20,9 @@ The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapsh
 | `LEMANLIVE_FEEDS` | `./feeds.yaml` | Feed list |
 | `LEMANLIVE_ADDR` | `:8080` | Listen address |
 | `OTD_API_KEY` | none | Real-time API key |
+| `LEMANLIVE_FAKE_NOW` | none | RFC 3339 instant; the real-time store, hub and API clock start there (tests only) |
+
+Docker: `docker build -t lemanlive .`, then `docker run -p 8080:8080 -v lemanlive-cache:/cache lemanlive`. Pass `OTD_API_KEY` with `-e`.
 
 A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already set in the environment win. Never commit `.env`.
 

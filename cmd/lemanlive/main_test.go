@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
@@ -46,5 +47,28 @@ func TestConfigDefaultsAndOverride(t *testing.T) {
 	t.Setenv("LEMANLIVE_ADDR", ":9")
 	if err := env.Parse(&c); err != nil || c.Addr != ":9" {
 		t.Errorf("override = %+v, %v", c, err)
+	}
+}
+
+func TestNewClock(t *testing.T) {
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	real := func() time.Time { return start.Add(90 * time.Second) }
+
+	clock, fake, err := newClock("", real, start)
+	if err != nil || fake || !clock().Equal(real()) {
+		t.Errorf("empty = %v, %v, %v; want the real clock", clock(), fake, err)
+	}
+
+	clock, fake, err = newClock("2026-12-02T08:10:00+01:00", real, start)
+	if err != nil || !fake {
+		t.Fatalf("fake = %v, %v", fake, err)
+	}
+	want := time.Date(2026, 12, 2, 7, 11, 30, 0, time.UTC) // 08:10 +01:00 plus 90 s since start
+	if !clock().Equal(want) {
+		t.Errorf("clock() = %v, want %v", clock(), want)
+	}
+
+	if _, _, err := newClock("yesterday", real, start); err == nil {
+		t.Error("newClock accepted a non-RFC 3339 value")
 	}
 }

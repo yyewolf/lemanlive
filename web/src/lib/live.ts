@@ -1,0 +1,279 @@
+import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
+import { colorFor } from './palette';
+import { decodePolyline, makeSampler } from './polyline';
+import { distanceAt, effective, type Timing } from './position';
+
+export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
+
+export type Vehicle = {
+  id: string;
+  lon: number;
+  lat: number;
+  bearing: number;
+  mode: Mode;
+  color: string;
+  line: string;
+  alpha: number;
+};
+
+export type Status = 'live' | 'timetable' | 'reconnecting';
+
+export type Transport = {
+  fetchTrips(box: Box, zoom: number, signal?: AbortSignal): Promise<TripsResponse>;
+  openStream(box: Box, zoom: number, handlers: StreamHandlers): () => void;
+};
+
+/** Svelte's store contract, so live.ts does not depend on Svelte. */
+export type Readable<T> = { subscribe(run: (value: T) => void): () => void };
+
+class Store<T> implements Readable<T> {
+  private subs = new Set<(v: T) => void>();
+  constructor(private value: T) {}
+  get(): T {
+    return this.value;
+  }
+  set(v: T): void {
+    if (v === this.value) return;
+    this.value = v;
+    for (const fn of [...this.subs]) fn(v);
+  }
+  subscribe(run: (value: T) => void): () => void {
+    this.subs.add(run);
+    run(this.value);
+    return () => this.subs.delete(run);
+  }
+}
+
+const DEBOUNCE_MS = 300;
+const PAD = 0.2;
+const REFETCH_MS = 5 * 60_000;
+const FRAME_GAP_MS = 30_000;
+const SILENCE_MS = 60_000;
+const FADE_MS = 2_000;
+
+/** Level-of-detail band: below 9, 9 up to 11, 11 and above. */
+const band = (zoom: number) => (zoom < 9 ? 0 : zoom < 11 ? 1 : 2);
+
+type Tracked = {
+  t0: number;
+  sched: Timing[];
+  eff: Timing[];
+  end: number; // effective last arrival, seconds after t0
+  sample: ReturnType<typeof makeSampler>;
+  vehicle: Vehicle;
+};
+
+export class Live {
+  readonly status: Readable<Status>;
+  readonly feeds: Readable<FeedStatus[]>;
+
+  private statusStore = new Store<Status>('timetable');
+  private feedsStore = new Store<FeedStatus[]>([]);
+  private trips = new Map<string, Tracked>();
+  private offsetMs = 0;
+  private lastContact: number;
+  private lastFrame: number | null = null;
+
+  private pending: { box: Box; zoom: number } | null = null;
+  private debounce: ReturnType<typeof setTimeout> | undefined;
+  private fetched: { padded: Box; zoom: number } | null = null;
+  private view: { box: Box; zoom: number } | null = null;
+  private closeStream: (() => void) | undefined;
+  private firstOpen = true;
+  private inflight: AbortController | null = null;
+  private timers: ReturnType<typeof setInterval>[] = [];
+
+  constructor(
+    private transport: Transport,
+    private clock: () => number,
+  ) {
+    this.status = this.statusStore;
+    this.feeds = this.feedsStore;
+    this.lastContact = clock();
+    this.timers.push(setInterval(() => this.updateStatus(this.clock()), 1000));
+    this.timers.push(setInterval(() => this.reload(false), REFETCH_MS));
+  }
+
+  /** Records the view; after 300 ms of quiet it refetches if the view needs it. */
+  setView(box: Box, zoom: number): void {
+    this.pending = { box, zoom };
+    clearTimeout(this.debounce);
+    this.debounce = setTimeout(() => this.applyView(), DEBOUNCE_MS);
+  }
+
+  /** Call on visibilitychange to visible and on "online". */
+  wake(): void {
+    this.reload(true);
+  }
+
+  /** Feeds the status pill, e.g. from /api/status. */
+  setFeeds(feeds: FeedStatus[] | null): void {
+    this.feedsStore.set(feeds ?? []);
+    this.updateStatus(this.clock());
+  }
+
+  destroy(): void {
+    clearTimeout(this.debounce);
+    this.timers.forEach(clearInterval);
+    this.inflight?.abort();
+    this.closeStream?.();
+  }
+
+  /** Positions for this frame. The Vehicle objects are reused between calls. */
+  vehicles(nowMs: number): Vehicle[] {
+    if (this.lastFrame !== null && nowMs - this.lastFrame > FRAME_GAP_MS) this.reload(true);
+    this.lastFrame = nowMs;
+
+    const silence = nowMs - this.lastContact;
+    const alpha = silence <= SILENCE_MS ? 1 : Math.max(0, 1 - (silence - SILENCE_MS) / FADE_MS);
+    const serverSec = (nowMs + this.offsetMs) / 1000;
+
+    const out: Vehicle[] = [];
+    for (const [id, t] of this.trips) {
+      const at = serverSec - t.t0;
+      if (at > t.end) {
+        this.trips.delete(id);
+        continue;
+      }
+      const d = distanceAt(t.eff, at);
+      if (!d.ok) continue;
+      const p = t.sample(d.dist);
+      const v = t.vehicle;
+      v.lon = p.lon;
+      v.lat = p.lat;
+      v.bearing = p.bearing;
+      v.alpha = alpha;
+      out.push(v);
+    }
+    return out;
+  }
+
+  private applyView(): void {
+    const next = this.pending;
+    this.pending = null;
+    if (!next) return;
+    this.view = next;
+    const f = this.fetched;
+    if (f && band(f.zoom) === band(next.zoom) && inside(next.box, f.padded)) return;
+    this.closeStream?.();
+    this.firstOpen = true;
+    this.closeStream = this.transport.openStream(next.box, next.zoom, this.handlers());
+    this.load(true);
+  }
+
+  /** Refetches for the current view; with abort, a request in flight is replaced. */
+  private reload(abort: boolean): void {
+    if (this.view) this.load(abort);
+  }
+
+  private load(abort: boolean): void {
+    const view = this.view;
+    if (!view) return;
+    if (this.inflight) {
+      if (!abort) return;
+      this.inflight.abort();
+    }
+    const ctl = new AbortController();
+    this.inflight = ctl;
+    this.transport
+      .fetchTrips(view.box, view.zoom, ctl.signal)
+      .then((res) => {
+        if (ctl.signal.aborted) return;
+        this.fetched = { padded: grow(view.box), zoom: view.zoom };
+        this.touch(res.now);
+        this.replaceTrips(res.trips);
+      })
+      .catch(() => {
+        // network trouble: contact stops advancing and the fade/reconnecting logic takes over
+      })
+      .finally(() => {
+        if (this.inflight === ctl) this.inflight = null;
+      });
+  }
+
+  private handlers(): StreamHandlers {
+    return {
+      open: () => {
+        if (this.firstOpen) this.firstOpen = false;
+        else this.reload(false); // the stream carries only changes
+      },
+      trip: (e) => {
+        this.touch();
+        this.addTrip(e.trip);
+      },
+      delay: (e) => {
+        this.touch();
+        const t = this.trips.get(e.id);
+        if (t) {
+          t.eff = effective(t.sched, e.delays);
+          t.end = lastArrival(t.eff);
+        }
+      },
+      cancel: (e) => {
+        this.touch();
+        this.trips.delete(e.id);
+      },
+      status: (e) => {
+        this.touch();
+        this.setFeeds(e.feeds);
+      },
+      clock: (e) => this.touch(e.now),
+    };
+  }
+
+  /** Marks server contact; a server time (unix seconds) also updates the clock offset. */
+  private touch(serverNow?: number): void {
+    const now = this.clock();
+    this.lastContact = now;
+    if (serverNow !== undefined) this.offsetMs = serverNow * 1000 - now;
+    this.updateStatus(now);
+  }
+
+  private replaceTrips(list: TripDTO[]): void {
+    this.trips.clear();
+    for (const dto of list) this.addTrip(dto);
+  }
+
+  private addTrip(dto: TripDTO): void {
+    if (dto.cancelled) {
+      this.trips.delete(dto.id);
+      return;
+    }
+    const sched: Timing[] = dto.stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
+    const eff = effective(sched, dto.delays);
+    this.trips.set(dto.id, {
+      t0: dto.t0,
+      sched,
+      eff,
+      end: lastArrival(eff),
+      sample: makeSampler(decodePolyline(dto.path)),
+      vehicle: {
+        id: dto.id,
+        lon: 0,
+        lat: 0,
+        bearing: 0,
+        mode: dto.mode as Mode,
+        color: colorFor(dto),
+        line: dto.line,
+        alpha: 1,
+      },
+    });
+  }
+
+  private updateStatus(nowMs: number): void {
+    if (nowMs - this.lastContact > SILENCE_MS) this.statusStore.set('reconnecting');
+    else this.statusStore.set(this.feedsStore.get().some((f) => f.realtime === 'live') ? 'live' : 'timetable');
+  }
+}
+
+const lastArrival = (eff: Timing[]) => (eff.length ? eff[eff.length - 1].arr : -Infinity);
+
+function grow(b: Box): Box {
+  const w = (b.maxLon - b.minLon) * PAD;
+  const h = (b.maxLat - b.minLat) * PAD;
+  return { minLon: b.minLon - w, minLat: b.minLat - h, maxLon: b.maxLon + w, maxLat: b.maxLat + h };
+}
+
+function inside(b: Box, outer: Box): boolean {
+  return b.minLon >= outer.minLon && b.maxLon <= outer.maxLon && b.minLat >= outer.minLat && b.maxLat <= outer.maxLat;
+}
