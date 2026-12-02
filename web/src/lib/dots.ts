@@ -17,12 +17,17 @@ function rgb(hex: string): [number, number, number] {
 
 type Target = number[];
 
+const INK_FALLBACK: [number, number, number] = [240, 243, 247]; // the --color-ink token, oklch(95% 0.006 255)
+
 /** The ring colour is the --color-ink token, resolved once to RGB through a canvas. */
 function inkColor(): [number, number, number] {
   const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   const ink = getComputedStyle(document.documentElement).getPropertyValue('--color-ink').trim();
-  if (!ctx || !ink) return [240, 243, 247];
-  ctx.fillStyle = ink;
+  if (!ctx || !ink) return INK_FALLBACK;
+  const sentinel = '#010203';
+  ctx.fillStyle = sentinel;
+  ctx.fillStyle = ink; // an unparsable value is ignored and leaves the sentinel
+  if (ctx.fillStyle === sentinel) return INK_FALLBACK;
   ctx.fillRect(0, 0, 1, 1);
   const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
   return [r, g, b];
@@ -32,7 +37,9 @@ function inkColor(): [number, number, number] {
 export class Dots {
   private overlay = new MapboxOverlay({ interleaved: false, layers: [] });
   private frame = 0;
-  private ink = inkColor();
+  private ringColor: [number, number, number, number] = [...inkColor(), 255];
+  private ringFor: Vehicle | undefined;
+  private ringData: Vehicle[] = [];
 
   constructor(map: MapLibreMap) {
     map.addControl(this.overlay);
@@ -55,6 +62,10 @@ export class Dots {
       return target as unknown as Uint8ClampedArray; // deck types colours as typed arrays; plain arrays work
     };
     const selected = selectedId === null ? undefined : vehicles.find((v) => v.id === selectedId);
+    if (selected !== this.ringFor) {
+      this.ringFor = selected;
+      this.ringData = selected ? [selected] : []; // Vehicle objects are reused, so the array only changes with the selection
+    }
     const common = {
       data: vehicles,
       pickable: false,
@@ -87,13 +98,13 @@ export class Dots {
         new ScatterplotLayer<Vehicle>({
           ...common,
           id: 'selected',
-          data: selected ? [selected] : [],
+          data: this.ringData,
           filled: false,
           stroked: true,
           lineWidthUnits: 'pixels',
           getLineWidth: 2,
           getRadius: (v: Vehicle) => radiusFor(v.mode) + 3,
-          getLineColor: [...this.ink, 255],
+          getLineColor: this.ringColor,
         }),
       ],
     });

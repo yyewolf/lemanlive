@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TripDetail } from './api';
-import { panelModel } from './detail';
+import { panelModel, tripTitle } from './detail';
 
 const T0 = 1795993200; // 2026-12-02 00:00 +01:00
 const detail = {
@@ -30,7 +30,7 @@ describe('panelModel', () => {
   it('words delay and next stops', () => {
     const m = panelModel(detail, T0 + 8 * 3600 + 5 * 60, true);
     expect(m.delay).toBe('+2 min');
-    expect(m.title).toBe('S S10');
+    expect(m.title).toBe('S10');
     expect(m.kind).toBe('Train');
     expect(m.stops.filter((s) => !s.passed).map((s) => [s.name, s.scheduled, s.expected])).toEqual([
       ['B', '08:10', '08:12'],
@@ -47,6 +47,28 @@ describe('panelModel', () => {
     const none = { ...detail, delays: undefined } as TripDetail;
     expect(panelModel(none, T0 + 8 * 3600 + 300, true).delay).toBe('On time');
     expect(panelModel({ ...detail, cancelled: true }, T0, true).delay).toBe('Cancelled');
-    expect(panelModel({ ...detail, category: 'S10' }, T0, true).title).toBe('S10');
+  });
+
+  it('shows no expected times when there is no real-time data', () => {
+    const m = panelModel(detail, T0 + 8 * 3600 + 300, false);
+    expect(m.stops.every((s) => s.expected === null)).toBe(true);
+  });
+
+  it('compares minutes, not seconds, for the struck time', () => {
+    const small = { ...detail, delays: [[0, 0], [20, 20], [20, 20]] } as TripDetail;
+    expect(panelModel(small, T0, true).stops.every((s) => s.expected === null)).toBe(true);
+  });
+});
+
+describe('tripTitle', () => {
+  it.each([
+    ['S', 'S10', 'S10'],
+    ['IC', 'IC 5', 'IC 5'],
+    ['RE', 'RE 33', 'RE 33'],
+    ['B', '12', 'B 12'],
+    ['T', '14', 'T 14'],
+    ['S', 'Sprinter', 'S Sprinter'],
+  ])('%s + %s', (category, line, title) => {
+    expect(tripTitle(category, line)).toBe(title);
   });
 });

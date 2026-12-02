@@ -195,6 +195,7 @@ test('tapping a dot opens the trip panel', async ({ page }) => {
 
   const panel = page.getByRole('region', { name: 'Trip details' });
   await expect(panel).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'S10' })).toBeFocused();
   await expect(panel.getByText('estimated position', { exact: false })).toBeVisible();
   await expect(panel.getByText(/^(Timetable only|On time|\+\d+ min)$/)).toBeVisible();
   await page.waitForTimeout(400);

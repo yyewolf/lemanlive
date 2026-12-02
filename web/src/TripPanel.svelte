@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { TripDetail } from './lib/api';
   import { panelModel } from './lib/detail';
 
@@ -10,7 +11,7 @@
     onclose,
   }: {
     detail: TripDetail | null;
-    state: 'loading' | 'ready' | 'gone';
+    state: 'loading' | 'ready' | 'gone' | 'error';
     /** server time, unix seconds */
     nowSec: number;
     /** real-time delays are being received */
@@ -19,6 +20,9 @@
   } = $props();
 
   let showEarlier = $state(false);
+  let heading = $state<HTMLHeadingElement>();
+  // The panel is keyed on the trip, so it mounts once per selection: move focus to its heading.
+  onMount(() => heading?.focus());
   const model = $derived(detail ? panelModel(detail, nowSec, live && detail.delays != null) : null);
   const earlier = $derived(model ? model.stops.filter((s) => s.passed) : []);
   const shown = $derived(model ? model.stops.filter((s) => showEarlier || !s.passed) : []);
@@ -28,16 +32,18 @@
 
 <div class="drawer" role="region" aria-label="Trip details">
   <header>
-    <h2>{model ? model.title : 'Trip'}</h2>
+    <h2 bind:this={heading} tabindex="-1">{model ? model.title : 'Trip'}</h2>
     <button class="close" onclick={onclose}>Close</button>
   </header>
   {#if phase === 'gone'}
     <p class="text">This trip is no longer in the timetable.</p>
+  {:else if !model && phase === 'error'}
+    <p class="text">Could not load this trip. Trying again automatically.</p>
   {:else if !model}
     <p class="text">Loading trip…</p>
   {:else}
     <div class="body">
-      <p class="what">{model.kind} to {model.destination}</p>
+      <p class="what">{model.destination ? `${model.kind} to ${model.destination}` : model.kind}</p>
       <dl>
         <div><dt>Status</dt><dd>{model.delay}</dd></div>
         {#if model.operator}<div><dt>Operator</dt><dd>{model.operator}</dd></div>{/if}
@@ -52,7 +58,7 @@
         {#each shown as s, i (i)}
           <li class:passed={s.passed} class:next={s === firstShown}>
             <span class="stop">{s.name}</span>
-            <span class="time">{#if s.expected}<s>{s.scheduled}</s> {s.expected}{:else}{s.scheduled}{/if}</span>
+            <span class="time">{#if s.expected}<s><span class="sr">scheduled </span>{s.scheduled}</s> <span class="sr">expected </span>{s.expected}{:else}{s.scheduled}{/if}</span>
           </li>
         {/each}
       </ol>
@@ -192,6 +198,17 @@
   }
   .time s {
     color: var(--color-muted);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  h2:focus {
+    outline: none;
   }
   .passed {
     color: var(--color-muted);

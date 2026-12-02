@@ -535,6 +535,22 @@ describe('pinned trip', () => {
     expect(live.has('ch:20261202:a')).toBe(false);
   });
 
+  it('is replaced by the fresh DTO when the refetched list still has it', async () => {
+    await start();
+    live.pin('ch:20261202:a');
+    tr.trips = [trip({ line: 'S9' })];
+    live.setView({ ...view, minLon: 5.0 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(live.vehicles(Date.now()).map((v) => v.line)).toEqual(['S9']);
+  });
+
+  it('is removed by a stream cancel event even while pinned', async () => {
+    await start();
+    live.pin('ch:20261202:a');
+    tr.handlers.cancel!({ id: 'ch:20261202:a' });
+    expect(live.has('ch:20261202:a')).toBe(false);
+  });
+
   it('adds a trip outside the view and reports server time', () => {
     expect(live.has('ch:20261202:z')).toBe(false);
     live.addPinned(trip({ id: 'ch:20261202:z' }));

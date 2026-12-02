@@ -24,6 +24,16 @@ const KIND: Record<Mode, string> = {
   cablecar: 'Cable car',
 };
 
+/** The category is dropped when the line already starts with it and the category does not run into a word. */
+export function tripTitle(category: string, line: string): string {
+  if (!category) return line;
+  if (line.toLowerCase().startsWith(category.toLowerCase())) {
+    const next = line.charAt(category.length);
+    if (next === '' || !/\p{L}/u.test(next)) return line;
+  }
+  return `${category} ${line}`;
+}
+
 const clock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const hhmm = (sec: number) => clock.format(sec * 1000);
 
@@ -42,17 +52,18 @@ export function panelModel(d: TripDetail, nowSec: number, hasRealtime: boolean):
   const last = d.stops.length - 1;
   const stops = d.stops.map((s, i) => {
     const sched = d.t0 + (i === last ? s[0] : s[1]);
-    const expected = sched + (d.delays?.[i]?.[i === last ? 0 : 1] ?? 0);
+    const expected = sched + (hasRealtime ? (d.delays?.[i]?.[i === last ? 0 : 1] ?? 0) : 0);
+    const scheduled = hhmm(sched);
+    const shown = hhmm(expected);
     return {
       name: d.stopList?.[i]?.name ?? '',
-      scheduled: hhmm(sched),
-      expected: expected === sched ? null : hhmm(expected),
+      scheduled,
+      expected: shown === scheduled ? null : shown,
       passed: expected <= nowSec,
     };
   });
-  const same = !d.category || d.category === d.line;
   return {
-    title: same ? d.line : `${d.category} ${d.line}`,
+    title: tripTitle(d.category, d.line),
     kind: KIND[d.mode as Mode] ?? 'Vehicle',
     destination: d.headsign,
     operator: d.operator,
