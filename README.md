@@ -56,7 +56,7 @@ Measured with the two extracts above on a 12-core machine:
 - Graph load at server start: 1 to 2 s.
 - Timetable rebuild of the Swiss feed (about 650,000 trips over three days): 13 to 23 s without the graph and 17 to 33 s with it. Routing every trip takes 6 to 11 s on two workers.
 - Memory: the whole server peaked at 2.1 GiB resident (`VmHWM`) over a start with no snapshot cache, a full routed rebuild and the cache write, with routing on two workers. In the real-feed test the peak heap of a routed rebuild was 256 to 325 MiB above the same rebuild without routing (budget: 800 MiB); the resident growth is larger, about 700 MiB, because the Go runtime keeps freed pages. Before routing was limited to two workers the server peaked at 3.2 GB.
-- Quality: about 98.6 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 93 % of bus legs between Swiss stops follow a road (74 % of all bus legs). Rail routes never turn by more than 120 degrees at a junction, except to reverse at a dead end.
+- Quality: about 98.4 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 93 % of bus legs between Swiss stops follow a road (74 % of all bus legs). Rail routes never turn by more than 120 degrees at a junction and never reverse between two stops; a leg that would need either stays a straight line.
 - Payload: a `/api/trips` response for the Geneva area (`bbox=6.0,46.1,6.4,46.3&zoom=12`, 08:00) is about 760 KB gzipped (1.9 MB raw, 1423 trips, 361 distinct paths), above the 400 KB target.
 
 Use the full France extract (5.1 GB) only once French feeds are added.
