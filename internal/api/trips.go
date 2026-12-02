@@ -1,0 +1,144 @@
+package api
+
+import (
+	"context"
+	"math"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"lemanlive/internal/index"
+	"lemanlive/internal/position"
+	"lemanlive/internal/timetable"
+)
+
+const windowSeconds = 600
+
+var modeNames = [...]string{"rail", "tram", "metro", "bus", "boat", "funicular", "cablecar"}
+
+type tripsIn struct {
+	BBox string  `query:"bbox" required:"true" doc:"minLon,minLat,maxLon,maxLat"`
+	Zoom float64 `query:"zoom" minimum:"0" maximum:"22" default:"12" doc:"map zoom, picks the level of detail"`
+}
+
+type tripsOut struct{ Body TripsResponse }
+
+type tripIn struct {
+	ID string `path:"id"`
+}
+
+type tripOut struct{ Body TripDetail }
+
+func (a *API) listTrips(_ context.Context, in *tripsIn) (*tripsOut, error) {
+	box, err := index.ParseBox(in.BBox)
+	if err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
+	now := a.clock()
+	st := a.st.Load()
+	from := now.Unix()
+	ids := st.idx.Query(box.Pad(0.2), from, from+windowSeconds, index.ModesForZoom(in.Zoom))
+	resp := TripsResponse{Now: unixSeconds(now), Trips: make([]TripDTO, 0, len(ids))}
+	for _, i := range ids {
+		t := &st.snap.Trips[i]
+		delays, cancelled, ok := a.delays.For(t.ID)
+		if ok && len(delays) != len(t.Stops) {
+			ok = false
+		}
+		if ok && effectiveEnd(t, delays) < from {
+			continue
+		}
+		dto := toDTO(t)
+		if ok {
+			dto.Delays, dto.Cancelled = delays, cancelled
+		}
+		resp.Trips = append(resp.Trips, dto)
+	}
+	return &tripsOut{resp}, nil
+}
+
+func (a *API) getTrip(_ context.Context, in *tripIn) (*tripOut, error) {
+	st := a.st.Load()
+	i, found := st.snap.ByID[in.ID]
+	if !found {
+		return nil, huma.Error404NotFound("unknown trip")
+	}
+	t := &st.snap.Trips[i]
+	now := a.clock()
+	delays, cancelled, ok := a.delays.For(t.ID)
+	if ok && len(delays) != len(t.Stops) {
+		ok = false
+	}
+	dto := toDTO(t)
+	if ok {
+		dto.Delays, dto.Cancelled = delays, cancelled
+	}
+	t0 := dto.T0
+	d := TripDetail{TripDTO: dto, PositionNote: "estimated position", StopList: make([]StopDetail, len(t.Stops))}
+	for k, s := range t.Stops {
+		sd := StopDetail{Name: st.snap.Stops[s.Stop].Name, Arr: t0 + int64(s.Arr), Dep: t0 + int64(s.Dep)}
+		if ok {
+			sd.ArrDelay, sd.DepDelay = delays[k][0], delays[k][1]
+		}
+		d.StopList[k] = sd
+	}
+	if !ok {
+		delays = make([][2]int32, len(t.Stops))
+	}
+	timings := position.Effective(scheduled(t), delays)
+	if dist, running := position.DistanceAt(timings, unixSeconds(now)-float64(t0)); running {
+		d.Position = pointAt(t, dist)
+	}
+	return &tripOut{d}, nil
+}
+
+func scheduled(t *timetable.Trip) []position.Timing {
+	out := make([]position.Timing, len(t.Stops))
+	for i, s := range t.Stops {
+		out[i] = position.Timing{Arr: s.Arr, Dep: s.Dep, Dist: float64(s.Dist)}
+	}
+	return out
+}
+
+// effectiveEnd is the unix time of the last arrival with delays applied.
+func effectiveEnd(t *timetable.Trip, delays [][2]int32) int64 {
+	eff := position.Effective(scheduled(t), delays)
+	return t.Day.Midnight(zurich).Unix() + int64(eff[len(eff)-1].Arr)
+}
+
+// pointAt interpolates [lon, lat] at dist metres along the trip's path.
+func pointAt(t *timetable.Trip, dist float64) *[2]float64 {
+	n := min(len(t.Path), len(t.Stops))
+	if n == 0 {
+		return nil
+	}
+	for i := 0; i+1 < n; i++ {
+		d0, d1 := float64(t.Stops[i].Dist), float64(t.Stops[i+1].Dist)
+		if dist <= d1 || i+2 == n {
+			f := 0.0
+			if d1 > d0 {
+				f = math.Min(1, math.Max(0, (dist-d0)/(d1-d0)))
+			}
+			a, b := t.Path[i], t.Path[i+1]
+			return &[2]float64{a[0] + f*(b[0]-a[0]), a[1] + f*(b[1]-a[1])}
+		}
+	}
+	p := t.Path[0]
+	return &p
+}
+
+func toDTO(t *timetable.Trip) TripDTO {
+	t0 := t.Day.Midnight(zurich)
+	stops := make([][3]float64, len(t.Stops))
+	for i, s := range t.Stops {
+		stops[i] = [3]float64{float64(s.Arr), float64(s.Dep), float64(s.Dist)}
+	}
+	mode := "bus"
+	if int(t.Mode) < len(modeNames) {
+		mode = modeNames[t.Mode]
+	}
+	return TripDTO{
+		ID: t.ID, Line: t.Line, Category: t.Category, Mode: mode, Color: t.Color,
+		Operator: t.Operator, Headsign: t.Headsign, Path: timetable.EncodePolyline(t.Path),
+		T0: t0.Unix(), Stops: stops,
+	}
+}

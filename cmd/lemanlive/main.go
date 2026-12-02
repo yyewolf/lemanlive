@@ -1,0 +1,107 @@
+// Command lemanlive serves the LemanLive API and web map.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"lemanlive/internal/api"
+	"lemanlive/internal/timetable"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("lemanlive failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	if err := loadDotEnv(".env"); err != nil {
+		slog.Warn("could not read .env", "err", err)
+	}
+	cacheDir := env("LEMANLIVE_CACHE", "./cache")
+	feedsPath := env("LEMANLIVE_FEEDS", "./feeds.yaml")
+	addr := env("LEMANLIVE_ADDR", ":8080")
+
+	cfgs, err := timetable.LoadConfig(feedsPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store := timetable.NewStore(cacheDir)
+	a := api.New(store, api.NoDelays{}, time.Now)
+	go store.Run(ctx, cfgs)
+
+	srv := &http.Server{Addr: addr, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	slog.Info("listening", "addr", addr)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// loadDotEnv reads KEY=VALUE lines from path into the environment without
+// overriding variables that are already set. A missing file is not an error.
+// Values are never logged.
+func loadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || k == "" {
+			continue
+		}
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		if _, set := os.LookupEnv(k); !set {
+			os.Setenv(k, v)
+		}
+	}
+	return sc.Err()
+}

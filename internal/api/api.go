@@ -1,0 +1,126 @@
+// Package api serves the HTTP API and the embedded frontend.
+package api
+
+import (
+	"bytes"
+	"context"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+
+	"lemanlive/internal/index"
+	"lemanlive/internal/timetable"
+	"lemanlive/web"
+)
+
+var zurich = func() *time.Location {
+	loc, err := time.LoadLocation("Europe/Zurich")
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}()
+
+// state pairs a snapshot with its index so a request never sees a mix.
+type state struct {
+	snap *timetable.Snapshot
+	idx  *index.Index
+}
+
+type API struct {
+	store  *timetable.Store
+	delays Delays
+	clock  func() time.Time
+	st     atomic.Pointer[state]
+	front  fs.FS
+}
+
+// New builds the API and keeps its index in step with store snapshots.
+func New(store *timetable.Store, delays Delays, clock func() time.Time) *API {
+	a := &API{store: store, delays: delays, clock: clock}
+	if sub, err := fs.Sub(web.Dist, "dist"); err == nil {
+		a.front = sub
+	}
+	store.OnSwap(func(s *timetable.Snapshot) { a.st.Store(&state{s, index.New(s)}) })
+	if a.st.Load() == nil {
+		s := store.Snapshot()
+		a.st.CompareAndSwap(nil, &state{s, index.New(s)})
+	}
+	return a
+}
+
+// SetFrontend replaces the filesystem served at "/" (index.html fallback).
+func (a *API) SetFrontend(f fs.FS) { a.front = f }
+
+// Register adds every API operation to api.
+func (a *API) Register(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "list-trips", Method: http.MethodGet, Path: "/api/trips",
+		Summary: "Trips active in a box during the next 10 minutes",
+	}, a.listTrips)
+	huma.Register(api, huma.Operation{
+		OperationID: "get-trip", Method: http.MethodGet, Path: "/api/trips/{id}",
+		Summary: "One trip with its stops and estimated position",
+	}, a.getTrip)
+	huma.Register(api, huma.Operation{
+		OperationID: "get-status", Method: http.MethodGet, Path: "/api/status",
+		Summary: "Feed and real-time status",
+	}, a.getStatus)
+	huma.Register(api, huma.Operation{
+		OperationID: "healthz", Method: http.MethodGet, Path: "/healthz",
+		Summary: "Liveness once the start-up load is done",
+	}, a.healthz)
+}
+
+// Handler serves the API (gzip for JSON) and the frontend.
+func (a *API) Handler() http.Handler {
+	mux := http.NewServeMux()
+	cfg := huma.DefaultConfig("LemanLive", "1.0.0")
+	cfg.DocsPath = ""
+	cfg.CreateHooks = nil // no $schema links: they only add bytes
+	a.Register(humago.New(mux, cfg))
+	mux.HandleFunc("/", a.serveFrontend)
+	return gzipJSON(mux)
+}
+
+type healthOut struct {
+	Status      int
+	ContentType string `header:"Content-Type"`
+	Body        []byte
+}
+
+func (a *API) healthz(context.Context, *struct{}) (*healthOut, error) {
+	if a.store.Ready() {
+		return &healthOut{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", Body: []byte("ok")}, nil
+	}
+	return &healthOut{Status: http.StatusServiceUnavailable, ContentType: "text/plain; charset=utf-8", Body: []byte("loading")}, nil
+}
+
+func (a *API) serveFrontend(w http.ResponseWriter, r *http.Request) {
+	if a.front == nil || strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(w, r)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if name == "" {
+		name = "index.html"
+	}
+	b, err := fs.ReadFile(a.front, name)
+	if err != nil {
+		name = "index.html"
+		if b, err = fs.ReadFile(a.front, name); err != nil {
+			http.Error(w, "frontend not built", http.StatusNotFound)
+			return
+		}
+	}
+	if name == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+}
