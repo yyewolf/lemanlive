@@ -223,3 +223,51 @@ func TestDownload_LocalFile(t *testing.T) {
 		t.Error("local source was copied")
 	}
 }
+
+func stallServer(t *testing.T, stallHeaders bool) (*httptest.Server, FeedConfig) {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !stallHeaders {
+			w.Header().Set("Content-Length", "1000000")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	return srv, FeedConfig{ID: "ch", StaticURL: srv.URL + "/x"}
+}
+
+func TestDownload_StalledServerTimesOut(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stallHeaders bool
+	}{{"headers", true}, {"body", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cfg := stallServer(t, tc.stallHeaders)
+			oldC, oldI := httpClient, idleTimeout
+			httpClient, idleTimeout = newHTTPClient(100*time.Millisecond), 200*time.Millisecond
+			t.Cleanup(func() { httpClient, idleTimeout = oldC, oldI })
+
+			dir := t.TempDir()
+			done := make(chan error, 1)
+			go func() { _, _, err := Download(context.Background(), cfg, dir); done <- err }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("stalled download succeeded")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("stalled download did not time out")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "ch.zip.tmp")); !os.IsNotExist(err) {
+				t.Errorf("tmp left behind: %v", err)
+			}
+		})
+	}
+}

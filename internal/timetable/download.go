@@ -11,9 +11,42 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-var httpClient = &http.Client{}
+// A stalled server must not block the store loop. Headers must arrive within
+// headerTimeout, and the transfer is cancelled after idleTimeout without a
+// byte, so a slow but moving 278 MB download is never cut off.
+const (
+	headerTimeout = time.Minute
+	dialTimeout   = 30 * time.Second
+)
+
+var (
+	httpClient  = newHTTPClient(headerTimeout)
+	idleTimeout = 2 * time.Minute
+)
+
+func newHTTPClient(header time.Duration) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		TLSHandshakeTimeout:   dialTimeout,
+		ResponseHeaderTimeout: header,
+	}}
+}
+
+// idleBody cancels the request when no read completes within the idle limit.
+type idleBody struct {
+	io.ReadCloser
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.timer.Reset(b.idle)
+	return n, err
+}
 
 // dlMeta is stored in dir/<id>.meta.json next to the zip.
 type dlMeta struct {
@@ -48,6 +81,10 @@ func Download(ctx context.Context, cfg FeedConfig, dir string) (path string, cha
 	}
 
 	zipPath := filepath.Join(dir, cfg.ID+".zip")
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watchdog := time.AfterFunc(idleTimeout, cancel)
+	defer watchdog.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.StaticURL, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("download %s: %w", cfg.ID, err)
@@ -57,6 +94,7 @@ func Download(ctx context.Context, cfg FeedConfig, dir string) (path string, cha
 		return "", false, fmt.Errorf("download %s: %w", cfg.ID, err)
 	}
 	defer resp.Body.Close() // unchanged: closed unread
+	resp.Body = &idleBody{resp.Body, watchdog, idleTimeout}
 	if resp.StatusCode != http.StatusOK {
 		return "", false, fmt.Errorf("download %s: unexpected status %s", cfg.ID, resp.Status)
 	}
