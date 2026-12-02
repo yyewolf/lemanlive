@@ -29,7 +29,8 @@ export type StreamHandlers = {
   status?: (e: StatusEvent) => void;
   clock?: (e: ClockEvent) => void;
   open?: () => void;
-  error?: () => void;
+  /** `closed` is true when the browser has given up (readyState CLOSED) and will not retry. */
+  error?: (closed: boolean) => void;
 };
 
 const boxParam = (b: Box) => `${b.minLon},${b.minLat},${b.maxLon},${b.maxLat}`;
@@ -68,6 +69,6 @@ export function openStream(box: Box, zoom: number, handlers: StreamHandlers): ()
   on('status', handlers.status);
   on('clock', handlers.clock);
   if (handlers.open) es.onopen = handlers.open;
-  if (handlers.error) es.onerror = handlers.error;
+  if (handlers.error) es.onerror = () => handlers.error!(es.readyState === EventSource.CLOSED);
   return () => es.close();
 }

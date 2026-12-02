@@ -101,6 +101,10 @@ export class Live {
   private queued = false; // a refetch was requested while one was in flight
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
+  private streamGen = 0; // identifies the current stream, so a replaced one cannot re-arm a reopen
+  private streamDead = false; // the browser gave up on the current stream
+  private reopenTimer: ReturnType<typeof setTimeout> | undefined;
+  private reopenFailures = 0;
   private destroyed = false;
   private timers: ReturnType<typeof setInterval>[] = [];
 
@@ -125,6 +129,8 @@ export class Live {
 
   /** Call on visibilitychange to visible and on "online". */
   wake(): void {
+    if (this.destroyed) return;
+    if (this.streamDead) this.reopenStream();
     this.reload(true);
   }
 
@@ -143,6 +149,7 @@ export class Live {
     this.destroyed = true;
     clearTimeout(this.debounce);
     clearTimeout(this.retryTimer);
+    clearTimeout(this.reopenTimer);
     this.timers.forEach(clearInterval);
     this.inflight?.abort();
     this.inflight = null;
@@ -187,10 +194,35 @@ export class Live {
     this.view = next;
     const f = this.fetched;
     if (f && band(f.zoom) === band(next.zoom) && inside(next.box, f.padded)) return;
-    this.closeStream?.();
     this.firstOpen = true;
-    this.closeStream = this.transport.openStream(next.box, next.zoom, this.handlers());
+    this.startStream(next.box, next.zoom);
     this.load(true);
+  }
+
+  /** Replaces the stream. A new stream starts alive with no reopen pending. */
+  private startStream(box: Box, zoom: number): void {
+    this.closeStream?.();
+    clearTimeout(this.reopenTimer);
+    this.reopenTimer = undefined;
+    this.streamDead = false;
+    this.closeStream = this.transport.openStream(box, zoom, this.handlers(++this.streamGen));
+  }
+
+  /** Reopens a closed stream for the current view; its `open` event then refetches the trips. */
+  private reopenStream(): void {
+    if (this.destroyed || !this.view) return;
+    this.firstOpen = false;
+    this.startStream(this.view.box, this.view.zoom);
+  }
+
+  private onStreamError(closed: boolean): void {
+    if (!closed || this.destroyed || this.reopenTimer !== undefined) return;
+    this.streamDead = true;
+    const wait = RETRY_MS[Math.min(this.reopenFailures++, RETRY_MS.length - 1)];
+    this.reopenTimer = setTimeout(() => {
+      this.reopenTimer = undefined;
+      this.reopenStream();
+    }, wait);
   }
 
   /** Refetches for the current view; with abort, a request in flight is replaced. */
@@ -239,9 +271,13 @@ export class Live {
       });
   }
 
-  private handlers(): StreamHandlers {
+  private handlers(gen: number): StreamHandlers {
     return {
+      error: (closed) => {
+        if (gen === this.streamGen) this.onStreamError(closed);
+      },
       open: () => {
+        if (gen === this.streamGen) this.reopenFailures = 0;
         if (this.firstOpen) this.firstOpen = false;
         else this.reload(false); // the stream carries only changes
       },

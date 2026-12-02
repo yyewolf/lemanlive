@@ -178,6 +178,67 @@ describe('Live', () => {
     expect(tr.fetches).toHaveLength(2);
   });
 
+  describe('a stream the browser gave up on', () => {
+    it('reopens after 2 s, 5 s, 15 s, 30 s, then refetches once open', async () => {
+      await start();
+      tr.handlers.open!();
+      for (const wait of [2_000, 5_000, 15_000, 30_000, 30_000]) {
+        const n = tr.streams.length;
+        tr.handlers.error!(true);
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(tr.streams).toHaveLength(n);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(tr.streams).toHaveLength(n + 1);
+        expect(tr.streams[n - 1].closed).toBe(true);
+        expect(tr.streams[n].box).toEqual(view);
+      }
+      const fetches = tr.fetches.length;
+      tr.handlers.open!(); // reopened: now the refetch
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tr.fetches).toHaveLength(fetches + 1);
+      // success resets the backoff
+      tr.handlers.error!(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(tr.streams).toHaveLength(7);
+    });
+
+    it('leaves a stream the browser is retrying itself alone', async () => {
+      await start();
+      tr.handlers.error!(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tr.streams).toHaveLength(1);
+    });
+
+    it('reopens at once from wake()', async () => {
+      await start();
+      tr.handlers.error!(true);
+      live.wake();
+      expect(tr.streams).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tr.streams).toHaveLength(2); // the pending timer was cancelled
+    });
+
+    it('does not reopen after destroy', async () => {
+      await start();
+      tr.handlers.error!(true);
+      live.destroy();
+      await vi.advanceTimersByTimeAsync(60_000);
+      live.wake();
+      expect(tr.streams).toHaveLength(1);
+    });
+
+    it('ignores an error from a stream that was already replaced', async () => {
+      await start();
+      const old = tr.handlers;
+      live.setView({ ...view, minLon: 9, maxLon: 9.4 }, 12);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(tr.streams).toHaveLength(2);
+      old.error!(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tr.streams).toHaveLength(2);
+    });
+  });
+
   it('refetches on wake and every 5 minutes', async () => {
     await start();
     live.wake();
