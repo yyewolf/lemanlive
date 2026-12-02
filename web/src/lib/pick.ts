@@ -40,17 +40,3 @@ export function pickNearest(
   }
   return ids[0];
 }
-
-/** Vehicles that can be picked, as screen points. Faded-out vehicles (silent server) are skipped. */
-export function candidatesFrom(
-  vehicles: Pick<Vehicle, 'id' | 'lon' | 'lat' | 'mode' | 'alpha'>[],
-  project: (lon: number, lat: number) => { x: number; y: number },
-): Candidate[] {
-  const out: Candidate[] = [];
-  for (const v of vehicles) {
-    if (v.alpha < 0.05) continue;
-    const p = project(v.lon, v.lat);
-    out.push({ id: v.id, x: p.x, y: p.y, rank: MODE_RANK[v.mode] });
-  }
-  return out;
-}

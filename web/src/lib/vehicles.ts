@@ -173,6 +173,58 @@ export class CarBuffers {
   }
 }
 
+/** The vehicles that carry a line label. `data` is a new array (and `version` rises) only when the set or its order
+ *  changes, which is what deck.gl needs to rebuild the text; per-frame cost is one comparison pass, no allocation. */
+export class Labels {
+  data: Vehicle[] = [];
+  version = 0;
+  private next: Vehicle[] = [];
+  // what `data` showed: Vehicle objects are reused, so their id and line are compared against these copies
+  private ids: string[] = [];
+  private lines: string[] = [];
+
+  update(vs: Vehicle[], zoom: number): boolean {
+    const next = this.next;
+    next.length = 0;
+    for (const v of vs) if (v.line && (v.mode !== 'bus' || zoom >= BUS_LABEL_ZOOM)) next.push(v);
+    let same = this.ids.length === next.length;
+    for (let i = 0; same && i < next.length; i++) same = this.ids[i] === next[i].id && this.lines[i] === next[i].line;
+    if (same) return false;
+    this.data = next.slice();
+    this.ids.length = this.lines.length = next.length;
+    for (let i = 0; i < next.length; i++) {
+      this.ids[i] = next[i].id;
+      this.lines[i] = next[i].line;
+    }
+    this.version++;
+    return true;
+  }
+}
+
+/** Pickable vehicles as screen points, written into `out` (objects reused). Faded-out vehicles are skipped. Returns the count. */
+export function fillCandidates(
+  vs: Pick<Vehicle, 'id' | 'lon' | 'lat' | 'mode' | 'alpha'>[],
+  project: (lon: number, lat: number) => { x: number; y: number },
+  out: Candidate[],
+): number {
+  let n = 0;
+  for (const v of vs) {
+    if (v.alpha < 0.05) continue;
+    const p = project(v.lon, v.lat);
+    const c = out[n];
+    if (c) {
+      c.id = v.id;
+      c.x = p.x;
+      c.y = p.y;
+      c.rank = MODE_RANK[v.mode];
+    } else {
+      out[n] = { id: v.id, x: p.x, y: p.y, rank: MODE_RANK[v.mode] };
+    }
+    n++;
+  }
+  return n;
+}
+
 type Target = number[];
 
 /** Draws vehicles on top of the map with deck.gl: glowing dots, then oriented shapes with line numbers. */
@@ -183,7 +235,7 @@ export class Vehicles {
   private seen = false;
   private frame = 0;
   private current: Vehicle[] = [];
-  private labelled: Vehicle[] = [];
+  private labels = new Labels();
   private atlas = drawAtlas();
   private ink: [number, number, number] = tokenColor('--color-ink', [240, 243, 247]);
   private paper: [number, number, number] = tokenColor('--color-paper', [27, 30, 36]);
@@ -194,6 +246,11 @@ export class Vehicles {
 
   constructor(map: MapLibreMap) {
     map.addControl(this.overlay);
+  }
+
+  /** The label strings last given to the text layer (debug hook). */
+  labelText(): string[] {
+    return this.labels.data.map((v) => v.line);
   }
 
   level(): Level {
@@ -238,15 +295,13 @@ export class Vehicles {
       return;
     }
 
-    const labels = this.labelled;
-    labels.length = 0;
-    for (const v of vs) if (v.mode !== 'bus' || zoom >= BUS_LABEL_ZOOM) if (v.line) labels.push(v);
+    this.labels.update(vs, zoom);
     this.overlay.setProps({
       layers: [
         ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
         new TextLayer<Vehicle>({
           id: 'labels',
-          data: labels,
+          data: this.labels.data,
           pickable: false,
           parameters: { depthCompare: 'always' as const },
           getPosition: this.positionOf,
@@ -274,7 +329,7 @@ export class Vehicles {
           getPixelOffset: [0, -LABEL_OFFSET - 4],
           getTextAnchor: 'middle',
           getAlignmentBaseline: 'center',
-          updateTriggers: { getPosition: frame, getColor: frame, getBackgroundColor: frame },
+          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame },
         }),
         ring,
       ],
@@ -358,22 +413,7 @@ export class Vehicles {
 
   /** Screen points of the vehicles drawn last, for picking. Returns how many were written to `out`. */
   candidates(map: MapLibreMap, out: Candidate[]): number {
-    let n = 0;
-    for (const v of this.current) {
-      if (v.alpha < 0.05) continue;
-      const p = map.project([v.lon, v.lat]);
-      const c = out[n];
-      if (c) {
-        c.id = v.id;
-        c.x = p.x;
-        c.y = p.y;
-        c.rank = MODE_RANK[v.mode];
-      } else {
-        out[n] = { id: v.id, x: p.x, y: p.y, rank: MODE_RANK[v.mode] };
-      }
-      n++;
-    }
-    return n;
+    return fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out);
   }
 
   destroy(map: MapLibreMap): void {

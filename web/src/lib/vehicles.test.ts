@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vehicle } from './live';
 import { makePath } from './path';
-import { CarBuffers, VehicleBuffers } from './vehicles';
+import { CarBuffers, fillCandidates, Labels, VehicleBuffers } from './vehicles';
 
 function v(id: string, lon: number, bearing: number, alpha = 1): Vehicle {
   return { id, lon, lat: 46.2, bearing, mode: 'rail', color: '#ff0000', alpha } as Vehicle;
@@ -112,5 +112,63 @@ describe('CarBuffers', () => {
     // the front car (index 0) has turned further toward east than the rear car: yaw falls from 0 toward -90
     expect(yaws[0]).toBeLessThan(yaws[3]);
     expect(yaws[0] - yaws[3]).toBeCloseTo(-(3 * 27 * 180) / (Math.PI * R), 0);
+  });
+});
+
+describe('Labels', () => {
+  const lv = (id: string, line: string, mode: Vehicle['mode'] = 'rail') => ({ ...v(id, 6.1, 0), line, mode }) as Vehicle;
+  const texts = (l: Labels) => l.data.map((x) => x.line);
+
+  it('follows vehicles added, removed and replaced in a slot', () => {
+    const l = new Labels();
+    const a = lv('a', 'S1');
+    const c = lv('c', '15', 'tram');
+    expect(l.update([a, c], 14)).toBe(true);
+    const v1 = l.version;
+    expect(l.update([a, c], 14)).toBe(false); // nothing changed: same data, same version
+    expect(l.version).toBe(v1);
+
+    const b = lv('b', 'IC5');
+    expect(l.update([a, b, c], 14)).toBe(true); // added after the first frame
+    expect(texts(l)).toEqual(['S1', 'IC5', '15']);
+    expect(l.version).toBeGreaterThan(v1);
+
+    const d = lv('d', 'R3');
+    expect(l.update([a, d, c], 14)).toBe(true); // b leaves, d takes its slot
+    expect(texts(l)).toEqual(['S1', 'R3', '15']);
+
+    const e = lv('e', 'TER'); // a reused Vehicle object that now carries another trip
+    a.id = 'z';
+    a.line = 'S2';
+    expect(l.update([a, d, c], 14)).toBe(true);
+    expect(texts(l)).toEqual(['S2', 'R3', '15']);
+    expect(e.line).toBe('TER');
+  });
+
+  it('hides bus labels below zoom 13 and shows them from 13', () => {
+    const l = new Labels();
+    const vs = [lv('a', 'S1'), lv('b', '3', 'bus'), lv('c', '15', 'tram')];
+    l.update(vs, 12.9);
+    expect(texts(l)).toEqual(['S1', '15']);
+    l.update(vs, 13);
+    expect(texts(l)).toEqual(['S1', '3', '15']);
+  });
+});
+
+describe('fillCandidates', () => {
+  it('skips faded vehicles, ranks by mode and reuses the output objects', () => {
+    const w = (id: string, alpha: number, mode: 'rail' | 'bus') => ({ id, lon: 1, lat: 2, mode, alpha });
+    const project = (lon: number, lat: number) => ({ x: lon, y: lat });
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const n = fillCandidates([w('a', 1, 'rail'), w('b', 0, 'bus'), w('c', 0.04, 'bus'), w('d', 0.5, 'bus')], project, out);
+    expect(n).toBe(2);
+    expect(out.slice(0, n)).toEqual([
+      { id: 'a', x: 1, y: 2, rank: 0 },
+      { id: 'd', x: 1, y: 2, rank: 6 },
+    ]);
+    const first = out[0];
+    fillCandidates([w('e', 1, 'rail')], project, out);
+    expect(out[0]).toBe(first);
+    expect(out[0].id).toBe('e');
   });
 });

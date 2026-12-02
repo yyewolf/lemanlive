@@ -319,3 +319,36 @@ test('3D models from zoom 14: the fixture train and a synthetic train on a curve
   await shot('curve-pitched');
   await shot('curve-pitched');
 });
+
+test('vehicles injected after load get their line label', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, 13.5] as const);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.labels() as string[])).toEqual(['S10']);
+
+  const where = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  await page.evaluate((c) => {
+    const mDeg = 111195.0802;
+    const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+    const line = (dy: number) => [
+      [c.lon - 100 / kx, c.lat + dy / mDeg],
+      [c.lon + 100 / kx, c.lat + dy / mDeg],
+    ];
+    const l = (window as any).__lemanlive;
+    l.inject({ id: 'syn-ic', mode: 'rail', category: 'IC', line: 'IC5', path: line(250), mid: 100 });
+    l.inject({ id: 'syn-tram', mode: 'tram', category: 'T', line: '15', path: line(-250), mid: 100 });
+    l.inject({ id: 'syn-bus', mode: 'bus', category: 'B', line: '3', path: line(-500), mid: 100 });
+  }, where);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.labels() as string[]))
+    .toEqual(['S10', 'IC5', '15', '3']);
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/labels-after-inject.png') });
+});

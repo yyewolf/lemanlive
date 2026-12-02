@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { candidatesFrom, pickNearest } from './pick';
+import { pickNearest } from './pick';
 
 describe('pickNearest', () => {
   it('cycles overlapping candidates', () => {
@@ -56,16 +56,5 @@ describe('pickNearest', () => {
     expect(tap('ic')).toBe('bus');
     expect(tap('bus')).toBe('out');
     expect(tap('out')).toBe('ic');
-  });
-});
-
-describe('candidatesFrom', () => {
-  it('skips faded vehicles and ranks by mode', () => {
-    const v = (id: string, alpha: number, mode: 'rail' | 'bus') => ({ id, lon: 1, lat: 2, mode, alpha });
-    const out = candidatesFrom([v('a', 1, 'rail'), v('b', 0, 'bus'), v('c', 0.04, 'bus'), v('d', 0.5, 'bus')], (lon, lat) => ({ x: lon, y: lat }));
-    expect(out).toEqual([
-      { id: 'a', x: 1, y: 2, rank: 0 },
-      { id: 'd', x: 1, y: 2, rank: 6 },
-    ]);
   });
 });

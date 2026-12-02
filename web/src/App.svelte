@@ -85,6 +85,7 @@
         forceSilence: (seconds: number) => (forcedSilence = seconds),
         zoom: () => map.getZoom(),
         level: () => vehicles.level(),
+        labels: () => vehicles.labelText(),
         // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
         // a stationary vehicle on a given path (see lib/debug.ts), to look at bends and liveries
         inject: (spec: SyntheticSpec) => extra.push(syntheticVehicle(spec)),
