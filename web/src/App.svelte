@@ -78,6 +78,7 @@
     });
 
     const extra: Vehicle[] = [];
+    let debugNowMs: number | null = null; // debug hook: light the scene as of this instant
     if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
       (window as unknown as Record<string, unknown>).__lemanlive = {
         vehicles: () => live.vehicles(Date.now()),
@@ -95,6 +96,8 @@
           if (at >= 0) extra[at] = v; // same id, new object: what Live does when a trip is re-added
           else extra.push(v);
         },
+        // light the models and headlights as of an instant (ISO string), or back to the clock with null
+        setTime: (iso: string | null) => (debugNowMs = iso === null ? null : Date.parse(iso)),
         camera: (o: { lon: number; lat: number; zoom: number; pitch?: number; bearing?: number }) =>
           map.jumpTo({ center: [o.lon, o.lat], zoom: o.zoom, pitch: o.pitch ?? 0, bearing: o.bearing ?? 0 }),
         jumpTo: (id: string, zoom: number) => {
@@ -126,6 +129,7 @@
       const now = Date.now();
       if (!reduced.matches || now - lastDraw >= 1000) {
         lastDraw = now;
+        vehicles.setSun(debugNowMs ?? live.serverNowMs(now));
         vehicles.update(extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now), map.getZoom(), selectedId);
       }
       raf = requestAnimationFrame(tick);

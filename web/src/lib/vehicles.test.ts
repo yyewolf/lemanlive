@@ -3,7 +3,7 @@ import type { Vehicle } from './live';
 import { makePath } from './path';
 import { dimsFor, drawDistance, trainLength } from './chain';
 import { pickNearest } from './pick';
-import { CarBuffers, fillCandidates, Labels, Vehicles, VehicleBuffers } from './vehicles';
+import { CarBuffers, fillCandidates, Headlights, Labels, Vehicles, VehicleBuffers } from './vehicles';
 
 // the overlay records the layers it is given, so a test can read the props deck would receive
 const given: { layers: { id: string; props: Record<string, unknown> }[] }[] = [];
@@ -320,5 +320,33 @@ describe('Labels identity', () => {
     expect(l.data[0]).toBe(b);
     expect(l.version).toBeGreaterThan(version);
     expect(l.update([b], 14)).toBe(false);
+  });
+});
+
+describe('Headlights', () => {
+  it('puts two lamps at the nose of the leading car only', () => {
+    const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
+    const cars = new CarBuffers();
+    cars.fill([train(north, 500)], 'railcar'); // 8 cars: head, 6 middle, tail
+    const lamps = new Headlights();
+    lamps.addCars(cars);
+    expect(lamps.count).toBe(2);
+    const noseLat = 46 + (500 + 107.5 - 13 + 13 + 0.2) / M_PER_DEG; // head centre + half a car + 0.2 m
+    expect(lamps.positions[1]).toBeCloseTo(noseLat, 6);
+    expect(lamps.positions[4]).toBeCloseTo(noseLat, 6);
+    expect(lamps.positions[3] - lamps.positions[0]).toBeGreaterThan(0); // the pair spans the track, west lamp first
+    expect(lamps.positions[3] - lamps.positions[0]).toBeCloseTo(1.6 / (M_PER_DEG * Math.cos((46 * Math.PI) / 180)), 7);
+    expect(lamps.colors[3]).toBe(255);
+  });
+
+  it('keeps earlier lamps when it grows, and reuses its arrays', () => {
+    const lamps = new Headlights();
+    for (let i = 0; i < 100; i++) lamps.add(6 + i / 1000, 46, 90, 10, 255);
+    expect(lamps.count).toBe(200);
+    expect(lamps.positions[0]).toBeCloseTo(6 + 10 / (M_PER_DEG * Math.cos((46 * Math.PI) / 180)), 7);
+    const p = lamps.positions;
+    lamps.clear();
+    lamps.add(6, 46, 0, 1, 255);
+    expect(lamps.positions).toBe(p);
   });
 });

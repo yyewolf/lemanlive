@@ -398,3 +398,33 @@ test('labels follow a re-injected vehicle; noses, curve and fade screenshots', a
   await page.waitForTimeout(1000);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-fade.png') });
 });
+
+test('sun lighting and headlights: day, dusk and night screenshots of a train', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  const kx = 111195.0802 * Math.cos((c.lat * Math.PI) / 180);
+  await page.evaluate(
+    ([c, kx]) => {
+      const l = (window as any).__lemanlive;
+      const y = c.lat + 80 / 111195.0802;
+      l.inject({ id: 'syn-sun', mode: 'rail', category: 'IC', line: 'IC9', operator: 'SBB', path: [[c.lon, y], [c.lon + 400 / kx, y]], mid: 200 });
+      l.camera({ lon: c.lon + 300 / kx, lat: y, zoom: 18.6, pitch: 55, bearing: 330 });
+    },
+    [c, kx] as const,
+  );
+  const shot = async (iso: string, name: string) => {
+    await page.evaluate((t) => (window as any).__lemanlive.setTime(t), iso);
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: path.join(repo, `cache/screenshots/${name}.png`) });
+  };
+  await shot('2026-12-02T11:30:00+01:00', 'light-day');
+  await shot('2026-12-02T16:40:00+01:00', 'light-dusk');
+  await shot('2026-12-02T18:30:00+01:00', 'light-night');
+});

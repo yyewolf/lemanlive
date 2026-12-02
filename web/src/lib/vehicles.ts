@@ -1,4 +1,5 @@
 import { MapboxOverlay } from '@deck.gl/mapbox';
+import { AmbientLight, DirectionalLight, LightingEffect } from '@deck.gl/core';
 import { IconLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
@@ -9,6 +10,8 @@ import { carDistances, trainLength } from './chain';
 import { bodyBoost, bodyMesh, glassMesh, kindFor, KINDS, VARIANTS, yawFor, type Kind, type Mesh, type Variant } from './meshes';
 import { lighten, parseHex, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
+import { offset } from './geo';
+import { lightFor, sunPosition } from './sun';
 
 const GLOW_SCALE = 2.5;
 const GLOW_ALPHA = 0.18 * 255;
@@ -193,6 +196,67 @@ export class CarBuffers {
   }
 }
 
+const LAMP_COLOR: [number, number, number] = [255, 236, 196];
+const LAMP_SPACING = 0.8; // metres either side of the centre line
+const LAMP_HEIGHT = 1; // metres above the rails
+const LAMP_RADIUS = 0.35; // metres
+const LAMP_MIN_PIXELS = 1.5;
+const SUN_COLOR: [number, number, number] = [255, 247, 235];
+
+/** The two headlamps of every leading car (night only): reused typed arrays, grown by doubling. */
+export class Headlights {
+  count = 0;
+  positions = new Float64Array(0); // lon, lat, height per lamp
+  colors = new Uint8Array(0);
+  private spot = new Float64Array(2);
+
+  private reserve(lamps: number): void {
+    if (lamps <= this.colors.length / 4) return;
+    let cap = Math.max(64, this.colors.length / 4);
+    while (cap < lamps) cap *= 2;
+    const positions = new Float64Array(cap * 3);
+    const colors = new Uint8Array(cap * 4);
+    positions.set(this.positions.subarray(0, this.count * 3));
+    colors.set(this.colors.subarray(0, this.count * 4));
+    this.positions = positions;
+    this.colors = colors;
+  }
+
+  clear(): void {
+    this.count = 0;
+  }
+
+  /** Two lamps `forward` metres ahead of (lon, lat) facing `bearing`. */
+  add(lon: number, lat: number, bearing: number, forward: number, alpha: number): void {
+    this.reserve(this.count + 2);
+    for (let side = -1; side <= 1; side += 2) {
+      offset(lon, lat, bearing, forward, side * LAMP_SPACING, this.spot, 0);
+      const n = this.count++;
+      this.positions[n * 3] = this.spot[0];
+      this.positions[n * 3 + 1] = this.spot[1];
+      this.positions[n * 3 + 2] = LAMP_HEIGHT;
+      this.colors[n * 4] = LAMP_COLOR[0];
+      this.colors[n * 4 + 1] = LAMP_COLOR[1];
+      this.colors[n * 4 + 2] = LAMP_COLOR[2];
+      this.colors[n * 4 + 3] = alpha;
+    }
+  }
+
+  /** The nose of each leading car (head or single) of a mesh set. */
+  addCars(cars: CarBuffers): void {
+    for (let n = 0; n < cars.count; n++) {
+      if (cars.variants[n] !== 'head' && cars.variants[n] !== 'single') continue;
+      const bearing = -cars.orientations[n * 3 + 1]; // yawFor(b) = -b
+      this.add(cars.positions[n * 3], cars.positions[n * 3 + 1], bearing, cars.lengths[n] / 2 + 0.2, cars.colors[n * 4 + 3]);
+    }
+  }
+
+  /** Shapes level: the glyph is `pixels` long and centred on the vehicle, so the nose is half of that ahead. */
+  addShapes(vs: Vehicle[], metresPerPixel: number): void {
+    for (const v of vs) this.add(v.lon, v.lat, v.bearing, (lengthFor(v.mode) / 2) * metresPerPixel, Math.round(v.alpha * 255));
+  }
+}
+
 /** The vehicles that carry a line label. `data` is a new array (and `version` rises) only when the set or its order
  *  changes, which is what deck.gl needs to rebuild the text; per-frame cost is one comparison pass, no allocation. */
 export class Labels {
@@ -327,10 +391,34 @@ export class Vehicles {
   private ringData: Vehicle[] = [];
   private sets = KINDS.flatMap((k) => VARIANTS.filter((v) => k !== 'boat' || v === 'single').map((v) => new MeshSet(k, v)));
   private inkRing: [number, number, number, number] = [0, 0, 0, 255];
+  // created once; setSun changes their fields in place (DirectionalLight keeps its direction as a plain field and the
+  // effect hands the same objects to every layer each draw)
+  private ambientLight = new AmbientLight({ color: [255, 255, 255], intensity: 1 });
+  private sunLight = new DirectionalLight({ color: SUN_COLOR, intensity: 1, direction: [0, 0, -1] });
+  private lighting = new LightingEffect({ ambient: this.ambientLight, sun: this.sunLight });
+  private sunMinute = NaN;
+  private night = false;
+  private lamps = new Headlights();
 
-  constructor(map: MapLibreMap) {
+  constructor(private map: MapLibreMap) {
     map.addControl(this.overlay);
+    this.overlay.setProps({ effects: [this.lighting] });
     this.inkRing = [...this.ink, 255];
+  }
+
+  /** Lights the 3D models from the sun over the map centre at `utcMs`; recomputed at most once per minute. */
+  setSun(utcMs: number): void {
+    const minute = Math.floor(utcMs / 60000);
+    if (minute === this.sunMinute) return;
+    this.sunMinute = minute;
+    const c = this.map.getCenter();
+    const light = lightFor(sunPosition(utcMs, c.lat, c.lng));
+    this.sunLight.direction[0] = light.direction[0];
+    this.sunLight.direction[1] = light.direction[1];
+    this.sunLight.direction[2] = light.direction[2];
+    this.sunLight.intensity = light.sunIntensity;
+    this.ambientLight.intensity = light.ambient;
+    this.night = light.night;
   }
 
   /** The label strings last given to the text layer (debug hook). */
@@ -387,6 +475,7 @@ export class Vehicles {
     this.overlay.setProps({
       layers: [
         ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
+        ...this.headlights(vs, frame, zoom),
         new TextLayer<Vehicle>({
           id: 'labels',
           data: this.labels.data,
@@ -480,6 +569,45 @@ export class Vehicles {
       );
     }
     return layers;
+  }
+
+  /** At night, two warm points at the nose of every leading car, added to the scene (additive, small). */
+  private headlights(vs: Vehicle[], frame: number, zoom: number): ScatterplotLayer[] {
+    if (!this.night) return [];
+    const lamps = this.lamps;
+    lamps.clear();
+    if (this.lvl === 'models') {
+      for (const set of this.sets) if (set.variant === 'head' || set.variant === 'single') lamps.addCars(set.cars);
+    } else {
+      const lat = this.map.getCenter().lat;
+      lamps.addShapes(vs, (78271.517 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom); // 512 px tiles
+    }
+    if (lamps.count === 0) return [];
+    return [
+      new ScatterplotLayer({
+        id: 'headlights',
+        data: {
+          length: lamps.count,
+          attributes: {
+            getPosition: { value: lamps.positions, size: 3 },
+            getFillColor: { value: lamps.colors, size: 4, normalized: true },
+          },
+        } as never,
+        pickable: false,
+        radiusUnits: 'meters',
+        radiusMinPixels: LAMP_MIN_PIXELS,
+        getRadius: LAMP_RADIUS,
+        billboard: true,
+        parameters: {
+          blend: true,
+          blendColorSrcFactor: 'src-alpha',
+          blendColorDstFactor: 'one',
+          blendAlphaSrcFactor: 'one',
+          blendAlphaDstFactor: 'one-minus-src-alpha',
+        },
+        updateTriggers: { getPosition: frame, getFillColor: frame },
+      }),
+    ];
   }
 
   /** Screen points of the vehicles drawn last, for picking. Returns how many were written to `out`. */
