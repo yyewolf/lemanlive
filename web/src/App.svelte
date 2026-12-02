@@ -4,18 +4,24 @@
   import { Dots } from './lib/dots';
   import { Live, type Status } from './lib/live';
   import { createMap } from './lib/map';
-  import StatusPill from './StatusPill.svelte';
+  import StatusLine from './StatusLine.svelte';
   import type { FeedStatus } from './lib/api';
 
   let container: HTMLDivElement;
   let status = $state<Status>('timetable');
   let feeds = $state<FeedStatus[]>([]);
+  let ready = $state(false);
+  let liveRef: Live | undefined;
+  const lastContact = () => liveRef?.lastContactAt() ?? 0;
 
   onMount(() => {
     const live = new Live({ fetchTrips, openStream }, Date.now);
     const unsubStatus = live.status.subscribe((s) => (status = s));
     const unsubFeeds = live.feeds.subscribe((f) => (feeds = f));
-    fetchStatus().then((s) => live.setFeeds(s.feeds), () => {});
+    liveRef = live;
+    fetchStatus()
+      .then((s) => live.setFeeds(s.feeds), () => {})
+      .finally(() => (ready = true));
 
     const map = createMap(container);
     const dots = new Dots(map);
@@ -70,8 +76,8 @@
   });
 </script>
 
-<div class="map" bind:this={container}></div>
-<StatusPill {status} {feeds} />
+<div class="map" bind:this={container} role="region" aria-label="Map of running public transport vehicles"></div>
+<StatusLine {status} {ready} {feeds} {lastContact} />
 
 <style>
   .map {

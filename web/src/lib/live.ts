@@ -18,6 +18,21 @@ export type Vehicle = {
 
 export type Status = 'live' | 'timetable' | 'reconnecting';
 
+/** The state word shown in the status line. `ready` is false until the first /api/status response has settled. */
+export function statusWord(status: Status, ready: boolean): string {
+  if (status === 'reconnecting') return 'Reconnecting…';
+  if (status === 'live') return 'Delays live';
+  return ready ? 'Timetable only' : 'Checking feeds…';
+}
+
+/** Age of the last server contact: "just now" under 3 s, then seconds, then whole minutes. */
+export function ageText(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 3) return 'just now';
+  if (s < 60) return `${s} s ago`;
+  return `${Math.floor(s / 60)} min ago`;
+}
+
 export type Transport = {
   fetchTrips(box: Box, zoom: number, signal?: AbortSignal): Promise<TripsResponse>;
   openStream(box: Box, zoom: number, handlers: StreamHandlers): () => void;
@@ -113,7 +128,12 @@ export class Live {
     this.reload(true);
   }
 
-  /** Feeds the status pill, e.g. from /api/status. */
+  /** Time (client clock, ms) of the last server contact: any stream event or trips response. */
+  lastContactAt(): number {
+    return this.lastContact;
+  }
+
+  /** Feeds the status line, e.g. from /api/status. */
   setFeeds(feeds: FeedStatus[] | null): void {
     this.feedsStore.set(feeds ?? []);
     this.updateStatus(this.clock());

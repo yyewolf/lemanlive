@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
-import { Live, type Transport } from './live';
+import { ageText, Live, statusWord, type Transport } from './live';
 import { distanceAt, effective } from './position';
 import { decodePolyline, makeSampler } from './polyline';
 
@@ -331,5 +331,38 @@ describe('Live', () => {
     expect(tr.streams.length).toBe(streams);
     expect(tr.streams.every((s) => s.closed)).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('last contact and status text', () => {
+  it('reports the time of the last server contact', async () => {
+    const t = Date.now();
+    expect(live.lastContactAt()).toBe(t);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(live.lastContactAt()).toBe(t);
+    await start();
+    tr.handlers.clock!({ now: T0 + 200 });
+    expect(live.lastContactAt()).toBe(Date.now());
+  });
+
+  it('formats the age: just now under 3 s, seconds under a minute, then minutes', () => {
+    expect(ageText(0)).toBe('just now');
+    expect(ageText(2_999)).toBe('just now');
+    expect(ageText(3_000)).toBe('3 s ago');
+    expect(ageText(12_400)).toBe('12 s ago');
+    expect(ageText(59_999)).toBe('59 s ago');
+    expect(ageText(60_000)).toBe('1 min ago');
+    expect(ageText(75_000)).toBe('1 min ago');
+    expect(ageText(190_000)).toBe('3 min ago');
+    expect(ageText(-500)).toBe('just now');
+  });
+
+  it('shows Checking feeds until ready, but reconnecting takes priority', () => {
+    expect(statusWord('timetable', false)).toBe('Checking feeds…');
+    expect(statusWord('live', false)).toBe('Delays live');
+    expect(statusWord('timetable', true)).toBe('Timetable only');
+    expect(statusWord('live', true)).toBe('Delays live');
+    expect(statusWord('reconnecting', false)).toBe('Reconnecting…');
+    expect(statusWord('reconnecting', true)).toBe('Reconnecting…');
   });
 });

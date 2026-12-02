@@ -66,18 +66,47 @@ test.afterAll(() => {
   server?.kill('SIGTERM');
 });
 
-test('shows live vehicles and the timetable-only pill', async ({ page }) => {
+test('shows live vehicles and the timetable-only status line', async ({ page }) => {
   await page.goto(`${baseURL}/?debug=1`);
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
 
   await expect
     .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
     .toBeGreaterThanOrEqual(1);
-  await expect(page.getByRole('button', { name: 'Timetable only' })).toBeVisible();
+  const strip = page.getByRole('button', { name: 'Timetable only' });
+  await expect(strip).toBeVisible({ timeout: 10_000 });
+  await expect(strip).toHaveText('Timetable only');
 
-  // the status sheet opens and closes from the keyboard
-  await page.getByRole('button', { name: 'Timetable only' }).click();
-  await expect(page.getByText('Vehicle positions are estimated from timetables and reported delays.')).toBeVisible();
+  // the feeds panel opens and closes from the keyboard, and focus returns to the strip
+  await strip.click();
+  const panel = page.getByRole('dialog');
+  await expect(panel.getByText('Vehicle positions are estimated from timetables and reported delays.')).toBeVisible();
+  await expect(panel.getByText('Fixture', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Fixture data')).toBeVisible();
+  await expect(panel.getByText('Timetable only')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close' })).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  await expect(strip).toBeFocused();
+
+  // the old chip markup is gone, and the wording rules hold
+  await expect(page.locator('.dot, .pill')).toHaveCount(0);
+  const text = await page.locator('body').innerText();
+  expect(text).not.toMatch(/GPS|live position/i);
+});
+
+test('stays inside a 360 px screen with the attribution visible', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Timetable only' })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('link', { name: 'OpenStreetMap' })).toBeVisible({ timeout: 15_000 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('opens the panel with reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${baseURL}/?debug=1`);
+  await page.getByRole('button', { name: 'Timetable only' }).click({ timeout: 15_000 });
+  await expect(page.getByRole('dialog')).toBeVisible();
 });

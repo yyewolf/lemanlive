@@ -17,7 +17,7 @@ export function createMap(el: HTMLElement): maplibregl.Map {
     bearing: -15,
     attributionControl: false,
   });
-  map.addControl(new maplibregl.AttributionControl({ compact: true }));
+  map.addControl(new maplibregl.AttributionControl({ compact: false }));
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
   return map;
 }
