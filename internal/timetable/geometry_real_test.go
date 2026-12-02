@@ -78,8 +78,11 @@ func peakSampler() (stop func() peaks) {
 	return func() peaks { close(done); <-finished; return p }
 }
 
-// TestGeometryReal routes the real Swiss feed over the real graph. Run with
-// LEMANLIVE_REAL_ZIP=./cache/ch.zip LEMANLIVE_REAL_GRAPH=./cache/graph.bin go test -run GeometryReal -timeout 20m -v ./internal/timetable/
+// TestGeometryReal routes the real Swiss feed over the real graph. Run from
+// the repository root with (go test runs in the package directory, so the
+// paths must be absolute):
+//
+//	LEMANLIVE_REAL_ZIP=$PWD/cache/ch.zip LEMANLIVE_REAL_GRAPH=$PWD/cache/graph.bin go test -count=1 -run GeometryReal -timeout 20m -v ./internal/timetable/
 //
 // Asserted: graph load under 5 s, the whole rebuild (BuildFeed, ApplyGeometry,
 // Assemble) under 90 s, and the peak HeapInuse of the routed rebuild at most
@@ -263,7 +266,7 @@ func TestGeometryReal(t *testing.T) {
 		t.Errorf("bus legs between Swiss stops routed %.1f%%, want more than 70%% (all legs: %.1f%%)", 100*bus, 100*share(all, railgraph.KindsFor(gtfs.ModeBus)))
 	}
 	logSwissFailures(t, "rail", fd, g, rr.legs, country, railKs)
-	logContinuity(t, fd, rr.legs)
+	logContinuity(t, fd, g, rr.legs)
 	if load > 5*time.Second {
 		t.Errorf("graph load took %s, want at most 5 s", load)
 	}
@@ -349,7 +352,8 @@ var modeNames = []struct {
 // arriving routed leg ends more than 20 m from where the departing routed leg
 // starts, and (b) path vertices turning by more than 150 degrees that are not a
 // genuine reversal at a stop (the departing leg retraces the arriving one).
-func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
+func logContinuity(t *testing.T, fd *FeedData, g *railgraph.Graph, legs []recordedLeg) {
+	ng := newNodeGrid(g)
 	type lk struct {
 		a, b geo.Point
 		ks   railgraph.Kinds
@@ -373,10 +377,14 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 	}
 	type foldEx struct {
 		mode, leg string
+		diag      foldDiag
 		at        geo.Point
 		turn      float64
 	}
-	type stat struct{ interior, gaps, folds, foldsAtStop, paths, foldPaths int }
+	type stat struct {
+		interior, gaps, folds, foldsAtStop, paths, foldPaths int
+		causes                                               map[string]int
+	}
 	stats := map[gtfs.Mode]*stat{}
 	var gaps []gapEx
 	var folds []foldEx
@@ -398,7 +406,7 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 		}
 		st := stats[tr.Mode]
 		if st == nil {
-			st = &stat{}
+			st = &stat{causes: map[string]int{}}
 			stats[tr.Mode] = st
 		}
 		st.paths++
@@ -448,7 +456,9 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 				hit = true
 				j := sort.Search(len(tr.Stops), func(j int) bool { return tr.Stops[j].Dist > cum[v] })
 				leg := fd.Stops[tr.Stops[max(0, j-1)].Stop].Name + " -> " + fd.Stops[tr.Stops[min(len(tr.Stops)-1, j)].Stop].Name
-				folds = append(folds, foldEx{mname, leg, tr.Path[v], turn})
+				d := diagnoseFold(g, ng, railgraph.KindsFor(tr.Mode), tr.Path, v)
+				st.causes[d.cause]++
+				folds = append(folds, foldEx{mname, leg, d, tr.Path[v], turn})
 			}
 		}
 		if hit {
@@ -463,41 +473,138 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 		t.Logf("continuity %-9s interior stops %d, arrival/departure gap > 20 m %d (%.2f%%); fold-back vertices %d (%d next to a stop) in %d of %d paths (%.2f%%)",
 			m.name, st.interior, st.gaps, pct(st.gaps, st.interior), st.folds, st.foldsAtStop, st.foldPaths, st.paths, pct(st.foldPaths, st.paths))
 	}
-	sort.Slice(gaps, func(i, j int) bool { return gaps[i].gap > gaps[j].gap })
-	shownStops := map[string]bool{}
-	for _, g := range gaps {
-		if len(shownStops) == 15 {
-			break
-		}
-		if k := g.mode + "|" + g.name; !shownStops[k] {
-			shownStops[k] = true
-			t.Logf("  gap %6.0f m %-9s %q", g.gap, g.mode, g.name)
+	for _, m := range modeNames {
+		if st := stats[m.mode]; st != nil && st.folds > 0 {
+			t.Logf("fold causes %-9s topology_gap %d, stub_excursion %d, kind_boundary %d, other %d",
+				m.name, st.causes["topology_gap"], st.causes["stub_excursion"], st.causes["kind_boundary"], st.causes["other"])
 		}
 	}
+	// Per mode: the 15 largest gaps at distinct stops, and 15 fold-backs spread
+	// over the list sorted by position.
+	sort.Slice(gaps, func(i, j int) bool { return gaps[i].gap > gaps[j].gap })
 	sort.Slice(folds, func(i, j int) bool {
 		if folds[i].at != folds[j].at {
 			return folds[i].at[0] < folds[j].at[0] || folds[i].at[0] == folds[j].at[0] && folds[i].at[1] < folds[j].at[1]
 		}
-		return folds[i].mode < folds[j].mode
+		return folds[i].leg < folds[j].leg
 	})
-	// 15 examples on rail-kind modes, spread over the sorted list, then 5 on bus.
-	for _, bus := range []bool{false, true} {
+	for _, m := range modeNames {
+		shown := map[string]bool{}
+		for _, g := range gaps {
+			if len(shown) == 15 {
+				break
+			}
+			if g.mode == m.name && !shown[g.name] {
+				shown[g.name] = true
+				t.Logf("  gap %6.0f m %-9s %q", g.gap, g.mode, g.name)
+			}
+		}
 		var sel []foldEx
 		for _, f := range folds {
-			if (f.mode == "bus") == bus {
+			if f.mode == m.name {
 				sel = append(sel, f)
 			}
 		}
-		n := 15
-		if bus {
-			n = 5
-		}
-		step := max(1, len(sel)/n)
-		for i, k := 0, 0; i < len(sel) && k < n; i, k = i+step, k+1 {
+		step := max(1, len(sel)/15)
+		for i, k := 0, 0; i < len(sel) && k < 15; i, k = i+step, k+1 {
 			f := sel[i]
-			t.Logf("  fold-back %-9s at lat,lon %.5f,%.5f turn %.0f° on %s", f.mode, f.at[1], f.at[0], f.turn, f.leg)
+			t.Logf("  fold-back %-9s at lat,lon %.5f,%.5f turn %.0f° %s (degree %d/%d all kinds, unconnected node %.1f m, excursion %.0f m) on %s",
+				f.mode, f.at[1], f.at[0], f.turn, f.diag.cause, f.diag.degKs, f.diag.degAll, f.diag.gap, f.diag.excursion, f.leg)
 		}
 	}
+}
+
+// nodeGrid buckets graph nodes in cells of 0.001 degrees.
+type nodeGrid map[[2]int32][]uint32
+
+func newNodeGrid(g *railgraph.Graph) nodeGrid {
+	ng := nodeGrid{}
+	for n := range g.Lat {
+		k := [2]int32{g.Lon[n] / 10000, g.Lat[n] / 10000}
+		ng[k] = append(ng[k], uint32(n))
+	}
+	return ng
+}
+
+// near calls fn for every node within about 100 m of p.
+func (ng nodeGrid) near(p geo.Point, fn func(n uint32)) {
+	cx, cy := int32(math.Floor(p[0]*1000)), int32(math.Floor(p[1]*1000))
+	for x := cx - 1; x <= cx+1; x++ {
+		for y := cy - 1; y <= cy+1; y++ {
+			for _, n := range ng[[2]int32{x, y}] {
+				fn(n)
+			}
+		}
+	}
+}
+
+// foldDiag explains one fold-back vertex.
+type foldDiag struct {
+	cause          string  // topology_gap, kind_boundary, stub_excursion or other
+	degKs, degAll  int     // distinct neighbours over the mode's kinds and over all kinds
+	gap, excursion float64 // metres: nearest unconnected node with a mode kind; path retraced after the fold
+}
+
+// diagnoseFold classifies the fold at path[v]. The graph node is the nearest
+// one within 3 m (paths are rounded to 1e-5 degrees). A compatible node under
+// 2 m away that is neither it nor a neighbour is a topology gap; a node whose
+// only edge of the mode's kinds continues as another kind is a kind boundary;
+// a node with one neighbour over the mode's kinds is a stub end.
+func diagnoseFold(g *railgraph.Graph, ng nodeGrid, ks railgraph.Kinds, path [][2]float64, v int) foldDiag {
+	d := foldDiag{cause: "other", gap: math.Inf(1)}
+	p := geo.Point(path[v])
+	node, best := uint32(math.MaxUint32), 3.0
+	ng.near(p, func(n uint32) {
+		if h := geo.Haversine(p, g.Point(n)); h < best {
+			node, best = n, h
+		}
+	})
+	// excursion: path length after the fold that stays within 10 m of the path before it
+	for k := v + 1; k < len(path) && d.excursion < 2000; k++ {
+		in := false
+		for j := max(1, v-50); j <= v; j++ {
+			if _, _, x := geo.Project(path[k], path[j-1], path[j]); x < 10 {
+				in = true
+				break
+			}
+		}
+		if !in {
+			break
+		}
+		d.excursion += geo.Haversine(path[k-1], path[k])
+	}
+	if node == math.MaxUint32 {
+		return d
+	}
+	nb := map[uint32]bool{}
+	nbKs := map[uint32]bool{}
+	for e := g.Off[node]; e < g.Off[node+1]; e++ {
+		nb[g.To[e]] = true
+		if g.Kind[e]&ks != 0 {
+			nbKs[g.To[e]] = true
+		}
+	}
+	d.degKs, d.degAll = len(nbKs), len(nb)
+	ng.near(p, func(n uint32) {
+		if n == node || nb[n] {
+			return
+		}
+		for e := g.Off[n]; e < g.Off[n+1]; e++ {
+			if g.Kind[e]&ks != 0 {
+				d.gap = math.Min(d.gap, geo.Haversine(g.Point(node), g.Point(n)))
+				return
+			}
+		}
+	})
+	switch {
+	case d.gap < 2:
+		d.cause = "topology_gap"
+	case d.degKs <= 1 && d.degAll > d.degKs:
+		d.cause = "kind_boundary"
+	case d.degKs <= 1:
+		d.cause = "stub_excursion"
+	}
+	return d
 }
 
 func pct(a, b int) float64 {
