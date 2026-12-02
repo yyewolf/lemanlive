@@ -86,6 +86,7 @@ export class Live {
   private queued = false; // a refetch was requested while one was in flight
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
+  private destroyed = false;
   private timers: ReturnType<typeof setInterval>[] = [];
 
   constructor(
@@ -101,6 +102,7 @@ export class Live {
 
   /** Records the view; after 300 ms of quiet it refetches if the view needs it. */
   setView(box: Box, zoom: number): void {
+    if (this.destroyed) return;
     this.pending = { box, zoom };
     clearTimeout(this.debounce);
     this.debounce = setTimeout(() => this.applyView(), DEBOUNCE_MS);
@@ -118,11 +120,14 @@ export class Live {
   }
 
   destroy(): void {
+    this.destroyed = true;
     clearTimeout(this.debounce);
     clearTimeout(this.retryTimer);
     this.timers.forEach(clearInterval);
     this.inflight?.abort();
+    this.inflight = null;
     this.closeStream?.();
+    this.closeStream = undefined;
   }
 
   /** Positions for this frame. The Vehicle objects are reused between calls. */
@@ -155,6 +160,7 @@ export class Live {
   }
 
   private applyView(): void {
+    if (this.destroyed) return;
     const next = this.pending;
     this.pending = null;
     if (!next) return;
@@ -174,7 +180,7 @@ export class Live {
 
   private load(abort: boolean): void {
     const view = this.view;
-    if (!view) return;
+    if (!view || this.destroyed) return;
     if (this.inflight) {
       if (!abort) {
         this.queued = true; // runs once the request in flight is done

@@ -311,4 +311,25 @@ describe('Live', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tr.fetchTrips).toHaveBeenCalledTimes(3);
   });
+
+  it('does nothing after destroy, even with a fetch in flight', async () => {
+    await start();
+    tr.fetchTrips.mockImplementation(
+      (_box, _zoom, signal?: AbortSignal) =>
+        new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+    );
+    live.wake(); // in flight
+    await vi.advanceTimersByTimeAsync(0);
+    live.setView(view, 12); // pending debounce
+    const calls = tr.fetchTrips.mock.calls.length;
+    const streams = tr.streams.length;
+    live.destroy();
+    live.setView({ ...view, minLon: 9, maxLon: 9.4 }, 12);
+    live.wake();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(tr.fetchTrips.mock.calls.length).toBe(calls);
+    expect(tr.streams.length).toBe(streams);
+    expect(tr.streams.every((s) => s.closed)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
