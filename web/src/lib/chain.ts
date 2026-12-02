@@ -1,5 +1,6 @@
 import type { Mode } from './live';
 import type { Timing } from './position';
+import type { Reversals } from './path';
 
 export type Dims = { cars: number; carLength: number; gap: number }; // metres
 
@@ -86,41 +87,38 @@ export function carDistances(mid: number, pathLength: number, d: Dims, out: Floa
   return d.cars;
 }
 
-/** A stop this close (metres) to a cusp is at the cusp. */
-export const CUSP_SNAP_M = 5;
+/** Distances this close (metres) count as equal when matching a stop to its cusp (rounding only). */
+const SAME_M = 0.01;
 
 export type Placement = { drawDist: number; legLo: number; legHi: number };
 const LEG = { lo: 0, hi: 0 };
 
 /**
- * Where to draw a vehicle whose model distance is `dist` at trip time `at` (seconds): at a cusp stop it snaps onto
- * the cusp and keeps the incoming leg until it has left the stop; the leg is limited to the first and last stop; the
- * midpoint is clamped by `drawDistance`. Written into `out`, no allocation.
+ * Where to draw a vehicle whose model distance is `dist` at trip time `at` (seconds). Each reversal cusp has the stop
+ * that justified it (`rev.stop`, an index into `stops`): the train keeps the incoming leg until that stop's departure
+ * and takes the outgoing leg from then on. Between the cusp and that stop it counts as standing at the cusp: before
+ * the departure when the stop lies beyond the cusp, and from the departure on whichever side the stop is. The leg is
+ * limited to the first and last stop; the midpoint is clamped by `drawDistance`. Written into `out`, no allocation.
  */
 export function placeOnPath(
   dist: number,
   at: number,
-  cusps: Float64Array,
+  rev: Reversals,
   stops: Timing[],
   pathLength: number,
   trainLen: number,
   out: Placement,
 ): Placement {
   let leaving = false;
-  for (let i = 0; i < cusps.length; i++) {
-    const c = cusps[i];
-    if (Math.abs(dist - c) >= CUSP_SNAP_M) continue;
-    dist = c;
-    for (let j = 0; j < stops.length; j++) {
-      const s = stops[j];
-      if (Math.abs(s.dist - c) < CUSP_SNAP_M && at >= s.dep) {
-        leaving = true;
-        break;
-      }
-    }
+  for (let i = 0; i < rev.at.length; i++) {
+    const c = rev.at[i];
+    const s = stops[rev.stop[i]];
+    if (dist < Math.min(c, s.dist) - SAME_M || dist > Math.max(c, s.dist) + SAME_M) continue;
+    leaving = at >= s.dep;
+    if (leaving || dist >= c) dist = c; // before the departure, a stop short of the cusp is on the incoming leg as it is
     break;
   }
-  const leg = legAt(cusps, pathLength, dist, leaving, LEG);
+  const leg = legAt(rev.at, pathLength, dist, leaving, LEG);
   const first = stops.length ? stops[0].dist : 0;
   const last = stops.length ? stops[stops.length - 1].dist : pathLength;
   out.legLo = Math.max(leg.lo, first);

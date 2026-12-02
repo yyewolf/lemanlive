@@ -489,6 +489,11 @@ export class Vehicles {
     return this.labels.data.map((v) => [v.line, Math.round(v.lon * 1e5) / 1e5, Math.round(v.lat * 1e5) / 1e5]);
   }
 
+  /** A copy of the vehicles drawn last (debug hook). */
+  drawnVehicles(): Vehicle[] {
+    return this.current.slice();
+  }
+
   level(): Level {
     return this.lvl;
   }

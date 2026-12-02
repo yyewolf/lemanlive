@@ -1,7 +1,7 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { bodyColor, colorFor } from './palette';
 import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
-import { makePath, reversals, type PathGeom, type Pose } from './path';
+import { makePath, reversals, type PathGeom, type Pose, type Reversals } from './path';
 import { decodePolyline } from './polyline';
 import { distanceAt, distanceInto, ease, effective, type At, type Timing } from './position';
 
@@ -92,8 +92,8 @@ type Tracked = {
   eff: Timing[];
   end: number; // effective last arrival, seconds after t0
   length: number; // train length, metres
-  /** Where the path reverses: its folds that have a stop within 30 m. */
-  cusps: Float64Array;
+  /** Where the path reverses: its folds that have a stop within 30 m, each with that stop. */
+  rev: Reversals;
   vehicle: Vehicle;
   /** Rendering only: metres still to be removed from the position after a timing change. */
   blend?: { offset: number; startMs: number };
@@ -229,7 +229,7 @@ export class Live {
     const d = distanceInto(t.eff, at, this.at);
     if (!d.ok) return;
     const v = t.vehicle;
-    placeOnPath(blended(t, d.dist, this.frameMs), at, t.cusps, t.eff, v.geom.length, t.length, v);
+    placeOnPath(blended(t, d.dist, this.frameMs), at, t.rev, t.eff, v.geom.length, t.length, v);
     v.geom.poseAt(v.drawDist, POSE);
     v.lon = POSE.lon;
     v.lat = POSE.lat;
@@ -400,7 +400,7 @@ export class Live {
       eff,
       end: lastArrival(eff),
       length: trainLength(dims),
-      cusps: reversals(geom.folds, sched.map((s) => s.dist)),
+      rev: reversals(geom.folds, sched.map((s) => s.dist)),
       vehicle: {
         id: dto.id,
         lon: 0,

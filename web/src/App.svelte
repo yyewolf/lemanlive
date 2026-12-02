@@ -172,6 +172,7 @@
     };
     let debugRaf = 0;
     let debugNowMs: number | null = null; // debug hook: light the scene as of this instant
+    let frozenMs: number | null = null; // debug hook: the vehicles' clock, stopped
     // Dev server, or a build made with VITE_DEBUG=1 (the e2e build); a production build leaves the hook out entirely.
     if (import.meta.env.DEV || import.meta.env.VITE_DEBUG === '1') {
       debugRaf = requestAnimationFrame(stamp);
@@ -190,7 +191,10 @@
         moving: () => map.isMoving(),
         drawn: () => vehicles.drawn(),
         drawnPoint: (id: string) => vehicles.drawnPoint(id),
-        vehicles: () => live.vehicles(Date.now()),
+        // the vehicles of the last drawn frame (a copy: asking never advances Live or touches its objects)
+        vehicles: () => vehicles.drawnVehicles(),
+        // stop the vehicles' clock where it is (true), or let it run again (false): click targets then hold still
+        freeze: (on: boolean) => (frozenMs = on ? (frozenMs ?? Date.now()) : null),
         status: () => status,
         forceSilence: (seconds: number) => (forcedSilence = seconds),
         zoom: () => map.getZoom(),
@@ -198,7 +202,7 @@
         labels: () => vehicles.labelText(),
         labelPoints: () => vehicles.labelPoints(),
         // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
-        // a stationary vehicle on a given path (see lib/debug.ts), to look at bends and liveries
+        // a vehicle on a given path (see lib/debug.ts), standing still or moving at `speed`, to look at bends and liveries
         inject: (spec: SyntheticSpec) => {
           const v = syntheticVehicle(spec);
           const at = extra.findIndex((x) => x.id === v.id);
@@ -216,12 +220,13 @@
         camera: (o: { lon: number; lat: number; zoom: number; pitch?: number; bearing?: number }) =>
           map.jumpTo({ center: [o.lon, o.lat], zoom: o.zoom, pitch: o.pitch ?? 0, bearing: o.bearing ?? 0 }),
         jumpTo: (id: string, zoom: number) => {
-          const v = live.vehicles(Date.now()).find((x) => x.id === id);
+          const v = vehicles.drawnVehicles().find((x) => x.id === id);
           if (v) map.jumpTo({ center: [v.lon, v.lat], zoom });
         },
         screenPoint: (id: string) => {
-          const v = live.vehicles(Date.now()).find((x) => x.id === id);
-          const p = v && map.project([v.lon, v.lat]);
+          // where the last frame drew it (the middle car as models), on screen
+          const d = vehicles.drawnPoint(id);
+          const p = d && map.project([d.lon, d.lat]);
           return p ? { x: p.x, y: p.y } : null;
         },
       };
@@ -321,9 +326,10 @@
     let raf = 0;
     let lastDraw = -Infinity;
     const tick = () => {
-      const now = Date.now();
-      if (!reduced.matches || now - lastDraw >= 1000) {
-        lastDraw = now;
+      const wall = Date.now();
+      const now = frozenMs ?? wall;
+      if (!reduced.matches || wall - lastDraw >= 1000) {
+        lastDraw = wall;
         vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
         // Live reuses the array it returns; Vehicles.update copies what it keeps
         let all = live.vehicles(now);
@@ -336,7 +342,7 @@
         }
         // a restored follow starts once the trip is on screen (its clock may not have synced before)
         if (pending.armed()) {
-          const id = pending.poll(now, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));
+          const id = pending.poll(wall, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));
           if (id !== null) follow.start(id);
           else if (!pending.armed()) writeHash(); // expired: follow=1 leaves the URL
         }
@@ -352,7 +358,7 @@
               const p = map.unproject([c.clientWidth / 2 + off.x, c.clientHeight / 2 + off.y]);
               return { lon: p.lng, lat: p.lat };
             },
-            now,
+            wall,
           );
           if (cmd) map.easeTo({ center: [cmd.lon, cmd.lat], offset: [off.x, off.y], duration: 0, animate: false });
           followed = follow.following() !== null;

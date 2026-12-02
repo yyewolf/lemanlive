@@ -37,13 +37,13 @@ function bearingOf(a: [number, number], b: [number, number]): number {
  * vehicle never turns north while dwelling. Only a path with no real segment
  * has bearing 0.
  */
-export function makePath(points: [number, number][]): PathGeom {
+/** Cumulative metres per vertex, and per segment the heading (a zero-length segment keeps the last real one). */
+function measure(points: [number, number][]): { cum: Float64Array; bearings: Float64Array } {
   const n = points.length;
   const cum = new Float64Array(n);
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + haversine(points[i - 1], points[i]);
   const segs = Math.max(n - 1, 0);
   const real = (i: number) => cum[i + 1] > cum[i];
-
   const bearings = new Float64Array(segs);
   let first = -1;
   for (let i = 0; i < segs; i++) {
@@ -57,7 +57,13 @@ export function makePath(points: [number, number][]): PathGeom {
     if (real(i)) heading = bearingOf(points[i], points[i + 1]);
     bearings[i] = heading;
   }
+  return { cum, bearings };
+}
 
+export function makePath(points: [number, number][]): PathGeom {
+  const n = points.length;
+  const segs = Math.max(n - 1, 0);
+  const { cum, bearings } = measure(points);
   const folds = findFolds(points, cum, bearings);
   const length = n > 0 ? cum[n - 1] : 0;
   return {
@@ -117,29 +123,47 @@ function pointAt(points: [number, number][], cum: Float64Array, d: number, out: 
 
 const turnOf = (a: number, b: number) => Math.abs(((b - a + 540) % 360) - 180);
 
+/** Where a cursor stands: the last segment start `lo` with cum[lo] <= x, for x that only grows (no search). */
+type Cursor = { lo: number };
+
+/** `pointAt` for a non-decreasing sequence of `d`: the cursor only moves forward, so a whole scan is linear. */
+function pointFrom(points: [number, number][], cum: Float64Array, d: number, c: Cursor, out: [number, number]): [number, number] {
+  const n = points.length;
+  const x = Math.min(Math.max(d, 0), cum[n - 1]);
+  while (c.lo < n - 2 && cum[c.lo + 1] <= x) c.lo++;
+  const lo = c.lo;
+  const seg = cum[lo + 1] - cum[lo];
+  const f = seg > 0 ? (x - cum[lo]) / seg : 0;
+  out[0] = points[lo][0] + f * (points[lo + 1][0] - points[lo][0]);
+  out[1] = points[lo][1] + f * (points[lo + 1][1] - points[lo][1]);
+  return out;
+}
+
 /**
- * Vertices where the chord heading over the 20 m before (less where the path starts sooner) and the 20 m after turns
- * by more than 150°. Neighbouring vertices of one fold all pass that test; the one with the sharpest turn between its
- * own two segments stands for them.
+ * Candidate folds: vertices where the chord heading over the 20 m before (less where the path starts sooner) and the
+ * 20 m after turns by more than 150°. Neighbouring vertices of one fold all pass that test; the one with the sharpest
+ * turn between its own two segments stands for them. Linear: the two window ends are advancing cursors.
  */
-function findFolds(points: [number, number][], cum: Float64Array, bearings: Float64Array): Float64Array {
+function scanFolds(points: [number, number][], cum: Float64Array, bearings: Float64Array): number[] {
   const n = points.length;
   const out: number[] = [];
   const back: [number, number] = [0, 0];
   const ahead: [number, number] = [0, 0];
+  const behind: Cursor = { lo: 0 };
+  const front: Cursor = { lo: 0 };
   let best = -1; // vertex standing for the fold being collected
   let bestTurn = -1;
   let lastHit = -Infinity; // distance of the last vertex that passed
   const flush = () => {
-    if (best >= 0) out.push(cum[best]);
+    if (best >= 0) out.push(best);
     best = -1;
     bestTurn = -1;
   };
   for (let i = 1; i < n - 1; i++) {
     const d = cum[i];
     if (d <= 0 || d >= cum[n - 1] || cum[i + 1] === d) continue; // of repeated vertices, the last one
-    pointAt(points, cum, d - FOLD_WINDOW_M, back);
-    pointAt(points, cum, d + FOLD_WINDOW_M, ahead);
+    pointFrom(points, cum, d - FOLD_WINDOW_M, behind, back);
+    pointFrom(points, cum, d + FOLD_WINDOW_M, front, ahead);
     const v = points[i];
     if ((back[0] === v[0] && back[1] === v[1]) || (ahead[0] === v[0] && ahead[1] === v[1])) continue;
     const turn = turnOf(bearingOf(back, v), bearingOf(v, ahead));
@@ -153,21 +177,74 @@ function findFolds(points: [number, number][], cum: Float64Array, bearings: Floa
     }
   }
   flush();
-  return Float64Array.from(out);
+  return out;
 }
 
-/** The folds that are reversals: those with a stop within 30 m along the path. `stops` are the stops' distances. */
-export function reversals(folds: Float64Array, stops: ArrayLike<number>): Float64Array {
+/** The long window that confirms a fold: 50 m each side, or what exists down to 30 m. */
+export const LONG_WINDOW_M = 50;
+const LONG_MIN_M = 30;
+/** Near a path end: the way out must stay this close to the way in, over at least FALLBACK_MIN_M. */
+const FALLBACK_NEAR_M = 5;
+const FALLBACK_MIN_M = 10;
+
+/**
+ * Whether a candidate at vertex i is a real fold: the turn over the long window (50 m, or what exists if at least 30 m
+ * on each side) also exceeds 150°, so a sideways spur shallower than about 39.5 m is not one. Closer to a path end,
+ * the outgoing stretch must stay within 5 m of the incoming one for as long as both exist (at least 10 m).
+ */
+function confirmFold(points: [number, number][], cum: Float64Array, i: number): boolean {
+  const d = cum[i];
+  const length = cum[points.length - 1];
+  const before = Math.min(LONG_WINDOW_M, d);
+  const after = Math.min(LONG_WINDOW_M, length - d);
+  const a: [number, number] = [0, 0];
+  const b: [number, number] = [0, 0];
+  const v = points[i];
+  if (before >= LONG_MIN_M && after >= LONG_MIN_M) {
+    pointAt(points, cum, d - before, a);
+    pointAt(points, cum, d + after, b);
+    return turnOf(bearingOf(a, v), bearingOf(v, b)) > CUSP_DEG;
+  }
+  const span = Math.min(d, length - d);
+  if (span < FALLBACK_MIN_M) return false;
+  for (let s = 1; ; s = Math.min(s + 1, span)) {
+    if (haversine(pointAt(points, cum, d - s, a), pointAt(points, cum, d + s, b)) > FALLBACK_NEAR_M) return false;
+    if (s >= span) return true;
+  }
+}
+
+/** Candidate folds (20 m test only) of a polyline, as distances. Exposed for tests. */
+export function foldCandidates(points: [number, number][]): Float64Array {
+  const { cum, bearings } = measure(points);
+  return Float64Array.from(scanFolds(points, cum, bearings), (i) => cum[i]);
+}
+
+function findFolds(points: [number, number][], cum: Float64Array, bearings: Float64Array): Float64Array {
   const keep: number[] = [];
+  for (const i of scanFolds(points, cum, bearings)) if (confirmFold(points, cum, i)) keep.push(cum[i]);
+  return Float64Array.from(keep);
+}
+
+/** Reversal cusps with, for each, the index of the stop that makes it one. */
+export type Reversals = { at: Float64Array; stop: Int32Array };
+
+/** The folds that are reversals: those with a stop within 30 m along the path (the nearest such stop is kept with
+ *  the cusp: the train turns at that stop's departure). `stops` are the stops' distances. */
+export function reversals(folds: Float64Array, stops: ArrayLike<number>): Reversals {
+  const at: number[] = [];
+  const stop: number[] = [];
   for (let i = 0; i < folds.length; i++) {
+    let near = -1;
     for (let j = 0; j < stops.length; j++) {
-      if (Math.abs(stops[j] - folds[i]) <= REVERSAL_STOP_M) {
-        keep.push(folds[i]);
-        break;
-      }
+      const gap = Math.abs(stops[j] - folds[i]);
+      if (gap <= REVERSAL_STOP_M && (near < 0 || gap < Math.abs(stops[near] - folds[i]))) near = j;
+    }
+    if (near >= 0) {
+      at.push(folds[i]);
+      stop.push(near);
     }
   }
-  return Float64Array.from(keep);
+  return { at: Float64Array.from(at), stop: Int32Array.from(stop) };
 }
 
 const chordA: Pose = { lon: 0, lat: 0, bearing: 0 };

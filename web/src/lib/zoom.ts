@@ -1,7 +1,7 @@
 export type Level = 'dots' | 'shapes' | 'models';
 
 export const SHAPES_ZOOM = 12;
-export const MODELS_ZOOM = 14;
+export const MODELS_ZOOM = 15;
 export const ZOOM_HYSTERESIS = 0.15;
 
 const LEVELS: Level[] = ['dots', 'shapes', 'models'];

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { carDistances, carLengthOn, carScale, dimsFor, drawDistance, legAt, placeOnPath, trainLength } from './chain';
-import { makePath, reversals } from './path';
+import { makePath, reversals, type Reversals } from './path';
+import { CarScene } from './vehicles';
+import type { Vehicle } from './live';
 import { zigzag } from './paths.fixture';
 
 describe('chain', () => {
@@ -38,7 +40,7 @@ describe('chain', () => {
     const g = makePath(zigzag());
     const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 600, dep: 600, dist: g.length }];
     const cusps = reversals(g.folds, stops.map((s) => s.dist));
-    expect(cusps.length).toBe(0);
+    expect(cusps.at.length).toBe(0);
     const L = trainLength(dimsFor('rail', 'IC')); // 219 m
     const p = { drawDist: 0, legLo: 0, legHi: 0 };
     const step = 0.5;
@@ -57,5 +59,73 @@ describe('chain', () => {
     expect(dimsFor('rail', 'IC')).toEqual({ cars: 8, carLength: 26.5, gap: 1 });
     expect(dimsFor('rail', 'S')).toEqual({ cars: 4, carLength: 18.5, gap: 1 });
     expect(dimsFor('bus', 'B')).toEqual({ cars: 1, carLength: 12, gap: 1 });
+  });
+
+  describe('reversal at its stop', () => {
+    const L = trainLength(dimsFor('rail', 'IC')); // 219 m
+    const p = { drawDist: 0, legLo: 0, legHi: 0 };
+    // out 1000 m, back 1000 m; the cusp at 1000
+    const run = (rev: Reversals, stops: { arr: number; dep: number; dist: number }[], model: (t: number) => number, t0: number, t1: number) => {
+      const out: { t: number; mid: number }[] = [];
+      for (let t = t0; t <= t1 + 1e-9; t += 0.25) out.push({ t, mid: placeOnPath(model(t), t, rev, stops, 2000, L, p).drawDist });
+      return out;
+    };
+
+    it('with its stop 15 m beyond the cusp: continuous until the departure, switches exactly then, continuous after', () => {
+      const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 100, dep: 130, dist: 1015 }, { arr: 230, dep: 230, dist: 2000 }];
+      const rev = reversals(Float64Array.of(1000), stops.map((s) => s.dist));
+      expect(rev).toEqual({ at: Float64Array.of(1000), stop: Int32Array.of(1) });
+      // 10.15 m/s in, dwell 100..130, 9.85 m/s out
+      const model = (t: number) => (t <= 100 ? t * 10.15 : t <= 130 ? 1015 : 1015 + (t - 130) * 9.85);
+      const samples = run(rev, stops, model, 60, 200);
+      let jumps = 0;
+      for (let k = 1; k < samples.length; k++) {
+        const step = Math.abs(samples[k].mid - samples[k - 1].mid);
+        if (step > 10.15 * 0.25 + 1e-6) {
+          jumps++;
+          expect(samples[k].t).toBe(130); // at the departure, not before
+          expect(samples[k - 1].mid).toBeCloseTo(1000 - L / 2, 9);
+          expect(samples[k].mid).toBeCloseTo(1000 + L / 2, 9);
+        }
+      }
+      expect(jumps).toBe(1);
+      // passing the cusp on the way to the stop does not move the train off its incoming clamp
+      expect(placeOnPath(1008, 99, rev, stops, 2000, L, p).drawDist).toBeCloseTo(1000 - L / 2, 9);
+    });
+
+    it('with its stop exactly on the cusp: holds until the departure, then the outgoing leg', () => {
+      const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 100, dep: 130, dist: 1000 }, { arr: 230, dep: 230, dist: 2000 }];
+      const rev = reversals(Float64Array.of(1000), stops.map((s) => s.dist));
+      expect(placeOnPath(1000, 129.9, rev, stops, 2000, L, p)).toEqual({ drawDist: 1000 - L / 2, legLo: 0, legHi: 1000 });
+      expect(placeOnPath(1000, 130, rev, stops, 2000, L, p)).toEqual({ drawDist: 1000 + L / 2, legLo: 1000, legHi: 2000 });
+      expect(placeOnPath(1300, 160, rev, stops, 2000, L, p).drawDist).toBe(1300);
+    });
+
+    it('an outgoing leg shorter than the train: a jump smaller than L, the train straddles the fold, nothing NaN', () => {
+      const M = 111195.0802;
+      const xy: [number, number][] = [];
+      for (let y = 0; y <= 1000; y++) xy.push([6, 46 + y / M]);
+      for (let y = 999; y >= 900; y--) xy.push([6, 46 + y / M]);
+      const g = makePath(xy);
+      const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 100, dep: 130, dist: 1000 }, { arr: 160, dep: 160, dist: g.length }];
+      const rev = reversals(g.folds, stops.map((s) => s.dist));
+      expect(rev.at.length).toBe(1);
+      const before = placeOnPath(1000, 129.9, rev, stops, g.length, L, { drawDist: 0, legLo: 0, legHi: 0 }).drawDist;
+      const after = placeOnPath(1000, 130, rev, stops, g.length, L, { drawDist: 0, legLo: 0, legHi: 0 });
+      expect(before).toBeCloseTo(1000 - L / 2, 6);
+      expect(after.drawDist).toBeCloseTo(g.length - L / 2, 6); // the whole path clamps it: 990.5
+      expect(after.drawDist - before).toBeLessThan(L);
+      expect(after.drawDist - before).toBeCloseTo(100, 6);
+      const scene = new CarScene();
+      const v = { id: 'r', mode: 'rail', body: '#eb0000', alpha: 1, dims: dimsFor('rail', 'IC'), geom: g, ...after } as unknown as Vehicle;
+      scene.fill([v]);
+      const cars = scene.buffers.flatMap((b) => Array.from({ length: b.count }, (_, i) => b.positions[i * 3 + 1]));
+      expect(cars).toHaveLength(8);
+      expect(cars.every(Number.isFinite)).toBe(true);
+      // cars on both sides of the fold: some ahead of 1000 along the path sit back south of the turn
+      const ahead = after.drawDist + L / 2; // 1100 along the path: beyond the fold
+      expect(ahead).toBeGreaterThan(1000);
+      expect(after.drawDist - L / 2).toBeLessThan(1000);
+    });
   });
 });

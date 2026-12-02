@@ -17,7 +17,8 @@ export type SyntheticSpec = {
   speed?: number;
 };
 
-/** A stationary vehicle on a given path, for looking at bends and colours in dev and e2e (never used in production). */
+/** A vehicle on a given path, for looking at bends and colours in dev and e2e (never used in production); it stands
+ *  at `mid` unless `speed` is set (see `moveSynthetic`). */
 export function syntheticVehicle(s: SyntheticSpec): Vehicle {
   const dims = dimsFor(s.mode, s.category);
   const geom = makePath(s.path);
