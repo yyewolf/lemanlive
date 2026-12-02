@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"testing"
 
+	"lemanlive/internal/geo"
 	"lemanlive/internal/gtfs"
 )
 
@@ -113,5 +114,67 @@ func TestKindsFor(t *testing.T) {
 		KindsFor(gtfs.ModeMetro) != KindSubway|KindLightRail|KindNarrowGauge ||
 		KindsFor(gtfs.ModeFunicular) != KindFunicular|KindNarrowGauge {
 		t.Fatal()
+	}
+}
+
+func TestEdgeFrom(t *testing.T) {
+	g := square()
+	for n := uint32(0); n < 4; n++ {
+		for e := g.Off[n]; e < g.Off[n+1]; e++ {
+			if got := g.edgeFrom(e); got != n {
+				t.Fatalf("edge %d: from %d, want %d", e, got, n)
+			}
+		}
+	}
+}
+
+func TestEdgeBetween(t *testing.T) {
+	g := square()
+	if e, ok := g.edgeBetween(0, 2); !ok || g.To[e] != 2 {
+		t.Fatal(e, ok)
+	}
+	if _, ok := g.edgeBetween(2, 0); ok { // the bus edge is one-way
+		t.Fatal("unexpected reverse edge")
+	}
+}
+
+// tramBusWest: one street 0-1 carrying a tram both ways and a bus route only
+// from node 1 to node 0 (the representative n<m direction is tram only).
+func tramBusWest() *Graph {
+	lat := []int32{465000000, 465000000}
+	lon := []int32{60000000, 60143000}
+	return NewGraph(lat, lon, []EdgeIn{{0, 1, KindTram, false}, {1, 0, KindBus, true}})
+}
+
+func TestNearEdges_ConsidersBothDirectionKinds(t *testing.T) {
+	g := tramBusWest()
+	hits := g.nearEdges(geo.Point{6.007, 46.50003}, 40, KindBus, 4)
+	if len(hits) != 1 {
+		t.Fatal(hits)
+	}
+	h := hits[0]
+	if h.Fwd || !h.Bwd || h.From != 0 || h.To != 1 {
+		t.Fatalf("%+v", h)
+	}
+	if h.Dist < 2 || h.Dist > 5 || math.Abs(h.T-0.49) > 0.01 {
+		t.Fatalf("%+v", h)
+	}
+}
+
+func TestNearEdges_RadiusKindAndLimit(t *testing.T) {
+	g := tramBusWest()
+	if hits := g.nearEdges(geo.Point{6.007, 46.5002}, 40, KindBus, 4); len(hits) != 1 { // 22 m
+		t.Fatal(hits)
+	}
+	if hits := g.nearEdges(geo.Point{6.007, 46.5005}, 40, KindBus, 4); len(hits) != 0 { // 55 m
+		t.Fatal(hits)
+	}
+	if hits := g.nearEdges(geo.Point{6.007, 46.50003}, 40, KindRail, 4); len(hits) != 0 {
+		t.Fatal(hits)
+	}
+	sq := square() // four rail edges meet around the corner: limit applies, nearest first
+	hits := sq.nearEdges(geo.Point{6.0, 46.5}, 150, KindRail, 2)
+	if len(hits) != 2 || hits[0].Dist > hits[1].Dist {
+		t.Fatal(hits)
 	}
 }

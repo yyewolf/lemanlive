@@ -140,12 +140,85 @@ func (g *Graph) Finish() {
 }
 
 func (g *Graph) hasEdge(from, to uint32) bool {
+	_, ok := g.edgeBetween(from, to)
+	return ok
+}
+
+// edgeBetween returns the directed edge from -> to, if there is one.
+func (g *Graph) edgeBetween(from, to uint32) (uint32, bool) {
 	for e := g.Off[from]; e < g.Off[from+1]; e++ {
 		if g.To[e] == to {
+			return e, true
+		}
+	}
+	return 0, false
+}
+
+// edgeFrom returns the source node of directed edge e (CSR has no from array).
+func (g *Graph) edgeFrom(e uint32) uint32 {
+	return uint32(sort.Search(len(g.Lat), func(n int) bool { return g.Off[n+1] > e }))
+}
+
+// edgeHit is a candidate edge near a query point. The grid indexes one
+// directed edge per undirected edge, so Fwd and Bwd carry the permitted kinds
+// of both directions: Fwd means From -> To is allowed, Bwd means To -> From.
+type edgeHit struct {
+	E        uint32 // directed edge From -> To held by the grid
+	From, To uint32
+	Fwd, Bwd bool
+	Q        geo.Point // closest point on the edge
+	T        float64   // fraction of From -> To at Q
+	Dist     float64   // metres from the query point to Q
+}
+
+// nearEdges returns up to max edges within radius metres of p that allow
+// some kind of ks in at least one direction, nearest first.
+func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, max int) []edgeHit {
+	const mPerDeg = 111195.0802
+	dLat := radius / mPerDeg
+	dLon := dLat / math.Max(math.Cos(p[1]*math.Pi/180), 0.01)
+	var hits []edgeHit
+	for x := cellOf(p[0] - dLon); x <= cellOf(p[0]+dLon); x++ {
+		for y := cellOf(p[1] - dLat); y <= cellOf(p[1]+dLat); y++ {
+			for _, e := range g.grid[[2]int32{x, y}] {
+				if h, ok := g.hit(e, p, radius, ks); ok && !hasHit(hits, e) {
+					hits = append(hits, h)
+				}
+			}
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Dist != hits[j].Dist {
+			return hits[i].Dist < hits[j].Dist
+		}
+		return hits[i].E < hits[j].E
+	})
+	if len(hits) > max {
+		hits = hits[:max]
+	}
+	return hits
+}
+
+func hasHit(hits []edgeHit, e uint32) bool {
+	for _, h := range hits {
+		if h.E == e {
 			return true
 		}
 	}
 	return false
+}
+
+func (g *Graph) hit(e uint32, p geo.Point, radius float64, ks Kinds) (edgeHit, bool) {
+	from, to := g.edgeFrom(e), g.To[e]
+	h := edgeHit{E: e, From: from, To: to, Fwd: g.Kind[e]&ks != 0}
+	if r, ok := g.edgeBetween(to, from); ok {
+		h.Bwd = g.Kind[r]&ks != 0
+	}
+	if !h.Fwd && !h.Bwd {
+		return h, false
+	}
+	h.Q, h.T, h.Dist = geo.Project(p, g.Point(from), g.Point(to))
+	return h, h.Dist <= radius
 }
 
 func (g *Graph) indexEdge(e uint32, a, b geo.Point) {

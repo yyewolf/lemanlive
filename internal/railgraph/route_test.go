@@ -1,0 +1,278 @@
+package railgraph
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"lemanlive/internal/geo"
+	"lemanlive/internal/gtfs"
+)
+
+// e7 converts degrees to E7 integer degrees.
+func e7(deg float64) int32 { return int32(math.Round(deg * 1e7)) }
+
+// mkGraph makes a graph from [lon, lat] node points.
+func mkGraph(pts []geo.Point, edges []EdgeIn) *Graph {
+	lat := make([]int32, len(pts))
+	lon := make([]int32, len(pts))
+	for i, p := range pts {
+		lon[i], lat[i] = e7(p[0]), e7(p[1])
+	}
+	return NewGraph(lat, lon, edges)
+}
+
+func pathLen(pts []geo.Point) float64 {
+	var d float64
+	for i := 1; i < len(pts); i++ {
+		d += geo.Haversine(pts[i-1], pts[i])
+	}
+	return d
+}
+
+func minDist(pts []geo.Point, p geo.Point) float64 {
+	best := math.Inf(1)
+	for _, q := range pts {
+		best = math.Min(best, geo.Haversine(p, q))
+	}
+	return best
+}
+
+// lineGraph: one rail edge, 760 m long, along lat 46.5.
+func lineGraph() *Graph {
+	return mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}}, []EdgeIn{{0, 1, KindRail, false}})
+}
+
+func TestRadius(t *testing.T) {
+	for m, want := range map[gtfs.Mode]float64{
+		gtfs.ModeRail: 150, gtfs.ModeTram: 60, gtfs.ModeMetro: 100, gtfs.ModeFunicular: 100, gtfs.ModeBus: 40,
+	} {
+		if got := Radius(KindsFor(m)); got != want {
+			t.Fatal(m, got, want)
+		}
+	}
+	if Radius(KindBus) != 40 || Radius(KindRail) != 150 || Radius(KindTram) != 60 || Radius(0) != 0 {
+		t.Fatal("single-kind radii")
+	}
+}
+
+func TestLeg_FollowsTrack(t *testing.T) {
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}, {6.01, 46.51}},
+		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}})
+	a, b := geo.Point{6.0005, 46.5001}, geo.Point{6.0101, 46.5095}
+	pts, res := NewRouter(g).Leg(a, b, KindsFor(gtfs.ModeRail))
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	if minDist(pts, g.Point(1)) > 1 {
+		t.Fatal(pts)
+	}
+	// geometry starts and ends at the snapped points, not at graph nodes
+	if geo.Haversine(pts[0], geo.Point{6.0005, 46.5}) > 1 || geo.Haversine(pts[len(pts)-1], geo.Point{6.01, 46.5095}) > 1 {
+		t.Fatal(pts)
+	}
+	// length = remaining part of edge 0-1 + whole edge 1-2 part: 0.0095 of lat degrees
+	want := geo.Haversine(geo.Point{6.0005, 46.5}, g.Point(1)) + geo.Haversine(g.Point(1), geo.Point{6.01, 46.5095})
+	if math.Abs(pathLen(pts)-want) > 1 {
+		t.Fatal(pathLen(pts), want)
+	}
+}
+
+func TestLeg_FarStopFallsBack(t *testing.T) {
+	pts, res := NewRouter(lineGraph()).Leg(geo.Point{6.0, 46.5018}, geo.Point{6.01, 46.5}, KindsFor(gtfs.ModeRail))
+	if res != LegNoMatch || pts != nil { // 200 m > 150 m rail radius
+		t.Fatal(res)
+	}
+}
+
+func TestLeg_KindFilter(t *testing.T) {
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}}, []EdgeIn{{0, 1, KindTram, false}})
+	a, b := geo.Point{6.001, 46.50005}, geo.Point{6.009, 46.50005}
+	r := NewRouter(g)
+	if _, res := r.Leg(a, b, KindsFor(gtfs.ModeRail)); res != LegNoMatch {
+		t.Fatal(res)
+	}
+	if _, res := r.Leg(a, b, KindsFor(gtfs.ModeTram)); res != LegRouted {
+		t.Fatal(res)
+	}
+	if _, res := r.Leg(a, b, 0); res != LegNoMatch {
+		t.Fatal(res)
+	}
+}
+
+func TestLeg_BridgeNotTaken(t *testing.T) {
+	// line 1 runs west-east, line 2 north-south through its middle; no shared node
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.02, 46.5}, {6.01, 46.49}, {6.01, 46.51}},
+		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
+	pts, res := NewRouter(g).Leg(geo.Point{6.002, 46.50004}, geo.Point{6.018, 46.50004}, KindRail)
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	for _, p := range pts {
+		if d := math.Abs(p[1]-46.5) * 111195; d > 1 {
+			t.Fatal(p, d)
+		}
+	}
+	if pathLen(pts) < 1000 {
+		t.Fatal(pathLen(pts))
+	}
+}
+
+func TestLeg_DisconnectedFallsBack(t *testing.T) {
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}, {6.014, 46.5}, {6.02, 46.5}},
+		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
+	r := NewRouter(g)
+	pts, res := r.Leg(geo.Point{6.0095, 46.50003}, geo.Point{6.0145, 46.50003}, KindRail)
+	if res != LegNoPath || pts != nil {
+		t.Fatal(res)
+	}
+	if r.visited.Load() != 0 {
+		t.Fatal(r.visited.Load())
+	}
+}
+
+func TestLeg_TooLong(t *testing.T) {
+	// edges 0-1 and 2-3 are 80 m apart on the same line; the only connection
+	// is a 2 km detour 1-4-5-2
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.001, 46.5}, {6.002, 46.5}, {6.003, 46.5}, {6.001, 46.51}, {6.002, 46.51}},
+		[]EdgeIn{{0, 1, KindBus, false}, {2, 3, KindBus, false}, {1, 4, KindBus, false}, {4, 5, KindBus, false}, {5, 2, KindBus, false}})
+	pts, res := NewRouter(g).Leg(geo.Point{6.0009, 46.5}, geo.Point{6.0021, 46.5}, KindBus)
+	if res != LegTooLong || pts != nil {
+		t.Fatal(res)
+	}
+}
+
+func TestLeg_TooLongWhenFoundPathExceedsThreeTimesStraight(t *testing.T) {
+	// detour of about 240 m against a 76 m straight line: inside the search
+	// bound (3*76+80) but longer than 3x straight
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.001, 46.5}, {6.002, 46.5}, {6.003, 46.5}, {6.001, 46.50075}, {6.002, 46.50075}},
+		[]EdgeIn{{0, 1, KindBus, false}, {2, 3, KindBus, false}, {1, 4, KindBus, false}, {4, 5, KindBus, false}, {5, 2, KindBus, false}})
+	_, res := NewRouter(g).Leg(geo.Point{6.001, 46.5}, geo.Point{6.002, 46.5}, KindBus)
+	if res != LegTooLong {
+		t.Fatal(res)
+	}
+}
+
+// dualCarriageway: north road westbound, south road eastbound, 20 m apart,
+// each a single edge about 2 km long, joined at both ends.
+func dualCarriageway() *Graph {
+	return mkGraph(
+		[]geo.Point{{6.0, 46.50018}, {6.026, 46.50018}, {6.0, 46.5}, {6.026, 46.5}},
+		[]EdgeIn{{1, 0, KindBus, true}, {2, 3, KindBus, true}, {0, 2, KindBus, false}, {1, 3, KindBus, false}})
+}
+
+func TestLeg_BusPicksRightCarriageway(t *testing.T) {
+	stopA, stopB := geo.Point{6.010, 46.500126}, geo.Point{6.012, 46.500126}
+	r := NewRouter(dualCarriageway())
+	pts, res := r.Leg(stopA, stopB, KindBus)
+	if res != LegRouted || pathLen(pts) > 1.2*geo.Haversine(stopA, stopB) {
+		t.Fatal(res, pathLen(pts))
+	}
+	for _, p := range pts {
+		if math.Abs(p[1]-46.5) > 1e-7 { // on the eastbound (south) road
+			t.Fatal(p)
+		}
+	}
+	// the other way is westbound: it must use the north road
+	pts, res = r.Leg(stopB, stopA, KindBus)
+	if res != LegRouted || pathLen(pts) > 1.2*geo.Haversine(stopA, stopB) {
+		t.Fatal(res, pathLen(pts))
+	}
+	for _, p := range pts {
+		if math.Abs(p[1]-46.50018) > 1e-7 {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestLeg_OneWayRespectedForBusNotRail(t *testing.T) {
+	pts := []geo.Point{{6.0, 46.5}, {6.01, 46.5}}
+	a, b := geo.Point{6.001, 46.50003}, geo.Point{6.009, 46.50003}
+	bus := NewRouter(mkGraph(pts, []EdgeIn{{0, 1, KindBus, true}}))
+	if p, res := bus.Leg(a, b, KindBus); res != LegRouted || len(p) < 2 {
+		t.Fatal(res)
+	}
+	if p, res := bus.Leg(b, a, KindBus); res == LegRouted || p != nil {
+		t.Fatal(res)
+	}
+	rail := NewRouter(mkGraph(pts, []EdgeIn{{0, 1, KindRail, false}}))
+	for _, ab := range [][2]geo.Point{{a, b}, {b, a}} {
+		if _, res := rail.Leg(ab[0], ab[1], KindsFor(gtfs.ModeRail)); res != LegRouted {
+			t.Fatal(res)
+		}
+	}
+}
+
+func TestLeg_MixedDirectionKinds(t *testing.T) {
+	// tram street (both ways) that carries a bus route only from node 1 to node 0
+	r := NewRouter(tramBusWest())
+	east, west := geo.Point{6.012, 46.50003}, geo.Point{6.002, 46.50003}
+	pts, res := r.Leg(east, west, KindBus) // permitted direction
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	if math.Abs(pathLen(pts)-geo.Haversine(east, west)) > 2 {
+		t.Fatal(pathLen(pts))
+	}
+	if _, res = r.Leg(west, east, KindBus); res == LegRouted {
+		t.Fatal("routed against the bus direction")
+	}
+	if _, res = r.Leg(west, east, KindTram); res != LegRouted { // tram runs both ways
+		t.Fatal(res)
+	}
+}
+
+func TestLeg_SameEdgeWithPartialEnds(t *testing.T) {
+	r := NewRouter(lineGraph())
+	a, b := geo.Point{6.002, 46.50003}, geo.Point{6.006, 46.50003}
+	pts, res := r.Leg(a, b, KindRail)
+	if res != LegRouted || len(pts) != 2 {
+		t.Fatal(res, pts)
+	}
+	if want := geo.Haversine(geo.Point{6.002, 46.5}, geo.Point{6.006, 46.5}); math.Abs(pathLen(pts)-want) > 0.5 {
+		t.Fatal(pathLen(pts), want)
+	}
+}
+
+func gridGraph(rows, cols int, spacing float64) *Graph {
+	dLat := spacing / 111195.0802
+	dLon := spacing / 76541.6423
+	pts := make([]geo.Point, 0, rows*cols)
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			pts = append(pts, geo.Point{6.0 + float64(c)*dLon, 46.0 + float64(r)*dLat})
+		}
+	}
+	var edges []EdgeIn
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			n := uint32(r*cols + c)
+			if c+1 < cols {
+				edges = append(edges, EdgeIn{n, n + 1, KindRail, false})
+			}
+			if r+1 < rows {
+				edges = append(edges, EdgeIn{n, n + uint32(cols), KindRail, false})
+			}
+		}
+	}
+	return mkGraph(pts, edges)
+}
+
+// corner returns a point 5 m off a grid corner: 0 south-west, 1 south-east,
+// 2 north-east, 3 north-west.
+func corner(g *Graph, i int) geo.Point {
+	last := uint32(len(g.Lat) - 1)
+	cols := uint32(math.Sqrt(float64(len(g.Lat))))
+	n := [4]uint32{0, cols - 1, last, last - cols + 1}[i]
+	p := g.Point(n)
+	return geo.Point{p[0], p[1] + 5/111195.0802}
+}
+
+func TestLeg_LongLegBounded(t *testing.T) {
+	g := gridGraph(300, 300, 1000) // 90,000 nodes, 1 km spacing rail grid
+	start := time.Now()
+	_, res := NewRouter(g).Leg(corner(g, 0), corner(g, 2), KindRail)
+	if res != LegRouted || time.Since(start) > 2*time.Second {
+		t.Fatal(res, time.Since(start))
+	}
+}
