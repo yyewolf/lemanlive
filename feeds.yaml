@@ -1,0 +1,12 @@
+# One entry per GTFS feed. The 2026 timetable year ends on 2026-12-13: on that
+# day switch static_url to .../dataset/timetable-2027-gtfs2020/permalink.
+feeds:
+  - id: ch
+    name: Swiss GTFS
+    static_url: https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020/permalink
+    realtime_url: https://api.opentransportdata.swiss/la/gtfs-rt
+    auth_header: Authorization
+    auth_prefix: "Bearer "
+    auth_env: OTD_API_KEY
+    poll_seconds: 30
+    attribution: "Data: opentransportdata.swiss"

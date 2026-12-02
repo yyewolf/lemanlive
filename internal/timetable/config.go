@@ -1,14 +1,46 @@
 package timetable
 
-// FeedConfig describes one GTFS feed. Task 4 adds the loader.
+import (
+	"fmt"
+	"os"
+
+	"gopkg.in/yaml.v3"
+)
+
+// FeedConfig describes one GTFS feed.
 type FeedConfig struct {
 	ID          string `yaml:"id"`
 	Name        string `yaml:"name"`
 	StaticURL   string `yaml:"static_url"`
 	RealtimeURL string `yaml:"realtime_url"`
-	AuthHeader  string `yaml:"auth_header"`
-	AuthPrefix  string `yaml:"auth_prefix"`
-	AuthEnv     string `yaml:"auth_env"`
+	AuthHeader  string `yaml:"auth_header"` // header name, e.g. "Authorization"
+	AuthPrefix  string `yaml:"auth_prefix"` // e.g. "Bearer "
+	AuthEnv     string `yaml:"auth_env"`    // env var holding the key
 	PollSeconds int    `yaml:"poll_seconds"`
 	Attribution string `yaml:"attribution"`
+}
+
+// LoadConfig reads the feeds listed under the top-level "feeds" key.
+func LoadConfig(path string) ([]FeedConfig, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read feed config: %w", err)
+	}
+	var doc struct {
+		Feeds []FeedConfig `yaml:"feeds"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("parse feed config %s: %w", path, err)
+	}
+	seen := map[string]bool{}
+	for i, f := range doc.Feeds {
+		if f.ID == "" || f.StaticURL == "" {
+			return nil, fmt.Errorf("feed config %s: feed %d needs id and static_url", path, i)
+		}
+		if seen[f.ID] {
+			return nil, fmt.Errorf("feed config %s: duplicate feed id %q", path, f.ID)
+		}
+		seen[f.ID] = true
+	}
+	return doc.Feeds, nil
 }

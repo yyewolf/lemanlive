@@ -11,16 +11,6 @@ import (
 	"lemanlive/internal/gtfs"
 )
 
-var zurich = mustLoc("Europe/Zurich")
-
-func mustLoc(name string) *time.Location {
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		panic(err)
-	}
-	return loc
-}
-
 // zipDir zips the files of dir into a temp zip and returns its path.
 func zipDir(t *testing.T, dir string) string {
 	t.Helper()
