@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="hand">
+ <node id="1" lat="46.5" lon="6.6" version="1"/>
+ <node id="2" lat="46.5" lon="6.601" version="1"/>
+ <node id="3" lat="46.5" lon="6.602" version="1"/>
+ <node id="4" lat="46.4995" lon="6.6015" version="1"/>
+ <node id="5" lat="46.5005" lon="6.6015" version="1"/>
+ <node id="6" lat="46.501" lon="6.6015" version="1"/>
+ <node id="7" lat="46.51" lon="6.61" version="1"/>
+ <node id="8" lat="46.51" lon="6.611" version="1"/>
+ <node id="9" lat="46.52" lon="6.6" version="1"/>
+ <node id="10" lat="46.52" lon="6.601" version="1"/>
+ <node id="11" lat="46.49" lon="6.6" version="1"/>
+ <node id="12" lat="46.49" lon="6.601" version="1"/>
+ <node id="13" lat="46.49" lon="6.602" version="1"/>
+ <node id="14" lat="46.48" lon="6.6" version="1"/>
+ <node id="15" lat="46.48" lon="6.601" version="1"/>
+ <node id="16" lat="46.48018" lon="6.601" version="1"/>
+ <node id="17" lat="46.48018" lon="6.6" version="1"/>
+ <node id="18" lat="46.47" lon="6.6" version="1"/>
+ <node id="19" lat="46.47" lon="6.601" version="1"/>
+ <node id="20" lat="46.46" lon="6.6" version="1"/>
+ <node id="21" lat="46.46" lon="6.601" version="1"/>
+ <way id="100" version="1">
+  <nd ref="1"/>
+  <nd ref="2"/>
+  <nd ref="3"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="101" version="1">
+  <nd ref="4"/>
+  <nd ref="5"/>
+  <nd ref="6"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="102" version="1">
+  <nd ref="7"/>
+  <nd ref="8"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="103" version="1">
+  <nd ref="9"/>
+  <nd ref="10"/>
+  <tag k="railway" v="tram"/>
+ </way>
+ <way id="104" version="1">
+  <nd ref="11"/>
+  <nd ref="12"/>
+  <nd ref="13"/>
+  <tag k="highway" v="primary"/>
+ </way>
+ <way id="105" version="1">
+  <nd ref="14"/>
+  <nd ref="15"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+ </way>
+ <way id="106" version="1">
+  <nd ref="16"/>
+  <nd ref="17"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+ </way>
+ <way id="107" version="1">
+  <nd ref="18"/>
+  <nd ref="19"/>
+  <tag k="highway" v="residential"/>
+ </way>
+ <way id="108" version="1">
+  <nd ref="20"/>
+  <nd ref="21"/>
+  <tag k="railway" v="abandoned"/>
+ </way>
+ <relation id="900" version="1">
+  <member type="way" ref="104" role=""/>
+  <member type="way" ref="105" role=""/>
+  <member type="way" ref="106" role=""/>
+  <tag k="type" v="route"/>
+  <tag k="route" v="bus"/>
+ </relation>
+</osm>

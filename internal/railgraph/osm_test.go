@@ -1,0 +1,131 @@
+package railgraph
+
+import (
+	"context"
+	"math"
+	"os"
+	"testing"
+)
+
+const miniPath = "../../testdata/railgraph/mini.osm"
+
+func mini() []Source { return []Source{XMLSource(miniPath)} }
+
+// nodeAt finds the node at a fixture coordinate.
+func nodeAt(t *testing.T, g *Graph, lat, lon float64) uint32 {
+	t.Helper()
+	la, lo := int32(math.Round(lat*1e7)), int32(math.Round(lon*1e7))
+	for n := range g.Lat {
+		if g.Lat[n] == la && g.Lon[n] == lo {
+			return uint32(n)
+		}
+	}
+	t.Fatalf("no node at %v,%v", lat, lon)
+	return 0
+}
+
+func edgeExists(g *Graph, from, to uint32) bool {
+	for e := g.Off[from]; e < g.Off[from+1]; e++ {
+		if g.To[e] == to {
+			return true
+		}
+	}
+	return false
+}
+
+func build(t *testing.T, srcs []Source) (*Graph, Stats) {
+	t.Helper()
+	g, st, err := FromOSM(context.Background(), srcs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g, st
+}
+
+func TestFromOSM_KeepsOnlyWantedWays(t *testing.T) {
+	g, st := build(t, mini())
+	if st.RailWays != 4 || st.BusWays != 3 || st.MissingNodes != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	if st.Nodes != len(g.Lat) || st.Edges != len(g.To) {
+		t.Fatalf("stats %+v disagree with graph", st)
+	}
+	// residential (not in a relation) and abandoned rail leave no nodes
+	for _, c := range [][2]float64{{46.47, 6.6}, {46.46, 6.6}} {
+		la, lo := int32(math.Round(c[0]*1e7)), int32(math.Round(c[1]*1e7))
+		for n := range g.Lat {
+			if g.Lat[n] == la && g.Lon[n] == lo {
+				t.Fatalf("unwanted way node %v kept", c)
+			}
+		}
+	}
+}
+
+func TestFromOSM_BridgeNoJunction(t *testing.T) {
+	g, _ := build(t, mini())
+	bc := []uint32{nodeAt(t, g, 46.5, 6.601), nodeAt(t, g, 46.5, 6.602)}
+	df := []uint32{nodeAt(t, g, 46.4995, 6.6015), nodeAt(t, g, 46.5005, 6.6015), nodeAt(t, g, 46.501, 6.6015)}
+	touches := func(n uint32, set []uint32) bool {
+		for _, s := range set {
+			if n == s || edgeExists(g, n, s) {
+				return true
+			}
+		}
+		return false
+	}
+	for n := range g.Lat {
+		if touches(uint32(n), bc) && touches(uint32(n), df) {
+			t.Fatalf("bridge became a junction at node %d", n)
+		}
+	}
+	if g.Comp[bc[0]] == g.Comp[df[0]] {
+		t.Fatal("bridged ways share a component")
+	}
+}
+
+func TestFromOSM_OneWayBusOnly(t *testing.T) {
+	g, _ := build(t, mini())
+	p, q := nodeAt(t, g, 46.48, 6.6), nodeAt(t, g, 46.48, 6.601)
+	if !edgeExists(g, p, q) || edgeExists(g, q, p) {
+		t.Fatal("one-way bus edge must go P to Q only")
+	}
+	r, s := nodeAt(t, g, 46.48018, 6.601), nodeAt(t, g, 46.48018, 6.6)
+	if !edgeExists(g, r, s) || edgeExists(g, s, r) {
+		t.Fatal("one-way bus edge must go R to S only")
+	}
+	a, b := nodeAt(t, g, 46.5, 6.6), nodeAt(t, g, 46.5, 6.601)
+	if !edgeExists(g, b, a) || !edgeExists(g, a, b) {
+		t.Fatal("rail must be two-way")
+	}
+	x, y := nodeAt(t, g, 46.49, 6.6), nodeAt(t, g, 46.49, 6.601)
+	if !edgeExists(g, y, x) {
+		t.Fatal("bus way without oneway must be two-way")
+	}
+}
+
+func TestFromOSM_MissingNodeSplitsWay(t *testing.T) {
+	const doc = `<osm version="0.6">
+<node id="1" lat="46.5" lon="6.60"/><node id="2" lat="46.5" lon="6.61"/>
+<node id="4" lat="46.5" lon="6.63"/><node id="5" lat="46.5" lon="6.64"/>
+<way id="10"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="5"/><tag k="railway" v="rail"/></way>
+</osm>`
+	path := t.TempDir() + "/gap.osm"
+	if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g, st := build(t, []Source{XMLSource(path)})
+	if st.MissingNodes != 1 || st.Nodes != 4 || st.Edges != 4 {
+		t.Fatalf("stats %+v", st)
+	}
+	if g.Comp[0] == g.Comp[3] {
+		t.Fatal("way not split at the missing node")
+	}
+}
+
+func TestFromOSM_TwoSourcesMerge(t *testing.T) {
+	g1, _ := build(t, mini())
+	g2, _ := build(t, append(mini(), mini()...))
+	if len(g2.Lat) != len(g1.Lat) || len(g2.To) != len(g1.To) {
+		t.Fatalf("nodes %d/%d edges %d/%d", len(g2.Lat), len(g1.Lat), len(g2.To), len(g1.To))
+	}
+}
