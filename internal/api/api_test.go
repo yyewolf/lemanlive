@@ -27,10 +27,13 @@ func at(h, m int) time.Time { return time.Date(2026, 12, 2, h, m, 0, 0, zurich) 
 type fixedDelays struct {
 	delays    [][2]int32
 	cancelled bool
+	force     bool // report ok even without delays
 }
 
-func (f fixedDelays) For(string) ([][2]int32, bool, bool) { return f.delays, f.cancelled, f.delays != nil }
-func (fixedDelays) FeedStatus(string) (time.Time, bool)    { return at(8, 8), true }
+func (f fixedDelays) For(string) ([][2]int32, bool, bool) {
+	return f.delays, f.cancelled, f.delays != nil || f.force
+}
+func (fixedDelays) FeedStatus(string) (time.Time, bool) { return at(8, 8), true }
 
 func fixtureZip(t *testing.T) string {
 	t.Helper()
@@ -354,5 +357,18 @@ func TestGzipSkipsEventStream(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Header().Get("Content-Encoding") != "" || rr.Body.String() != "data: x\n\n" {
 		t.Errorf("sse: %v %q", rr.Header(), rr.Body)
+	}
+}
+
+func TestCancelledWithoutDelays(t *testing.T) {
+	h, _ := newAPI(t, at(8, 10), fixedDelays{cancelled: true, force: true})
+	tr := find(getTrips(t, h, "bbox="+geneva), "ch:20261202:t_rail")
+	if tr == nil || !tr.Cancelled || tr.Delays != nil {
+		t.Fatalf("list: %+v", tr)
+	}
+	var d TripDetail
+	json.Unmarshal(h.Get("/api/trips/ch:20261202:t_rail").Body.Bytes(), &d)
+	if !d.Cancelled {
+		t.Errorf("detail not cancelled: %+v", d)
 	}
 }

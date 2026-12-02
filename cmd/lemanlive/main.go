@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/caarlos0/env/v11"
 
 	"lemanlive/internal/api"
 	"lemanlive/internal/realtime"
@@ -29,11 +32,13 @@ func run() error {
 	if err := loadDotEnv(".env"); err != nil {
 		slog.Warn("could not read .env", "err", err)
 	}
-	cacheDir := env("LEMANLIVE_CACHE", "./cache")
-	feedsPath := env("LEMANLIVE_FEEDS", "./feeds.yaml")
-	addr := env("LEMANLIVE_ADDR", ":8080")
+	var conf config
+	if err := env.Parse(&conf); err != nil {
+		return fmt.Errorf("read environment: %w", err)
+	}
+	cacheDir, addr := conf.Cache, conf.Addr
 
-	cfgs, err := timetable.LoadConfig(feedsPath)
+	cfgs, err := timetable.LoadConfig(conf.Feeds)
 	if err != nil {
 		return err
 	}
@@ -90,11 +95,12 @@ func run() error {
 	return nil
 }
 
-func env(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
+// config is the process configuration read from the environment. Per-feed
+// API keys are looked up by the auth_env names in feeds.yaml instead.
+type config struct {
+	Cache string `env:"LEMANLIVE_CACHE" envDefault:"./cache"`
+	Feeds string `env:"LEMANLIVE_FEEDS" envDefault:"./feeds.yaml"`
+	Addr  string `env:"LEMANLIVE_ADDR" envDefault:":8080"`
 }
 
 // loadDotEnv reads KEY=VALUE lines from path into the environment without

@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/MobilityData/gtfs-realtime-bindings/golang/gtfs v1.1.0
+	github.com/caarlos0/env/v11 v11.4.2
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1

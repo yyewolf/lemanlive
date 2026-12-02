@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/caarlos0/env/v11"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,5 +24,19 @@ func TestLoadDotEnv(t *testing.T) {
 	}
 	if err := loadDotEnv(filepath.Join(t.TempDir(), "none")); err != nil {
 		t.Errorf("missing file: %v", err)
+	}
+}
+
+func TestConfigDefaultsAndOverride(t *testing.T) {
+	var c config
+	if err := env.Parse(&c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Cache != "./cache" || c.Feeds != "./feeds.yaml" || c.Addr != ":8080" {
+		t.Errorf("defaults = %+v", c)
+	}
+	t.Setenv("LEMANLIVE_ADDR", ":9")
+	if err := env.Parse(&c); err != nil || c.Addr != ":9" {
+		t.Errorf("override = %+v, %v", c, err)
 	}
 }

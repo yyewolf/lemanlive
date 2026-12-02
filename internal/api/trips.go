@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"math"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -40,17 +41,12 @@ func (a *API) listTrips(_ context.Context, in *tripsIn) (*tripsOut, error) {
 	resp := TripsResponse{Now: unixSeconds(now), Trips: make([]TripDTO, 0, len(ids))}
 	for _, i := range ids {
 		t := &st.snap.Trips[i]
-		delays, cancelled, ok := a.delays.For(t.ID)
-		if ok && len(delays) != len(t.Stops) {
-			ok = false
-		}
-		if ok && effectiveEnd(t, delays) < from {
+		delays, cancelled := a.delaysFor(t)
+		if delays != nil && effectiveEnd(t, delays) < from {
 			continue
 		}
 		dto := toDTO(t)
-		if ok {
-			dto.Delays, dto.Cancelled = delays, cancelled
-		}
+		dto.Delays, dto.Cancelled = delays, cancelled
 		resp.Trips = append(resp.Trips, dto)
 	}
 	return &tripsOut{resp}, nil
@@ -64,24 +60,19 @@ func (a *API) getTrip(_ context.Context, in *tripIn) (*tripOut, error) {
 	}
 	t := &st.snap.Trips[i]
 	now := a.clock()
-	delays, cancelled, ok := a.delays.For(t.ID)
-	if ok && len(delays) != len(t.Stops) {
-		ok = false
-	}
+	delays, cancelled := a.delaysFor(t)
 	dto := toDTO(t)
-	if ok {
-		dto.Delays, dto.Cancelled = delays, cancelled
-	}
+	dto.Delays, dto.Cancelled = delays, cancelled
 	t0 := dto.T0
 	d := TripDetail{TripDTO: dto, PositionNote: "estimated position", StopList: make([]StopDetail, len(t.Stops))}
 	for k, s := range t.Stops {
 		sd := StopDetail{Name: st.snap.Stops[s.Stop].Name, Arr: t0 + int64(s.Arr), Dep: t0 + int64(s.Dep)}
-		if ok {
+		if delays != nil {
 			sd.ArrDelay, sd.DepDelay = delays[k][0], delays[k][1]
 		}
 		d.StopList[k] = sd
 	}
-	if !ok {
+	if delays == nil {
 		delays = make([][2]int32, len(t.Stops))
 	}
 	timings := position.Effective(scheduled(t), delays)
@@ -89,6 +80,22 @@ func (a *API) getTrip(_ context.Context, in *tripIn) (*tripOut, error) {
 		d.Position = pointAt(t, dist)
 	}
 	return &tripOut{d}, nil
+}
+
+// delaysFor returns the trip's delays and cancellation. Cancellation is kept
+// even when the delay array is absent; an array of the wrong length is dropped.
+func (a *API) delaysFor(t *timetable.Trip) (delays [][2]int32, cancelled bool) {
+	d, cancelled, ok := a.delays.For(t.ID)
+	if !ok {
+		return nil, false
+	}
+	if len(d) != len(t.Stops) {
+		if len(d) > 0 {
+			slog.Warn("ignoring delays with wrong length", "trip", t.ID, "got", len(d), "want", len(t.Stops))
+		}
+		d = nil
+	}
+	return d, cancelled
 }
 
 func scheduled(t *timetable.Trip) []position.Timing {

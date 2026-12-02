@@ -1,5 +1,7 @@
 github.com/MobilityData/gtfs-realtime-bindings/golang/gtfs v1.1.0 h1:DRWoLMselUectPtTY82aRvYm8lRsvWydkmsNg5o4btc=
 github.com/MobilityData/gtfs-realtime-bindings/golang/gtfs v1.1.0/go.mod h1:9IzDNQd9nvBviA5OkNLJdEBYjiEmL7+9hn9BEpkSqww=
+github.com/caarlos0/env/v11 v11.4.2 h1:fosEVW/SjFBBzATf+buI6vsAfOzXxPrchST/RNzmBWQ=
+github.com/caarlos0/env/v11 v11.4.2/go.mod h1:sH0CUPGS25jkIKlk2q4qs0c+C7y++K7W3crU70JVB/k=
 github.com/danielgtaylor/huma/v2 v2.41.0 h1:LqEFny+YOmAsLMxXa5mfT9sHAjhOd65pihHU49NOgYU=
 github.com/danielgtaylor/huma/v2 v2.41.0/go.mod h1:qScIxkbYjBqNOg21sN4nhT69CC9X8ydMr+/OdJSWqW8=
 github.com/fxamacker/cbor/v2 v2.10.0 h1:HVF3T5vYwLqO81ebPirWEPNv2SMrUMD3HLnKgEr6uWE=
