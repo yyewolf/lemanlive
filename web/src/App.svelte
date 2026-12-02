@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
-  import { Dots } from './lib/dots';
+  import { Vehicles } from './lib/vehicles';
   import { Live, type Status } from './lib/live';
   import { createMap } from './lib/map';
   import { DETAIL_REFRESH_MS } from './lib/detail';
-  import { candidatesFrom, PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest } from './lib/pick';
+  import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
   import { Selection } from './lib/selection';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
@@ -42,7 +42,8 @@
       .finally(() => (ready = true));
 
     const map = createMap(container);
-    const dots = new Dots(map);
+    const vehicles = new Vehicles(map);
+    const cands: Candidate[] = [];
 
     // The panel's trip is pinned so it survives view changes, and refetched every 30 s.
     const selection = new Selection({
@@ -68,7 +69,7 @@
 
     const coarse = window.matchMedia('(pointer: coarse)');
     map.on('click', (e) => {
-      const cands = candidatesFrom(live.vehicles(Date.now()), (lon, lat) => map.project([lon, lat]));
+      cands.length = vehicles.candidates(map, cands);
       const radius = coarse.matches ? PICK_RADIUS_COARSE : PICK_RADIUS_FINE;
       const id = pickNearest(cands, e.point.x, e.point.y, radius, lastTap);
       lastTap = id ? { id, x: e.point.x, y: e.point.y } : undefined;
@@ -81,6 +82,12 @@
         status: () => status,
         forceSilence: (seconds: number) => (forcedSilence = seconds),
         zoom: () => map.getZoom(),
+        level: () => vehicles.level(),
+        // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
+        jumpTo: (id: string, zoom: number) => {
+          const v = live.vehicles(Date.now()).find((x) => x.id === id);
+          if (v) map.jumpTo({ center: [v.lon, v.lat], zoom });
+        },
         screenPoint: (id: string) => {
           const v = live.vehicles(Date.now()).find((x) => x.id === id);
           const p = v && map.project([v.lon, v.lat]);
@@ -106,7 +113,7 @@
       const now = Date.now();
       if (!reduced.matches || now - lastDraw >= 1000) {
         lastDraw = now;
-        dots.update(live.vehicles(now), selectedId);
+        vehicles.update(live.vehicles(now), map.getZoom(), selectedId);
       }
       raf = requestAnimationFrame(tick);
     };
@@ -129,7 +136,7 @@
       unsubStatus();
       unsubFeeds();
       live.destroy();
-      dots.destroy(map);
+      vehicles.destroy(map);
       map.remove();
     };
   });

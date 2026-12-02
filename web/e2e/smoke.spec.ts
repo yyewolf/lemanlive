@@ -239,3 +239,25 @@ test('the trip panel fits a 375 px screen', async ({ page }) => {
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-375.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('dots below zoom 12, oriented shapes above, with hysteresis', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  const at = async (zoom: number, name: string) => {
+    await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, zoom] as const);
+    await page.waitForTimeout(1500); // tiles and a few frames
+    await page.screenshot({ path: path.join(repo, `cache/screenshots/vehicles-${name}.png`) });
+    return page.evaluate(() => (window as any).__lemanlive.level() as string);
+  };
+  expect(await at(11, 'z11')).toBe('dots');
+  expect(await at(11.9, 'z11.9-dots')).toBe('dots');
+  expect(await at(12.2, 'z12.2')).toBe('shapes');
+  expect(await at(11.9, 'z11.9-shapes')).toBe('shapes'); // within the hysteresis band
+  expect(await at(13, 'z13')).toBe('shapes');
+  expect(await at(15, 'z15')).toBe('models');
+  expect(await at(11.5, 'z11.5')).toBe('dots');
+});

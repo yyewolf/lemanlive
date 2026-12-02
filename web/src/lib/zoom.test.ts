@@ -1,0 +1,24 @@
+import { describe, expect, it } from 'vitest';
+import { levelFor } from './zoom';
+
+describe('levelFor', () => {
+  it('uses thresholds with hysteresis', () => {
+    expect(levelFor(11.9, null)).toBe('dots');
+    expect(levelFor(12, null)).toBe('shapes');
+    expect(levelFor(14, null)).toBe('models');
+    expect(levelFor(11.9, 'shapes')).toBe('shapes'); // within 0.15 below
+    expect(levelFor(11.84, 'shapes')).toBe('dots');
+    expect(levelFor(14.1, 'shapes')).toBe('shapes');
+    expect(levelFor(14.16, 'shapes')).toBe('models');
+  });
+  it('does not flicker around a threshold', () => {
+    expect(levelFor(12.1, 'dots')).toBe('dots');
+    expect(levelFor(12.16, 'dots')).toBe('shapes');
+    expect(levelFor(13.9, 'models')).toBe('models');
+    expect(levelFor(13.84, 'models')).toBe('shapes');
+  });
+  it('can jump several levels', () => {
+    expect(levelFor(16, 'dots')).toBe('models');
+    expect(levelFor(5, 'models')).toBe('dots');
+  });
+});
