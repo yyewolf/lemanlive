@@ -54,8 +54,9 @@ func (s *subscriber) enqueue(ev any) {
 type Hub struct {
 	a *API
 
-	mu   sync.Mutex
-	subs map[*subscriber]struct{}
+	mu      sync.Mutex
+	subs    map[*subscriber]struct{}
+	stopped bool // set when Run ends: new subscribers are refused
 
 	tickMu   sync.Mutex // lastTick and lastRT belong to the ticker loop
 	lastTick int64
@@ -70,6 +71,9 @@ func (h *Hub) add(box index.Box, modes func(gtfs.Mode) bool) *subscriber {
 	s := &subscriber{box: box, modes: modes, ch: make(chan any, subBuffer), done: make(chan struct{})}
 	h.mu.Lock()
 	h.subs[s] = struct{}{}
+	if h.stopped {
+		s.close()
+	}
 	h.mu.Unlock()
 	return s
 }
@@ -143,6 +147,11 @@ func (h *Hub) Run(ctx context.Context, clockTick, tripTick <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
+			// let http.Server.Shutdown finish: end every stream, refuse new ones
+			h.mu.Lock()
+			h.stopped = true
+			h.mu.Unlock()
+			h.closeAll()
 			return
 		case <-clockTick:
 			h.tickClock()

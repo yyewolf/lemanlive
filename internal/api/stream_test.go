@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -344,4 +345,46 @@ func TestStreamClosedOnSnapshotSwap(t *testing.T) {
 			t.Fatal("stream still open after swap")
 		}
 	}
+}
+
+func TestStreamEndsWhenHubStops(t *testing.T) {
+	a := New(loadedStore(t), NoDelays{}, func() time.Time { return at(8, 10) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Hub().Run(ctx, nil, nil); close(done) }()
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+
+	open := func() *http.Response {
+		resp, err := http.Get(srv.URL + "/api/stream?bbox=" + geneva)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp := open()
+	defer resp.Body.Close()
+	waitSubs(t, a.Hub(), 1)
+	cancel()
+	<-done
+
+	ended := make(chan struct{})
+	go func() { io.Copy(io.Discard, resp.Body); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("open stream not closed after hub stopped")
+	}
+	waitSubs(t, a.Hub(), 0)
+
+	late := open() // arrives after shutdown: closed at once
+	defer late.Body.Close()
+	ended = make(chan struct{})
+	go func() { io.Copy(io.Discard, late.Body); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("late subscriber not closed")
+	}
+	waitSubs(t, a.Hub(), 0)
 }
