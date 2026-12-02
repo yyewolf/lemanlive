@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="hand">
+ <node id="1" lat="46.5" lon="6.6" version="1"/>
+ <node id="2" lat="46.5" lon="6.601" version="1"/>
+ <node id="3" lat="46.5" lon="6.602" version="1"/>
+ <node id="4" lat="46.4995" lon="6.6015" version="1"/>
+ <node id="5" lat="46.5005" lon="6.6015" version="1"/>
+ <node id="6" lat="46.501" lon="6.6015" version="1"/>
+ <node id="7" lat="46.51" lon="6.61" version="1"/>
+ <node id="8" lat="46.51" lon="6.611" version="1"/>
+ <node id="9" lat="46.52" lon="6.6" version="1"/>
+ <node id="10" lat="46.52" lon="6.601" version="1"/>
+ <node id="11" lat="46.49" lon="6.6" version="1"/>
+ <node id="12" lat="46.49" lon="6.601" version="1"/>
+ <node id="13" lat="46.49" lon="6.602" version="1"/>
+ <node id="14" lat="46.48" lon="6.6" version="1"/>
+ <node id="15" lat="46.48" lon="6.601" version="1"/>
+ <node id="16" lat="46.48018" lon="6.601" version="1"/>
+ <node id="17" lat="46.48018" lon="6.6" version="1"/>
+ <node id="18" lat="46.47" lon="6.6" version="1"/>
+ <node id="19" lat="46.47" lon="6.601" version="1"/>
+ <node id="20" lat="46.46" lon="6.6" version="1"/>
+ <node id="21" lat="46.46" lon="6.601" version="1"/>
+ <node id="48" lat="46.35" lon="6.6" version="1"/>
+<node id="49" lat="46.35" lon="6.601" version="1"/>
+<node id="30" lat="46.44" lon="6.6" version="1"/>
+ <node id="31" lat="46.44" lon="6.601" version="1"/>
+ <node id="32" lat="46.43" lon="6.6" version="1"/>
+ <node id="33" lat="46.43" lon="6.601" version="1"/>
+ <node id="34" lat="46.42" lon="6.6" version="1"/>
+ <node id="35" lat="46.42" lon="6.601" version="1"/>
+ <node id="36" lat="46.41" lon="6.6" version="1"/>
+ <node id="37" lat="46.41" lon="6.601" version="1"/>
+ <node id="38" lat="46.4" lon="6.6" version="1"/>
+ <node id="39" lat="46.4" lon="6.601" version="1"/>
+ <node id="40" lat="46.39" lon="6.6" version="1"/>
+ <node id="41" lat="46.39" lon="6.601" version="1"/>
+ <node id="42" lat="46.38" lon="6.6" version="1"/>
+ <node id="43" lat="46.38" lon="6.601" version="1"/>
+ <node id="44" lat="46.37" lon="6.6" version="1"/>
+ <node id="45" lat="46.37" lon="6.601" version="1"/>
+ <node id="46" lat="46.36" lon="6.6" version="1"/>
+ <node id="47" lat="46.36" lon="6.601" version="1"/>
+ <way id="100" version="1">
+  <nd ref="1"/>
+  <nd ref="2"/>
+  <nd ref="3"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="101" version="1">
+  <nd ref="4"/>
+  <nd ref="5"/>
+  <nd ref="6"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="102" version="1">
+  <nd ref="7"/>
+  <nd ref="8"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="103" version="1">
+  <nd ref="9"/>
+  <nd ref="10"/>
+  <tag k="railway" v="tram"/>
+ </way>
+ <way id="104" version="1">
+  <nd ref="11"/>
+  <nd ref="12"/>
+  <nd ref="13"/>
+  <tag k="highway" v="primary"/>
+ </way>
+ <way id="105" version="1">
+  <nd ref="14"/>
+  <nd ref="15"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+ </way>
+ <way id="106" version="1">
+  <nd ref="16"/>
+  <nd ref="17"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+ </way>
+ <way id="107" version="1">
+  <nd ref="18"/>
+  <nd ref="19"/>
+  <tag k="highway" v="residential"/>
+ </way>
+ <way id="108" version="1">
+  <nd ref="20"/>
+  <nd ref="21"/>
+  <tag k="railway" v="abandoned"/>
+ </way>
+ <relation id="900" version="1">
+  <member type="way" ref="104" role=""/>
+  <member type="way" ref="105" role=""/>
+  <member type="way" ref="106" role=""/>
+  <tag k="type" v="route"/>
+  <tag k="route" v="bus"/>
+ </relation>
+ <way id="110" version="1">
+  <nd ref="30"/>
+  <nd ref="31"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="-1"/>
+ </way>
+ <way id="111" version="1">
+  <nd ref="32"/>
+  <nd ref="33"/>
+  <tag k="highway" v="primary"/>
+  <tag k="junction" v="roundabout"/>
+ </way>
+ <way id="112" version="1">
+  <nd ref="34"/>
+  <nd ref="35"/>
+  <tag k="highway" v="primary"/>
+  <tag k="junction" v="roundabout"/>
+  <tag k="oneway:bus" v="no"/>
+ </way>
+ <way id="113" version="1">
+  <nd ref="36"/>
+  <nd ref="37"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+  <tag k="oneway:psv" v="no"/>
+ </way>
+ <way id="114" version="1">
+  <nd ref="38"/>
+  <nd ref="39"/>
+  <tag k="highway" v="primary"/>
+  <tag k="junction" v="roundabout"/>
+  <tag k="oneway" v="no"/>
+ </way>
+ <way id="115" version="1">
+  <nd ref="40"/>
+  <nd ref="41"/>
+  <tag k="highway" v="secondary"/>
+ </way>
+ <way id="116" version="1">
+  <nd ref="42"/>
+  <nd ref="43"/>
+  <tag k="highway" v="platform"/>
+ </way>
+ <way id="117" version="1">
+  <nd ref="44"/>
+  <nd ref="45"/>
+  <tag k="highway" v="service"/>
+ </way>
+ <way id="118" version="1">
+  <nd ref="46"/>
+  <nd ref="47"/>
+  <tag k="highway" v="service"/>
+  <tag k="railway" v="rail"/>
+ </way>
+ <way id="119" version="1">
+  <nd ref="48"/>
+  <nd ref="49"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+  <tag k="oneway:bus" v="no"/>
+ </way>
+ <relation id="901" version="1">
+  <member type="way" ref="110" role=""/>
+  <member type="way" ref="111" role=""/>
+  <member type="way" ref="112" role=""/>
+  <member type="way" ref="113" role=""/>
+  <member type="way" ref="114" role=""/>
+  <member type="way" ref="116" role=""/>
+  <member type="way" ref="117" role="platform_entry_only"/>
+  <member type="way" ref="118" role=""/>
+  <member type="way" ref="119" role=""/>
+  <tag k="type" v="route"/>
+  <tag k="route" v="bus"/>
+ </relation>
+ <relation id="902" version="1">
+  <member type="way" ref="115" role=""/>
+  <tag k="type" v="route"/>
+  <tag k="route" v="trolleybus"/>
+ </relation>
+</osm>

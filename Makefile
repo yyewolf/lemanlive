@@ -1,4 +1,4 @@
-.PHONY: test build dev
+.PHONY: test build dev graph
 
 test:
 	go test ./...
@@ -10,3 +10,6 @@ build:
 
 dev:
 	go run -tags timetzdata ./cmd/lemanlive
+
+graph:
+	go run ./cmd/railgraph -o $${LEMANLIVE_GRAPH:-./cache/graph.bin} $(PBF)

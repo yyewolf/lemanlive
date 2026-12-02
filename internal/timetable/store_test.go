@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lemanlive/internal/geo"
+	"lemanlive/internal/railgraph"
 )
 
 var testNow = time.Date(2026, 12, 2, 12, 0, 0, 0, zurich)
@@ -425,5 +428,148 @@ func TestStore_CacheWriteFailureKeepsSnapshot(t *testing.T) {
 	}
 	if msg, _ := s.LastError(); msg == "" {
 		t.Error("cache write failure not recorded in LastError")
+	}
+}
+
+// midRouter returns a leg a, b and a midpoint pushed off the straight line, so
+// path simplification keeps it.
+type midRouter struct{}
+
+func (midRouter) Leg(a, b geo.Point, _ railgraph.Kinds) ([]geo.Point, railgraph.LegResult) {
+	return []geo.Point{a, {(a[0] + b[0]) / 2, (a[1]+b[1])/2 + 0.002}, b}, railgraph.LegRouted
+}
+
+func TestCache_RoundTripKeepsRoutedPathsShared(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	s := NewStore(dir)
+	s.SetRouter(midRouter{}, "g1")
+	if err := s.Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewStore(dir)
+	if err := s2.LoadCache(); err != nil {
+		t.Fatal(err)
+	}
+	snap2 := s2.Snapshot()
+	// find two trips with the same stop sequence (they share one path)
+	a, b := -1, -1
+	for i, tr := range s.Snapshot().Trips {
+		if len(tr.Stops) < 2 || len(tr.Path) != 2*len(tr.Stops)-1 { // skip modes that stay straight
+			continue
+		}
+		for j := i + 1; j < len(s.Snapshot().Trips); j++ {
+			if o := s.Snapshot().Trips[j]; len(o.Path) > 0 && &o.Path[0] == &tr.Path[0] {
+				a, b = i, j
+				break
+			}
+		}
+		if a >= 0 {
+			break
+		}
+	}
+	if a < 0 {
+		t.Fatal("fixture has no two trips sharing a path")
+	}
+	if len(snap2.Trips[a].Path) != 2*len(snap2.Trips[a].Stops)-1 {
+		t.Fatalf("routed path lost: %d points for %d stops", len(snap2.Trips[a].Path), len(snap2.Trips[a].Stops))
+	}
+	if &snap2.Trips[a].Path[0] != &snap2.Trips[b].Path[0] {
+		t.Fatal("shared path duplicated by the cache")
+	}
+}
+
+func TestCache_OldVersionRejected(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "snapshot.gob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := encodeHeaderForTest(f, cacheHeader{Version: 2}); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	s := NewStore(dir)
+	if err := s.LoadCache(); err == nil {
+		t.Fatal("version 2 cache accepted")
+	}
+	if len(s.Snapshot().Trips) != 0 {
+		t.Fatal("snapshot changed")
+	}
+}
+
+// graphIDRun saves a cache under cacheID, then runs a store with storeID and
+// reports whether it rebuilt (the fixture server then holds the feed) and the
+// graph id in the cache afterwards.
+func graphIDRun(t *testing.T, cacheID, storeID string) (rebuilt bool, served int, after string) {
+	t.Helper()
+	srv, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	first := NewStore(dir)
+	if cacheID != "" {
+		first.SetRouter(midRouter{}, cacheID)
+	}
+	if err := first.Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	srv.status.Store(500) // a rebuild would fail and set LastError
+	s := NewStore(dir)
+	if storeID != "" {
+		s.SetRouter(midRouter{}, storeID)
+	}
+	s.now = func() time.Time { return testNow }
+	s.after = func(time.Duration) <-chan time.Time { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, cfgs); close(done) }()
+	waitFor(t, s.Ready)
+	cancel()
+	<-done
+	msg, _ := s.LastError()
+	// a failed rebuild keeps the cached snapshot, which proves it was served
+	return msg != "", len(s.Snapshot().Trips), s.Snapshot().GraphID
+}
+
+func TestStore_RunRebuildsWhenGraphChanges(t *testing.T) {
+	for _, c := range []struct{ name, cache, store string }{
+		{"graph added", "", "g1"},
+		{"graph removed", "g1", ""},
+		{"graph replaced", "g1", "g2"},
+	} {
+		rebuilt, served, _ := graphIDRun(t, c.cache, c.store)
+		if !rebuilt || served == 0 {
+			t.Errorf("%s: rebuilt=%v served=%d", c.name, rebuilt, served)
+		}
+	}
+}
+
+func TestStore_RunSameGraphNoRebuild(t *testing.T) {
+	for _, id := range []string{"", "g1"} {
+		rebuilt, served, after := graphIDRun(t, id, id)
+		if rebuilt || served == 0 || after != id {
+			t.Errorf("id %q: rebuilt=%v served=%d after=%q", id, rebuilt, served, after)
+		}
+	}
+}
+
+func TestStore_GraphChangeRebuildSavesNewID(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	if err := NewStore(dir).Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	s.SetRouter(midRouter{}, "g1")
+	s.now = func() time.Time { return testNow }
+	s.after = func(time.Duration) <-chan time.Time { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, cfgs); close(done) }()
+	waitFor(t, s.Ready)
+	cancel()
+	<-done
+	snap, err := readCache(filepath.Join(dir, "snapshot.gob"))
+	if err != nil || snap.GraphID != "g1" {
+		t.Fatalf("saved cache: err=%v", err)
 	}
 }

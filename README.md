@@ -10,7 +10,7 @@ make test     # Go tests (and frontend tests once web/package.json exists)
 make build    # frontend build, then bin/lemanlive
 ```
 
-The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2 GB of RAM during the nightly rebuild. `/healthz` returns 200 once that start-up load is done.
+The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2.2 GB of RAM during a rebuild with the track graph (measured peak resident size of the whole server); set `GOMEMLIMIT` on smaller hosts. `/healthz` returns 200 once that start-up load is done.
 
 ## Configuration
 
@@ -19,6 +19,7 @@ The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapsh
 | `LEMANLIVE_CACHE` | `./cache` | Downloaded feeds and snapshot cache |
 | `LEMANLIVE_FEEDS` | `./feeds.yaml` | Feed list |
 | `LEMANLIVE_ADDR` | `:8080` | Listen address |
+| `LEMANLIVE_GRAPH` | `./cache/graph.bin` | Track graph from `make graph`; missing means straight lines between stops |
 | `OTD_API_KEY` | none | Real-time API key |
 | `LEMANLIVE_FAKE_NOW` | none | RFC 3339 instant; the real-time store, hub and API clock start there (tests only) |
 
@@ -35,6 +36,38 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
 
+## Track and road geometry
+
+Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Without it they move in straight lines between stops; the server starts and works either way.
+
+Download the extracts (Switzerland is about 553 MB, Rhône-Alpes about 535 MB, which covers the Geneva and Annemasse area):
+
+```
+curl -LO https://download.geofabrik.de/europe/switzerland-latest.osm.pbf
+curl -LO https://download.geofabrik.de/europe/france/rhone-alpes-latest.osm.pbf
+make graph PBF="switzerland-latest.osm.pbf rhone-alpes-latest.osm.pbf"
+```
+
+The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. After `make graph`, restart the server for the new graph to be used; it then re-routes automatically.
+
+Measured with the two extracts above on a 12-core machine:
+
+- Graph build: about 27 s, about 0.8 GB of RAM, a 42 MB file (2.5 million nodes, 4.5 million edges).
+- Graph load at server start: 1 to 2 s.
+- Timetable rebuild of the Swiss feed (about 650,000 trips over three days): 13 to 23 s without the graph and 17 to 33 s with it. Routing every trip takes 6 to 11 s on two workers.
+- Memory: the whole server peaked at 2.1 GiB resident (`VmHWM`) over a start with no snapshot cache, a full routed rebuild and the cache write, with routing on two workers. In the real-feed test the peak heap of a routed rebuild was 256 to 325 MiB above the same rebuild without routing (budget: 800 MiB); the resident growth is larger, about 700 MiB, because the Go runtime keeps freed pages. Before routing was limited to two workers the server peaked at 3.2 GB.
+- Quality: about 98.4 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 93 % of bus legs between Swiss stops follow a road (74 % of all bus legs). Rail routes never turn by more than 120 degrees at a junction and never reverse between two stops; a leg that would need either stays a straight line.
+- Payload: a `/api/trips` response for the Geneva area (`bbox=6.0,46.1,6.4,46.3&zoom=12`, 08:00) is about 760 KB gzipped (1.9 MB raw, 1423 trips, 361 distinct paths), above the 400 KB target.
+
+Use the full France extract (5.1 GB) only once French feeds are added.
+
+The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. It notices that the cached snapshot was routed with a different graph (or none), serves that snapshot at once and re-routes in the background; the new routes appear when that rebuild finishes. Later rebuilds (daily at 03:30 Zurich, or when a feed changes) use the graph too. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
+
+In Docker the graph is expected at `/cache/graph.bin` on the `/cache` volume. The image does not build it; put the file in the volume.
+
 ## Data
 
+
 Data: opentransportdata.swiss
+
+Map data © OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright

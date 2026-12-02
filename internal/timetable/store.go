@@ -18,7 +18,7 @@ import (
 )
 
 // CacheVersion is bumped whenever the snapshot.gob layout changes.
-const CacheVersion = 2
+const CacheVersion = 3
 
 const (
 	rebuildHour, rebuildMinute = 3, 30
@@ -49,6 +49,9 @@ type Store struct {
 	lastErr string
 	lastAt  time.Time
 
+	router  LegRouter // nil: straight lines between stops
+	graphID string    // identifies the graph behind router; "" when none
+
 	now   func() time.Time
 	after func(time.Duration) <-chan time.Time
 }
@@ -62,6 +65,12 @@ func NewStore(cacheDir string) *Store {
 // SetClock replaces the clock used to pick service days and schedule rebuilds
 // (default time.Now). Call it before Run; it is not safe to call concurrently.
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+// SetRouter sets the router that ApplyGeometry uses on each rebuild; nil keeps
+// straight lines. graphID identifies the graph (empty with a nil router); it is
+// saved in the cache so Run can tell that the graph changed since the cache was
+// written. Call it before Run; it is not safe to call concurrently.
+func (s *Store) SetRouter(r LegRouter, graphID string) { s.router, s.graphID = r, graphID }
 
 // Snapshot never returns nil; before the first load it is empty.
 func (s *Store) Snapshot() *Snapshot { return s.cur.Load() }
@@ -142,9 +151,11 @@ func (s *Store) build(ctx context.Context, cfgs []FeedConfig, now time.Time) (*S
 		if err != nil {
 			return nil, fmt.Errorf("build %s: %w", cfg.ID, err)
 		}
+		ApplyGeometry(fd, s.router)
 		feeds = append(feeds, fd)
 	}
 	snap := Assemble(feeds, now)
+	snap.GraphID = s.graphID
 	clear(feeds) // Assemble copied the trips; let the feed data go
 	return snap, nil
 }
@@ -173,6 +184,9 @@ func (s *Store) Run(ctx context.Context, cfgs []FeedConfig) {
 	}
 	now := s.now()
 	if newestDay(s.Snapshot()) < gtfs.DayOf(now, zurich) {
+		s.rebuild(ctx, cfgs)
+	} else if cached := s.Snapshot(); len(cached.Trips) > 0 && cached.GraphID != s.graphID {
+		slog.Info("track graph changed since the cache was written, rebuilding", "was", cached.GraphID, "now", s.graphID)
 		s.rebuild(ctx, cfgs)
 	}
 	s.ready.Store(true)
@@ -247,6 +261,7 @@ type cacheHeader struct {
 	Version                int
 	Built                  time.Time
 	Feeds                  []FeedInfo
+	GraphID                string // graph the paths were routed with; "" for none
 	Stops                  []Stop
 	NLists, NPaths, NTrips int
 }
@@ -307,7 +322,7 @@ func writeCache(path string, snap *Snapshot) (err error) {
 		}
 	}
 
-	h := cacheHeader{CacheVersion, snap.Built, snap.Feeds, snap.Stops, len(lists), len(paths), len(snap.Trips)}
+	h := cacheHeader{CacheVersion, snap.Built, snap.Feeds, snap.GraphID, snap.Stops, len(lists), len(paths), len(snap.Trips)}
 	if err = enc.Encode(h); err != nil {
 		return fmt.Errorf("write snapshot cache: %w", err)
 	}
@@ -404,7 +419,7 @@ func readCache(path string) (snap *Snapshot, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("read snapshot cache: %w", err)
 	}
-	snap = &Snapshot{Built: h.Built, Feeds: h.Feeds, Stops: h.Stops,
+	snap = &Snapshot{Built: h.Built, Feeds: h.Feeds, GraphID: h.GraphID, Stops: h.Stops,
 		Trips: make([]Trip, len(cts)), ByID: make(map[string]int, len(cts))}
 	strs := map[string]string{} // gob allocates every string; share the repeated ones
 	in := func(s string) string {
