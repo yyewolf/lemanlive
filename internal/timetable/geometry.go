@@ -193,8 +193,12 @@ func stopPoint(fd *FeedData, i uint32) geo.Point {
 // routed leg, else the snapped start of its departing routed leg, else its own
 // coordinates. If arrival and departure snaps differ both are in the path and
 // the stop sits at the arrival. Unrouted legs are straight between those points.
-// Before that, trimJoints cuts out-and-back stubs at joints, so a trimmed stop
-// sits at the cut, the point of the kept path nearest its snap.
+// Before that, trimJoints cuts out-and-back stubs at joints, and a trimmed
+// stop sits at the cut. After a straight-joint trim the cut is the kept path's
+// point nearest the other stop's foot, which is the kept point nearest the
+// stop's snap (the snap lay on the removed stub). After a routed-joint trim
+// the cut is where the two legs diverge, also the kept point nearest the snap
+// up to the jointMatch (2 m) tolerance of where divergence is detected.
 // With straight set every leg is unrouted. A routed path that rounds to a
 // single point is rebuilt straight, so stops at distinct rounded coordinates
 // always give at least two points; stops all at one point give one.
@@ -218,7 +222,7 @@ func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal, straight bool) 
 			legPts[i] = l.pts
 		}
 	}
-	trimJoints(legPts, func(i int) geo.Point { return stopPoint(fd, so.stops[i]) })
+	trimJoints(legPts, func(i int) bool { return so.stops[i] == so.stops[i+1] }, func(i int) geo.Point { return stopPoint(fd, so.stops[i]) })
 	routed := func(i int) []geo.Point {
 		if i < 0 || i >= len(legPts) {
 			return nil

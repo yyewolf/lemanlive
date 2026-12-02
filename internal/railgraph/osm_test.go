@@ -193,3 +193,35 @@ func TestFromOSM_TwoSourcesMerge(t *testing.T) {
 		t.Fatalf("nodes %d/%d edges %d/%d", len(g2.Lat), len(g1.Lat), len(g2.To), len(g1.To))
 	}
 }
+
+// Rail kinds are always built two-way (osm.go adds rail edges with OneWay
+// false whatever the oneway tag), so the router's back-heading walk always
+// finds a predecessor on rail. This holds the invariant over the fixture and
+// a tram way tagged oneway=yes.
+func TestFromOSM_RailKindsAlwaysTwoWay(t *testing.T) {
+	p := t.TempDir() + "/oneway-tram.osm"
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6">
+ <node id="1" lat="46.5" lon="6.6" version="1"/>
+ <node id="2" lat="46.5" lon="6.601" version="1"/>
+ <node id="3" lat="46.501" lon="6.602" version="1"/>
+ <way id="1" version="1"><nd ref="1"/><nd ref="2"/><nd ref="3"/><tag k="railway" v="tram"/><tag k="oneway" v="yes"/></way>
+</osm>`
+	if err := os.WriteFile(p, []byte(xml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, srcs := range [][]Source{mini(), {XMLSource(p)}} {
+		g, _ := build(t, srcs)
+		rail := KindRail | KindNarrowGauge | KindLightRail | KindTram | KindSubway | KindFunicular
+		for n := range g.Lat {
+			for e := g.Off[n]; e < g.Off[n+1]; e++ {
+				if k := g.Kind[e] & rail; k != 0 {
+					r, ok := g.edgeBetween(g.To[e], uint32(n))
+					if !ok || g.Kind[r]&rail != k {
+						t.Fatalf("rail edge %d -> %d has no reverse with kinds %b", n, g.To[e], k)
+					}
+				}
+			}
+		}
+	}
+}

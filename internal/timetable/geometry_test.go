@@ -629,3 +629,107 @@ func TestApply_TrimsStubAtStraightJoint(t *testing.T) {
 		t.Fatal("head stub kept", tr.Path)
 	}
 }
+
+// seqTrip routes one trip over stops (by index seq) with the given routed legs
+// (keyed by the leg's first position in seq), with joint trimming on or off,
+// and checks Dist is non-decreasing and at path vertices.
+func seqTrip(t *testing.T, trim bool, stops []geo.Point, seq []uint32, legs map[int][]geo.Point) Trip {
+	t.Helper()
+	trimEnabled = trim
+	defer func() { trimEnabled = true }()
+	fd := feedOf(stops)
+	addTrip(fd, gtfs.ModeRail, "t", seq...)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
+	for i, pts := range legs {
+		f.legs[[2]geo.Point{stops[seq[i]], stops[seq[i+1]]}] = fakeLeg{pts, railgraph.LegRouted}
+	}
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	cum := []float64{0}
+	for i := 1; i < len(tr.Path); i++ {
+		cum = append(cum, cum[i-1]+geo.Haversine(tr.Path[i-1], tr.Path[i]))
+	}
+	for i, s := range tr.Stops {
+		if i > 0 && s.Dist < tr.Stops[i-1].Dist {
+			t.Fatal("Dist decreases", tr.Stops)
+		}
+		found := false
+		for _, c := range cum {
+			found = found || float32(c) == s.Dist
+		}
+		if !found {
+			t.Fatal("Dist not at a vertex", s.Dist, cum)
+		}
+	}
+	return tr
+}
+
+// sameTrip asserts the trip is exactly what it is without trimming.
+func sameTrip(t *testing.T, stops []geo.Point, seq []uint32, legs map[int][]geo.Point) Trip {
+	t.Helper()
+	got, want := seqTrip(t, true, stops, seq, legs), seqTrip(t, false, stops, seq, legs)
+	if !reflect.DeepEqual(got.Path, want.Path) || !reflect.DeepEqual(got.Stops, want.Stops) {
+		t.Fatalf("trimmed:\n%v %v\nuntrimmed:\n%v %v", got.Path, got.Stops, want.Path, want.Stops)
+	}
+	return got
+}
+
+func TestApply_ShortReversalLegKept(t *testing.T) {
+	// A->B 200 m east, B->C 30 m straight back west along the same track
+	stops := []geo.Point{mm(0, 3), mm(200, 3), mm(170, 3)}
+	sameTrip(t, stops, []uint32{0, 1, 2}, map[int][]geo.Point{
+		0: {mm(0, 0), mm(200, 0)}, 1: {mm(200, 0), mm(170, 0)}})
+}
+
+func TestApply_ShortLegWithStraightNeighbourBehindKept(t *testing.T) {
+	// a 30 m routed leg; the straight neighbour's other stop lies behind its start
+	stops := []geo.Point{mm(0, 3), mm(30, 3), mm(-20, 10)}
+	sameTrip(t, stops, []uint32{0, 1, 2}, map[int][]geo.Point{0: {mm(0, 0), mm(30, 0)}})
+}
+
+func TestApply_OverlapThreshold(t *testing.T) {
+	legs := func(back float64) map[int][]geo.Point {
+		return map[int][]geo.Point{
+			0: {mm(0, 0), mm(100, 0), mm(200, 0)},
+			1: {mm(200, 0), mm(200-back, 0), mm(200-back, 100)}}
+	}
+	// 37.5 m back plus the 2 m tolerance: an artefact under 40 m, trimmed
+	stops := []geo.Point{mm(0, 3), mm(200, 3), mm(162.5, 100)}
+	tr := seqTrip(t, true, stops, []uint32{0, 1, 2}, legs(37.5))
+	if x := maxX(tr.Path); x > mm(165, 0)[0] {
+		t.Fatalf("39 m overlap not trimmed: %v", tr.Path)
+	}
+	// 45 m back: a reversal, kept
+	stops = []geo.Point{mm(0, 3), mm(200, 3), mm(155, 100)}
+	sameTrip(t, stops, []uint32{0, 1, 2}, legs(45))
+}
+
+func TestApply_TwoTrimmedJointsAroundShortLeg(t *testing.T) {
+	// B and C both have a 10 m out-and-back; the 40 m leg B->C between them
+	// keeps at least two distinct points and C stays after B
+	stops := []geo.Point{mm(0, 3), mm(100, 3), mm(100, 33), mm(90, 200)}
+	tr := seqTrip(t, true, stops, []uint32{0, 1, 2, 3}, map[int][]geo.Point{
+		0: {mm(0, 0), mm(100, 0)},
+		1: {mm(100, 0), mm(90, 0), mm(90, 30), mm(100, 30)},
+		2: {mm(100, 30), mm(90, 30), mm(90, 200)}})
+	if x := maxX(tr.Path[1:]); x > mm(92, 0)[0] {
+		t.Fatalf("stubs kept: %v", tr.Path)
+	}
+	if d := tr.Stops[2].Dist - tr.Stops[1].Dist; d < 20 {
+		t.Fatal("short leg collapsed", tr.Stops)
+	}
+}
+
+func TestApply_RepeatedStopJointTrimmed(t *testing.T) {
+	// A, B, B, C: the joint is A->B / B->C across the zero-length B->B
+	stops := []geo.Point{mm(0, 3), mm(120, 3), mm(110, 100)}
+	tr := seqTrip(t, true, stops, []uint32{0, 1, 1, 2}, map[int][]geo.Point{
+		0: {mm(0, 0), mm(100, 0), mm(120, 0)},
+		2: {mm(120, 0), mm(110, 0), mm(110, 100)}})
+	if x := maxX(tr.Path); x > mm(111, 0)[0] {
+		t.Fatalf("stub kept: %v", tr.Path)
+	}
+	if tr.Stops[1].Dist != tr.Stops[2].Dist || math.Abs(float64(tr.Stops[1].Dist)-109) > 1.5 {
+		t.Fatal(tr.Stops)
+	}
+}
