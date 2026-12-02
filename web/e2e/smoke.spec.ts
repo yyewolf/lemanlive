@@ -227,6 +227,10 @@ test('tapping a dot opens the trip panel', async ({ page }) => {
   const panel = tripPanel(page);
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('heading', { name: 'S10' })).toBeFocused();
+  // the region is named by its heading, is not busy once loaded, and the loaded title was announced politely
+  await expect(page.getByRole('region', { name: 'S10' })).toBeVisible();
+  await expect(panel).toHaveAttribute('aria-busy', 'false');
+  await expect(panel.getByRole('status')).toHaveText('S10 trip details loaded');
   await expect(panel.getByText('estimated position', { exact: false })).toBeVisible();
   await expect(panel.getByText(/^(Timetable only|On time|\+\d+ min)$/)).toBeVisible();
   await animated(panel);
@@ -835,6 +839,32 @@ test('a pending follow from a link is cancelled by the user taking the map', asy
   await page.waitForTimeout(2500); // fixed on purpose: asserts that nothing changes over time
   expect(await page.evaluate(() => location.hash)).toBe(before);
   await expect(panel.getByRole('button', { name: /follow/i })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('clicking the vehicle a link selected cancels the link\'s pending follow', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  // the detail is slow, so the follow is still pending when the user clicks the selected vehicle
+  await page.route('**/api/trips/*', async (route) => {
+    await new Promise((r) => setTimeout(r, 3000));
+    await route.continue();
+  });
+  await page.goto('about:blank');
+  await page.goto(`${baseURL}/?debug=1#trip=${encodeURIComponent(id)}&follow=1`);
+  await expect
+    .poll(() => page.evaluate((i) => (window as any).__lemanlive.screenPoint(i), id), { timeout: 30_000 })
+    .not.toBeNull();
+  expect(await page.evaluate(() => location.hash)).toContain('follow=1');
+  await settled(page);
+  const p = await page.evaluate((i) => (window as any).__lemanlive.screenPoint(i) as { x: number; y: number }, id);
+  await page.mouse.click(p.x, p.y);
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('follow=');
+  expect(await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('trip'))).toBe(id);
+  await expect(tripPanel(page).getByRole('heading')).not.toHaveText('Trip', { timeout: 10_000 });
+  await expect(tripPanel(page).getByRole('button', { name: /follow/i })).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('a trip restored on load does not take focus; a click does', async ({ page }) => {

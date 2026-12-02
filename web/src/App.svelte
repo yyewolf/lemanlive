@@ -34,6 +34,34 @@
   let forcedSilence = $state(0);
   const lastContact = () => (forcedSilence ? Date.now() - forcedSilence * 1000 : (liveRef?.lastContactAt() ?? 0));
 
+  // The open panel's box, for follow's offset: read when the panel appears, resizes, ends its entrance animation, or the
+  // window resizes, never per frame.
+  const panelBox = {
+    rect: null as DOMRect | null,
+    stop: () => {},
+  };
+  $effect(() => {
+    const el = panelEl;
+    panelBox.stop();
+    if (!el || selectedId === null) {
+      panelBox.rect = null;
+      return;
+    }
+    const read = () => (panelBox.rect = el.getBoundingClientRect());
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    el.addEventListener('animationend', read);
+    window.addEventListener('resize', read);
+    panelBox.stop = () => {
+      ro.disconnect();
+      el.removeEventListener('animationend', read);
+      window.removeEventListener('resize', read);
+      panelBox.stop = () => {};
+    };
+    return () => panelBox.stop();
+  });
+
   // selection and follow changes reach the URL straight away (map moves are throttled in onMount)
   $effect(() => {
     void selectedId;
@@ -127,6 +155,8 @@
       const radius = coarse.matches ? PICK_RADIUS_COARSE : PICK_RADIUS_FINE;
       const id = pickNearest(cands, e.point.x, e.point.y, radius, lastTap);
       lastTap = id ? { id, x: e.point.x, y: e.point.y } : undefined;
+      // a click is the user acting, even on the trip already selected: a link's pending follow is off
+      if (pending.cancel()) writeHashRef();
       select(id);
     });
 
@@ -218,6 +248,13 @@
     // fires hashchange, so writing never loops back into a restore; map moves (every frame while following) are
     // written at most every 500 ms.
     let easing = false;
+    let easeEnd: { done: () => void; timer: ReturnType<typeof setTimeout> } | null = null; // the eased move under way
+    const cancelEaseEnd = () => {
+      if (!easeEnd) return;
+      map.off('moveend', easeEnd.done);
+      clearTimeout(easeEnd.timer);
+      easeEnd = null;
+    };
     const scene = (): Scene => {
       const c = map.getCenter().wrap();
       return {
@@ -245,15 +282,18 @@
         followed = false;
       }
       if (view && sc.view) {
+        cancelEaseEnd(); // a second edit during an ease: the first one's end must not write its view
+        easing = false;
         if (!reduced.matches) {
           easing = true;
           const done = () => {
+            cancelEaseEnd();
             if (!easing) return;
             easing = false;
             writeHash();
           };
+          easeEnd = { done, timer: setTimeout(done, 1000) }; // the timer: in case the move was a no-op and ends without an event
           map.once('moveend', done);
-          setTimeout(done, 1000); // in case the move was a no-op and ends without an event
         }
         map.easeTo({
           center: [sc.view.lon, sc.view.lat],
@@ -304,8 +344,7 @@
         if (followId !== null) {
           // the vehicle is shown at the middle of the map the open panel leaves free (an offset, so the
           // map keeps no padding once follow ends)
-          const rect = panelEl?.getBoundingClientRect() ?? null;
-          const off = followOffset({ w: container.clientWidth, h: container.clientHeight }, rect);
+          const off = followOffset({ w: container.clientWidth, h: container.clientHeight }, panelBox.rect);
           const cmd = follow.frame(
             findVehicle(all, followId),
             () => {
@@ -335,6 +374,8 @@
       selectRef = () => {};
       writeHashRef = () => {};
       window.removeEventListener('hashchange', onHashChange);
+      cancelEaseEnd();
+      panelBox.stop();
       clearInterval(clockTimer);
       views.cancel();
       hashes.cancel();

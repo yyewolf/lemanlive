@@ -29,6 +29,7 @@
   } = $props();
 
   let showEarlier = $state(false);
+  const headingId = $props.id();
   let heading = $state<HTMLHeadingElement>();
   // The panel is keyed on the trip, so it mounts once per selection: move focus to its heading.
   onMount(() => {
@@ -41,9 +42,11 @@
   const firstShown = $derived(model && firstNext >= 0 ? model.stops[firstNext] : undefined);
 </script>
 
-<div class="drawer" bind:this={el} role="region" aria-label="Trip details">
+<div class="drawer" bind:this={el} role="region" aria-labelledby={headingId} aria-busy={!model && phase === 'loading'}>
   <header>
-    <h2 bind:this={heading} tabindex="-1">{model ? model.title : 'Trip'}</h2>
+    <h2 id={headingId} bind:this={heading} tabindex="-1">{model ? model.title : 'Trip'}</h2>
+    <!-- the title arriving after load is announced politely; focus stays where it is -->
+    <p class="sr" role="status" aria-live="polite">{model ? `${model.title} trip details loaded` : ''}</p>
     <div class="actions">
       <button class="follow" aria-pressed={followed} onclick={ontogglefollow}>Follow</button>
       <button class="close" onclick={onclose}>Close</button>

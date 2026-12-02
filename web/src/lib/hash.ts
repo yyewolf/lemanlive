@@ -51,7 +51,9 @@ function parseView(v: string): View | null {
 function parseTrip(v: string): string | null {
   try {
     const id = decodeURIComponent(v);
-    return id === '' || id.length > MAX_TRIP_LENGTH || /[\u0000-\u001f\u007f]/.test(id) ? null : id;
+    // "." and ".." would change the path of /api/trips/<id>
+    if (id === '' || id === '.' || id === '..' || id.length > MAX_TRIP_LENGTH || /[\u0000-\u001f\u007f]/.test(id)) return null;
+    return id;
   } catch {
     return null; // malformed percent-escape
   }

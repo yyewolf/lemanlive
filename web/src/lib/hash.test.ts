@@ -80,6 +80,11 @@ describe('hash', () => {
     expect(parseHash('#trip=a'.repeat(1)).trip).toBe('a');
     expect(parseHash('#trip=a%00b').trip).toBeNull();
     expect(parseHash('#trip=a%0Ab').trip).toBeNull();
+    expect(parseHash('#trip=.').trip).toBeNull();
+    expect(parseHash('#trip=..').trip).toBeNull();
+    expect(parseHash('#trip=%2E%2E').trip).toBeNull();
+    expect(parseHash('#trip=...').trip).toBe('...');
+    expect(parseHash('#trip=..&follow=1').follow).toBe(false);
   });
 
   it('follow needs a trip and is exactly 1', () => {

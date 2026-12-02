@@ -375,6 +375,7 @@ describe('Vehicles at the models level', () => {
     const colors = (id: string) => ((two.get(id)!.data as never) as { attributes: { getColor: { value: Uint8Array } } }).attributes.getColor.value;
     expect(colors('car-railcar-middle')[3]).toBe(128);
     expect(vehicles.drawn()).toMatchObject({ 'car-railcar-head': 1, 'car-railcar-middle': 6, 'car-railcar-tail': 1 });
+    expect(two.get('labels')!.characterSet).toBe('auto'); // "Zürich", "É": the atlas takes the characters the labels use
   });
 
   it('keeps its own copy of the vehicle list: a caller rewriting its array cannot change what is drawn or picked', () => {
