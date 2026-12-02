@@ -8,6 +8,8 @@
     state: phase,
     nowSec,
     live,
+    followed,
+    ontogglefollow,
     onclose,
   }: {
     detail: TripDetail | null;
@@ -16,6 +18,8 @@
     nowSec: number;
     /** real-time delays are being received */
     live: boolean;
+    followed: boolean;
+    ontogglefollow: () => void;
     onclose: () => void;
   } = $props();
 
@@ -33,7 +37,10 @@
 <div class="drawer" role="region" aria-label="Trip details">
   <header>
     <h2 bind:this={heading} tabindex="-1">{model ? model.title : 'Trip'}</h2>
-    <button class="close" onclick={onclose}>Close</button>
+    <div class="actions">
+      <button class="follow" aria-pressed={followed} onclick={ontogglefollow}>{followed ? 'Stop following' : 'Follow'}</button>
+      <button class="close" onclick={onclose}>Close</button>
+    </div>
   </header>
   {#if phase === 'gone'}
     <p class="text">This trip is no longer in the timetable.</p>
@@ -106,6 +113,15 @@
     font-weight: var(--weight-strong);
     line-height: var(--leading-tight);
     overflow-wrap: anywhere;
+  }
+  .actions {
+    flex: none;
+    display: flex;
+  }
+  .follow[aria-pressed='true'] {
+    color: var(--color-ink);
+    font-weight: var(--weight-strong);
+    box-shadow: inset 0 calc(-1 * var(--ring-w)) 0 var(--color-ink);
   }
   button {
     box-sizing: border-box;

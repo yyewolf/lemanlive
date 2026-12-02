@@ -8,6 +8,7 @@
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
   import { Selection } from './lib/selection';
+  import { Follow, FOLLOW_VIEW_THROTTLE_MS } from './lib/follow';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
   import type { FeedStatus } from './lib/api';
@@ -22,6 +23,8 @@
   let detail = $state<TripDetail | null>(null);
   let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
   let nowSec = $state(0);
+  let followed = $state(false);
+  let toggleFollowRef: () => void = () => {};
   let selectRef: (id: string | null) => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
@@ -61,12 +64,29 @@
     const clockTimer = setInterval(() => (nowSec = serverSec()), 5000);
     nowSec = serverSec();
     let lastTap: { id: string; x: number; y: number } | undefined;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const follow = new Follow(() => reduced.matches);
     const select = (id: string | null) => {
       if (id === null) lastTap = undefined;
+      if (id !== follow.following()) follow.stop();
+      followed = follow.following() !== null;
       nowSec = serverSec();
       selection.select(id);
     };
     selectRef = select;
+    toggleFollowRef = () => {
+      if (follow.following()) follow.stop();
+      else if (selectedId !== null) follow.start(selectedId);
+      followed = follow.following() !== null;
+    };
+    // Only the user's own gestures carry an originalEvent; our jumpTo/easeTo calls and the zoom buttons do not.
+    for (const type of ['dragstart', 'zoomstart', 'rotatestart', 'pitchstart', 'movestart', 'wheel'] as const) {
+      map.on(type, (e) => {
+        if (!(e as { originalEvent?: unknown }).originalEvent || !follow.following()) return;
+        follow.userGesture();
+        followed = false;
+      });
+    }
 
     const coarse = window.matchMedia('(pointer: coarse)');
     map.on('click', (e) => {
@@ -112,17 +132,29 @@
       };
     }
 
-    const sendView = () => {
+    const sendViewNow = () => {
       const b = map.getBounds();
       live.setView(
         { minLon: b.getWest(), minLat: b.getSouth(), maxLon: b.getEast(), maxLat: b.getNorth() },
         map.getZoom(),
       );
     };
-    map.on('moveend', sendView);
+    // Following moves the camera every frame: send the view at most once a second then.
+    let lastSent = -Infinity;
+    let viewTimer: ReturnType<typeof setTimeout> | undefined;
+    const sendView = () => {
+      clearTimeout(viewTimer);
+      viewTimer = undefined;
+      lastSent = Date.now();
+      sendViewNow();
+    };
+    map.on('moveend', () => {
+      const wait = follow.following() ? lastSent + FOLLOW_VIEW_THROTTLE_MS - Date.now() : 0;
+      if (wait <= 0) sendView();
+      else viewTimer ??= setTimeout(sendView, wait);
+    });
     sendView();
 
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     let raf = 0;
     let lastDraw = -Infinity;
     const tick = () => {
@@ -130,7 +162,15 @@
       if (!reduced.matches || now - lastDraw >= 1000) {
         lastDraw = now;
         vehicles.setSun(debugNowMs ?? live.serverNowMs(now));
-        vehicles.update(extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now), map.getZoom(), selectedId);
+        const all = extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now);
+        if (follow.following()) {
+          const cmd = follow.frame(all.find((x) => x.id === follow.following()));
+          // never cut short an animation that is not ours (zoom buttons, compass reset)
+          if (cmd?.kind === 'ease') map.easeTo({ center: [cmd.lon, cmd.lat], duration: cmd.ms });
+          else if (cmd && !map.isMoving()) map.jumpTo({ center: [cmd.lon, cmd.lat] });
+          followed = follow.following() !== null;
+        }
+        vehicles.update(all, map.getZoom(), selectedId);
       }
       raf = requestAnimationFrame(tick);
     };
@@ -146,6 +186,7 @@
     return () => {
       selectRef = () => {};
       clearInterval(clockTimer);
+      clearTimeout(viewTimer);
       selection.destroy();
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisible);
@@ -176,6 +217,8 @@
     state={detailState}
     {nowSec}
     live={status === 'live'}
+    {followed}
+    ontogglefollow={() => toggleFollowRef()}
     onclose={() => {
       selectRef(null);
       container.focus();
