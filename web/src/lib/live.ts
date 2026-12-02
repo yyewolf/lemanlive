@@ -50,6 +50,8 @@ const REFETCH_MS = 5 * 60_000;
 const FRAME_GAP_MS = 30_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
+const FETCH_TIMEOUT_MS = 15_000;
+const RETRY_MS = [2_000, 5_000, 15_000, 30_000]; // then 30 s again
 
 /** Level-of-detail band: below 9, 9 up to 11, 11 and above. */
 const band = (zoom: number) => (zoom < 9 ? 0 : zoom < 11 ? 1 : 2);
@@ -81,6 +83,9 @@ export class Live {
   private closeStream: (() => void) | undefined;
   private firstOpen = true;
   private inflight: AbortController | null = null;
+  private queued = false; // a refetch was requested while one was in flight
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private failures = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
 
   constructor(
@@ -114,6 +119,7 @@ export class Live {
 
   destroy(): void {
     clearTimeout(this.debounce);
+    clearTimeout(this.retryTimer);
     this.timers.forEach(clearInterval);
     this.inflight?.abort();
     this.closeStream?.();
@@ -170,24 +176,40 @@ export class Live {
     const view = this.view;
     if (!view) return;
     if (this.inflight) {
-      if (!abort) return;
+      if (!abort) {
+        this.queued = true; // runs once the request in flight is done
+        return;
+      }
       this.inflight.abort();
     }
+    this.queued = false;
+    clearTimeout(this.retryTimer);
     const ctl = new AbortController();
     this.inflight = ctl;
+    const timeout = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+    let ok = false;
     this.transport
       .fetchTrips(view.box, view.zoom, ctl.signal)
       .then((res) => {
-        if (ctl.signal.aborted) return;
+        if (this.inflight !== ctl) return; // superseded
+        ok = true;
         this.fetched = { padded: grow(view.box), zoom: view.zoom };
         this.touch(res.now);
         this.replaceTrips(res.trips);
       })
       .catch(() => {
-        // network trouble: contact stops advancing and the fade/reconnecting logic takes over
+        // network trouble or timeout: handled below
       })
       .finally(() => {
-        if (this.inflight === ctl) this.inflight = null;
+        clearTimeout(timeout);
+        if (this.inflight !== ctl) return;
+        this.inflight = null;
+        if (ok) this.failures = 0;
+        if (this.queued) this.load(false);
+        else if (!ok) {
+          const wait = RETRY_MS[Math.min(this.failures++, RETRY_MS.length - 1)];
+          this.retryTimer = setTimeout(() => this.load(false), wait);
+        }
       });
   }
 

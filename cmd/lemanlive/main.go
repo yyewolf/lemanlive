@@ -66,6 +66,7 @@ func run() error {
 		slog.Warn("fake clock active: LEMANLIVE_FAKE_NOW is for tests only", "start", clock())
 	}
 	store := timetable.NewStore(cacheDir)
+	store.SetClock(clock)
 	rt := realtime.NewStore(store, clock)
 	a := api.New(store, rt, clock)
 	rt.Subscribe(a.Hub().OnChanges)

@@ -59,6 +59,10 @@ func NewStore(cacheDir string) *Store {
 	return s
 }
 
+// SetClock replaces the clock used to pick service days and schedule rebuilds
+// (default time.Now). Call it before Run; it is not safe to call concurrently.
+func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
 // Snapshot never returns nil; before the first load it is empty.
 func (s *Store) Snapshot() *Snapshot { return s.cur.Load() }
 

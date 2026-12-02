@@ -235,4 +235,80 @@ describe('Live', () => {
     expect(v.lon).toBeCloseTo(want.lon, 9);
     expect(v.lon).not.toBeCloseTo(expected(100).lon, 9);
   });
+
+  it('retries a failed fetch after 2 s, 5 s, 15 s, then every 30 s, and resets on success', async () => {
+    let fail = true;
+    tr.fetchTrips.mockImplementation(async () => {
+      tr.fetches.push({ box: view, zoom: 12 });
+      if (fail) throw new Error('offline');
+      return { now: tr.now, trips: tr.trips };
+    });
+    await start();
+    expect(tr.fetches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(tr.fetches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tr.fetches).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(tr.fetches).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(tr.fetches).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(tr.fetches).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(tr.fetches).toHaveLength(6);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(tr.fetches).toHaveLength(7);
+    expect(live.vehicles(Date.now())).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(29_000); // success: no more retries
+    expect(tr.fetches).toHaveLength(7);
+    // a new failure starts again at 2 s
+    fail = true;
+    live.wake();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(tr.fetches).toHaveLength(9);
+  });
+
+  it('cancels a pending retry when a newer request starts', async () => {
+    tr.fetchTrips.mockRejectedValueOnce(new Error('offline'));
+    await start();
+    expect(tr.fetches).toHaveLength(0);
+    live.wake(); // succeeds
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetchTrips).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tr.fetchTrips).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a fetch that times out', async () => {
+    tr.fetchTrips.mockImplementationOnce(
+      (_box, _zoom, signal?: AbortSignal) =>
+        new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+    );
+    await start();
+    expect(tr.fetchTrips).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000 + 2_000);
+    expect(tr.fetchTrips).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs one refetch after the in-flight one when the stream reopens meanwhile', async () => {
+    await start();
+    tr.handlers.open!(); // first open, ignored
+    let release!: () => void;
+    tr.fetchTrips.mockImplementationOnce(
+      () =>
+        new Promise<TripsResponse>((resolve) => {
+          release = () => resolve({ now: tr.now, trips: tr.trips });
+        }),
+    );
+    live.wake(); // in flight
+    await vi.advanceTimersByTimeAsync(0);
+    tr.handlers.open!(); // reopen while in flight
+    tr.handlers.open!();
+    expect(tr.fetchTrips).toHaveBeenCalledTimes(2);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetchTrips).toHaveBeenCalledTimes(3);
+  });
 });

@@ -43,7 +43,7 @@ test.beforeAll(async () => {
       LEMANLIVE_FEEDS: feeds,
       LEMANLIVE_CACHE: path.join(tmp, 'cache'),
       LEMANLIVE_ADDR: `127.0.0.1:${port}`,
-      LEMANLIVE_FAKE_NOW: '2026-12-02T08:10:00+01:00',
+      LEMANLIVE_FAKE_NOW: process.env.E2E_FAKE_NOW ?? '2026-12-02T08:10:00+01:00',
     },
   });
   server.stdout?.on('data', (d) => (serverLog += d));

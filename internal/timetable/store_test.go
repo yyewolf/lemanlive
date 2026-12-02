@@ -379,3 +379,29 @@ func TestStore_RunRetriesFailedDailyRebuild(t *testing.T) {
 		t.Fatal("failed daily rebuild was not retried")
 	}
 }
+
+// A fake clock on 2026-12-05 must select that service day (t_x runs only then),
+// both for the start-up freshness check and for the rebuild.
+func TestStore_SetClockPicksServiceDays(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	s := NewStore(t.TempDir())
+	s.SetClock(func() time.Time { return time.Date(2026, 12, 5, 12, 0, 0, 0, zurich) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, cfgs); close(done) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !s.Ready() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	found := false
+	for _, tr := range s.Snapshot().Trips {
+		if tr.ID == "ch:20261205:t_x" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("t_x on 2026-12-05 not loaded; %d trips", len(s.Snapshot().Trips))
+	}
+}
