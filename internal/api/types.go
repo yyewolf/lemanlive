@@ -68,3 +68,24 @@ type StatusResponse struct {
 	Now   float64      `json:"now"`
 	Feeds []FeedStatus `json:"feeds"`
 }
+
+type DelayEvent struct {
+	ID     string     `json:"id"`
+	Delays [][2]int32 `json:"delays"`
+}
+
+type CancelEvent struct {
+	ID string `json:"id"`
+}
+
+type TripEvent struct {
+	Trip TripDTO `json:"trip"`
+}
+
+type StatusEvent struct {
+	Feeds []FeedStatus `json:"feeds"`
+}
+
+type ClockEvent struct {
+	Now float64 `json:"now"`
+}

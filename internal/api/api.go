@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/danielgtaylor/huma/v2/sse"
 
 	"lemanlive/internal/index"
 	"lemanlive/internal/timetable"
@@ -39,6 +40,7 @@ type API struct {
 	clock  func() time.Time
 	st     atomic.Pointer[state]
 	front  fs.FS
+	hub    *Hub
 }
 
 // New builds the API and keeps its index in step with store snapshots.
@@ -47,13 +49,18 @@ func New(store *timetable.Store, delays Delays, clock func() time.Time) *API {
 	if sub, err := fs.Sub(web.Dist, "dist"); err == nil {
 		a.front = sub
 	}
+	a.hub = newHub(a)
 	store.OnSwap(func(s *timetable.Snapshot) { a.st.Store(&state{s, index.New(s)}) })
+	store.OnSwap(func(*timetable.Snapshot) { a.hub.closeAll() })
 	if a.st.Load() == nil {
 		s := store.Snapshot()
 		a.st.CompareAndSwap(nil, &state{s, index.New(s)})
 	}
 	return a
 }
+
+// Hub returns the hub that fans real-time changes out to stream subscribers.
+func (a *API) Hub() *Hub { return a.hub }
 
 // SetFrontend replaces the filesystem served at "/" (index.html fallback).
 func (a *API) SetFrontend(f fs.FS) { a.front = f }
@@ -72,6 +79,13 @@ func (a *API) Register(api huma.API) {
 		OperationID: "get-status", Method: http.MethodGet, Path: "/api/status",
 		Summary: "Feed and real-time status",
 	}, a.getStatus)
+	sse.Register(api, huma.Operation{
+		OperationID: "stream", Method: http.MethodGet, Path: "/api/stream",
+		Summary: "Server-sent events: delay changes, new trips, status and clock",
+	}, map[string]any{
+		"delay": DelayEvent{}, "cancel": CancelEvent{}, "trip": TripEvent{},
+		"status": StatusEvent{}, "clock": ClockEvent{},
+	}, a.stream)
 	huma.Register(api, huma.Operation{
 		OperationID: "healthz", Method: http.MethodGet, Path: "/healthz",
 		Summary: "Liveness once the start-up load is done",

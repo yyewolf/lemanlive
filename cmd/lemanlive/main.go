@@ -52,7 +52,9 @@ func run() error {
 	store := timetable.NewStore(cacheDir)
 	rt := realtime.NewStore(store, time.Now)
 	a := api.New(store, rt, time.Now)
+	rt.Subscribe(a.Hub().OnChanges)
 	go store.Run(ctx, cfgs)
+	go runHub(ctx, a.Hub())
 	for _, cfg := range cfgs {
 		if cfg.RealtimeURL == "" {
 			continue
@@ -93,6 +95,14 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+// runHub drives the stream hub: clock and status every 15 s, new trips every 60 s.
+func runHub(ctx context.Context, h *api.Hub) {
+	clock, trips := time.NewTicker(15*time.Second), time.NewTicker(time.Minute)
+	defer clock.Stop()
+	defer trips.Stop()
+	h.Run(ctx, clock.C, trips.C)
 }
 
 // config is the process configuration read from the environment. Per-feed

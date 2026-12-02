@@ -11,9 +11,14 @@ const staleAfter = 5 * time.Minute
 
 func (a *API) getStatus(context.Context, *struct{}) (*statusOut, error) {
 	now := a.clock()
+	return &statusOut{StatusResponse{Now: unixSeconds(now), Feeds: a.feedStatuses(now)}}, nil
+}
+
+// feedStatuses is the per-feed status shared by /api/status and the stream.
+func (a *API) feedStatuses(now time.Time) []FeedStatus {
 	st := a.st.Load()
 	errMsg, _ := a.store.LastError()
-	out := StatusResponse{Now: unixSeconds(now), Feeds: []FeedStatus{}}
+	feeds := []FeedStatus{}
 	for _, f := range st.snap.Feeds {
 		fs := FeedStatus{
 			ID: f.ID, Name: f.Name, Attribution: f.Attribution, Version: f.Version,
@@ -30,9 +35,9 @@ func (a *API) getStatus(context.Context, *struct{}) (*statusOut, error) {
 				fs.RealtimeAge = age.Seconds()
 			}
 		}
-		out.Feeds = append(out.Feeds, fs)
+		feeds = append(feeds, fs)
 	}
-	return &statusOut{out}, nil
+	return feeds
 }
 
 func unixSeconds(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
