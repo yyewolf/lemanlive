@@ -295,6 +295,7 @@ func TestIndexFollowsSwap(t *testing.T) {
 
 func TestHandlerFrontendAndGzip(t *testing.T) {
 	a := New(loadedStore(t), NoDelays{}, func() time.Time { return at(8, 10) })
+	a.SetFrontend(fstest.MapFS{}) // independent of any built web/dist
 	srv := a.Handler()
 
 	rr := httptest.NewRecorder()
