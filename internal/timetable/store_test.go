@@ -343,3 +343,39 @@ func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	os.Exit(m.Run())
 }
+
+func TestStore_RunRetriesFailedDailyRebuild(t *testing.T) {
+	srv, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	if err := NewStore(dir).Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	s.now = func() time.Time { return testNow }
+	hourly, daily := make(chan time.Time), make(chan time.Time)
+	s.after = func(d time.Duration) <-chan time.Time {
+		if d == checkEvery {
+			return hourly
+		}
+		return daily
+	}
+	swapped := make(chan struct{}, 8)
+	s.OnSwap(func(*Snapshot) { swapped <- struct{}{} })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, cfgs); close(done) }()
+	defer func() { cancel(); <-done }()
+	<-swapped // cache loaded, fresh: no rebuild
+	waitFor(t, s.Ready)
+
+	srv.status.Store(500)
+	daily <- time.Time{}
+	waitFor(t, func() bool { msg, _ := s.LastError(); return msg != "" })
+	srv.status.Store(0)
+	hourly <- time.Time{} // zip unchanged, but the daily rebuild is owed
+	select {
+	case <-swapped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed daily rebuild was not retried")
+	}
+}

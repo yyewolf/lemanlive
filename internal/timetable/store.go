@@ -177,8 +177,7 @@ func (s *Store) Run(ctx context.Context, cfgs []FeedConfig) {
 		case <-ctx.Done():
 			return
 		case <-daily:
-			s.rebuild(ctx, cfgs)
-			retry = false
+			retry = !s.rebuild(ctx, cfgs)
 			now = s.now()
 			daily = s.after(NextRebuild(now).Sub(now))
 		case <-hourly:
