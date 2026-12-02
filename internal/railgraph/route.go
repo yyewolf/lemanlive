@@ -79,22 +79,36 @@ func (r *Router) getScratch() *scratch {
 		r.free = r.free[:n-1]
 		return s
 	}
-	// Bus searches run on nodes, rail searches on directed edges (see Leg).
-	n := max(len(r.g.Lat), len(r.g.To))
+	// Searches run on directed edges (see Leg).
+	n := len(r.g.To)
 	return &scratch{stamp: make([]uint32, n), dist: make([]float32, n), prev: make([]uint32, n)}
 }
 
+// maxFreeScratch is how many scratches the router keeps between searches: the
+// routing worker cap of the timetable (maxRouteWorkers). Extra ones, from more
+// concurrent callers, are dropped on return.
+const maxFreeScratch = 2
+
 func (r *Router) putScratch(s *scratch) {
 	r.mu.Lock()
-	r.free = append(r.free, s)
+	if len(r.free) < maxFreeScratch {
+		r.free = append(r.free, s)
+	}
 	r.mu.Unlock()
 }
 
 const noPrev = math.MaxUint32
 
 // maxTurn is the sharpest change of heading, in degrees, a rail search takes
-// at a node; turning back is only allowed at a dead end.
-const maxTurn = 120
+// at a node. Both headings are measured over at least headingSpan metres where
+// the track allows: back along the path, and forward along the edge taken and
+// its unbranched continuation. A sub-metre edge inside switch geometry, or a
+// curve drawn as many short edges, then gives the heading of the track, not of
+// one tiny segment.
+const (
+	maxTurn     = 120
+	headingSpan = 10
+)
 
 type heapItem struct {
 	f    float32
@@ -162,6 +176,12 @@ func (s *scratch) pop() heapItem {
 // offset. The penalty only steers the choice; the cut-offs use plain length.
 const snapPenalty = 2
 
+// minLeg is the shortest route between two different stops, in metres: a
+// shorter one means both snapped onto (nearly) one point, which says nothing
+// about the track between them, and the 1e-5 degree path rounding (about 1 m)
+// would collapse it anyway.
+const minLeg = 1
+
 // seed is a search start: the state reached by leaving a source candidate.
 type seed struct {
 	state, from uint32
@@ -172,11 +192,13 @@ type seed struct {
 // Leg returns the path from a to b over edges whose Kind&ks != 0, starting at
 // the projection of a and ending at the projection of b (a and b themselves are
 // not included). Among the candidate snaps it picks the route of least length
-// plus snapPenalty times both stop-to-edge offsets. A route over rail kinds
-// (ks without KindBus) never turns by more than maxTurn degrees at a node and
-// turns back only at a dead end. Consecutive points are
-// never equal: a zero-length leg is the one projected point. On anything but
-// LegRouted, pts is nil and the caller draws a straight line.
+// plus snapPenalty times both stop-to-edge offsets whose plain length is at most
+// 3 x straight. A route over rail kinds (ks without KindBus) never turns by more
+// than maxTurn degrees at a node and never turns back: each leg is searched in
+// both directions from its source, so a real train never reverses inside one.
+// Consecutive points are never equal: a zero-length leg is the one
+// projected point. On anything but LegRouted, pts is nil and the caller draws a
+// straight line.
 func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
 	g := r.g
 	radius := Radius(ks)
@@ -193,10 +215,20 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		return nil, LegNoPath
 	}
 	straight := geo.Haversine(a, b)
+	maxLen := 3 * straight
+	tooLong := false
 
-	// A source and target on the same edge give a candidate without search;
-	// it competes with the search results on the same penalised cost.
-	best, direct, directLen := directLeg(g, srcs, dsts)
+	// A source and target on the same edge (or at the same node) give a
+	// candidate without search; it competes on the same penalised cost.
+	best := float32(math.Inf(1))
+	direct, directCost, directLen := directLeg(g, srcs, dsts, a != b)
+	if direct != nil {
+		if directLen <= maxLen {
+			best = directCost
+		} else {
+			tooLong = true
+		}
+	}
 
 	minSnap := math.Inf(1)
 	for _, d := range dsts {
@@ -207,24 +239,17 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	// |n Q| >= |n b| - d.Dist, so the rest costs at least
 	// |n b| + (snapPenalty-1)*d.Dist >= |n b| + minSnap (snapPenalty >= 2).
 	// Haversine is also consistent (|n b| <= len(n m) + |m b|), so settled
-	// nodes are final.
+	// states are final.
 	h := func(n uint32) float32 {
 		return float32(geo.Haversine(g.Point(n), b) + minSnap)
 	}
 	// Penalties add at most snapPenalty*radius per end, so a partial cost f
 	// above this cannot become a path of plain length 3*straight + 2*radius.
-	bound := 3*straight + 2*radius + 2*snapPenalty*radius
+	bound := maxLen + 2*radius + 2*snapPenalty*radius
 
-	// Rail searches run on directed edges (state e = standing on To[e] having
-	// come along e) so the turn at each node is known; bus searches run on
-	// nodes. Both index the same scratch arrays.
-	turns := ks&KindBus == 0
-	node := func(st uint32) uint32 {
-		if turns {
-			return g.To[st]
-		}
-		return st
-	}
+	// States are directed edges: state e = standing on To[e] having come along
+	// e, so the move at each node is known.
+	rail := ks&KindBus == 0
 
 	s := r.getScratch()
 	defer r.putScratch(s)
@@ -235,32 +260,57 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			return
 		}
 		s.stamp[st], s.dist[st], s.prev[st] = s.gen, cost, prev
-		s.push(heapItem{cost + h(node(st)), st, from})
+		s.push(heapItem{cost + h(g.To[st]), st, from})
 	}
 	var seeds []seed
 	for i, c := range srcs {
-		l := float64(g.Len[c.E])
 		pen := snapPenalty * c.Dist
-		if c.Fwd {
-			st := c.To
-			if turns {
-				st = c.E
+		if c.AtNode { // standing at the node: leave by any permitted edge, any heading
+			for e := g.Off[c.N]; e < g.Off[c.N+1]; e++ {
+				if g.Kind[e]&ks != 0 {
+					seeds = append(seeds, seed{e, c.N, i, float32(float64(g.Len[e]) + pen)})
+				}
 			}
-			seeds = append(seeds, seed{st, c.From, i, float32((1-c.T)*l + pen)})
+			continue
+		}
+		l := float64(g.Len[c.E])
+		if c.Fwd {
+			seeds = append(seeds, seed{c.E, c.From, i, float32((1-c.T)*l + pen)})
 		}
 		if c.Bwd {
-			st := c.From
-			if turns {
-				st, _ = g.edgeBetween(c.To, c.From) // exists: Bwd was read from it
-			}
-			seeds = append(seeds, seed{st, c.To, i, float32(c.T*l + pen)})
+			rev, _ := g.edgeBetween(c.To, c.From) // exists: Bwd was read from it
+			seeds = append(seeds, seed{rev, c.To, i, float32(c.T*l + pen)})
 		}
 	}
 	for _, sd := range seeds {
 		relax(sd.state, sd.cost, noPrev, sd.from)
 	}
-	turnOK := func(p, n, q uint32) bool {
-		return !turns || g.turnOK(p, n, q, ks)
+	// srcOf walks back from a settled state to the seed that started its path.
+	srcOf := func(st uint32) (states []uint32, src int) {
+		for ; ; st = s.prev[st] {
+			states = append(states, st)
+			if s.prev[st] == noPrev {
+				break
+			}
+		}
+		start, srcCost := states[len(states)-1], float32(math.Inf(1))
+		for _, sd := range seeds {
+			if sd.state == start && sd.cost < srcCost {
+				src, srcCost = sd.src, sd.cost
+			}
+		}
+		return states, src
+	}
+	// moveOK says whether the path ending in state st (arrived at n from p) may
+	// continue to q over an edge of length l.
+	moveOK := func(st, p, n, q uint32, l float32) bool {
+		if q == p {
+			return !rail // a bus may turn back anywhere
+		}
+		if !rail {
+			return true
+		}
+		return turnDeg(g.Point(r.behind(s, st, p)), g.Point(n), g.Point(g.ahead(n, q, l, ks))) <= maxTurn
 	}
 
 	bestState, bestDst := uint32(0), -1
@@ -278,34 +328,41 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		if it.f >= best {
 			break
 		}
-		st, n := it.n, node(it.n)
+		st, n := it.n, g.To[it.n]
 		s.stamp[st] = s.gen + 1
 		settled++
-		for j, d := range dsts { // finishing here means entering the target edge from this node
-			l := float64(g.Len[d.E])
-			pen := snapPenalty * d.Dist
-			if d.Fwd && d.From == n && turnOK(it.from, n, d.To) {
-				if c := s.dist[st] + float32(d.T*l+pen); c < best {
-					best, bestState, bestDst = c, st, j
-				}
+		for j, d := range dsts {
+			var along float64
+			switch {
+			case d.AtNode && d.N == n: // arriving at the node by any edge
+			case !d.AtNode && d.Fwd && d.From == n && moveOK(st, it.from, n, d.To, g.Len[d.E]):
+				along = d.T * float64(g.Len[d.E])
+			case !d.AtNode && d.Bwd && d.To == n && moveOK(st, it.from, n, d.From, g.Len[d.E]):
+				along = (1 - d.T) * float64(g.Len[d.E])
+			default:
+				continue
 			}
-			if d.Bwd && d.To == n && turnOK(it.from, n, d.From) {
-				if c := s.dist[st] + float32((1-d.T)*l+pen); c < best {
-					best, bestState, bestDst = c, st, j
-				}
+			c := s.dist[st] + float32(along+snapPenalty*d.Dist)
+			if c >= best {
+				continue
 			}
+			_, src := srcOf(st)
+			plain := float64(c) - snapPenalty*(srcs[src].Dist+d.Dist)
+			if plain > maxLen {
+				tooLong = true // the cut-off is on plain length: keep looking for a shorter one
+				continue
+			}
+			if plain < minLeg && a != b {
+				continue // two different stops on one point: not a route
+			}
+			best, bestState, bestDst = c, st, j
 		}
 		for e := g.Off[n]; e < g.Off[n+1]; e++ {
 			if g.Kind[e]&ks == 0 {
 				continue
 			}
-			m := g.To[e]
-			next := m
-			if turns {
-				next = e
-			}
-			if s.stamp[next] != s.gen+1 && turnOK(it.from, n, m) {
-				relax(next, s.dist[st]+g.Len[e], st, n)
+			if s.stamp[e] != s.gen+1 && moveOK(st, it.from, n, g.To[e], g.Len[e]) {
+				relax(e, s.dist[st]+g.Len[e], st, n)
 			}
 		}
 	}
@@ -313,59 +370,84 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 
 	if bestDst < 0 {
 		switch {
-		case direct != nil && directLen <= 3*straight:
+		case direct != nil && directLen <= maxLen:
 			return direct, LegRouted
-		case direct != nil || boundHit:
+		case tooLong || boundHit:
 			return nil, LegTooLong
 		}
 		return nil, LegNoPath
 	}
 
-	// Walk back from the target state to the seed that started the path.
-	var states []uint32
-	for st := bestState; ; st = s.prev[st] {
-		states = append(states, st)
-		if s.prev[st] == noPrev {
-			break
-		}
-	}
-	start := states[len(states)-1]
-	src, srcCost := -1, float32(math.Inf(1))
-	for _, sd := range seeds {
-		if sd.state == start && sd.cost < srcCost {
-			src, srcCost = sd.src, sd.cost
-		}
-	}
-	plain := float64(best) - snapPenalty*(srcs[src].Dist+dsts[bestDst].Dist)
-	if plain > 3*straight {
-		return nil, LegTooLong
-	}
+	states, src := srcOf(bestState)
 	pts = append(pts, srcs[src].Q)
 	for i := len(states) - 1; i >= 0; i-- {
-		pts = append(pts, g.Point(node(states[i])))
+		pts = append(pts, g.Point(g.To[states[i]]))
 	}
 	pts = append(pts, dsts[bestDst].Q)
 	return dedupePoints(pts), LegRouted
 }
 
-// turnOK reports whether a rail route may go p -> n -> q: a change of heading
-// of at most maxTurn degrees, or straight back (q == p) when n has no other
-// edge of kinds ks (a dead end).
-func (g *Graph) turnOK(p, n, q uint32, ks Kinds) bool {
-	if q == p {
-		for e := g.Off[n]; e < g.Off[n+1]; e++ {
-			if g.Kind[e]&ks != 0 && g.To[e] != p {
-				return false
+// behind returns a node at least headingSpan metres back along the path that
+// ends in state st (whose source node is from), or the farthest one reachable
+// in 16 edges. Every state on the chain is settled, so the chain is final.
+func (r *Router) behind(s *scratch, st, from uint32) uint32 {
+	g := r.g
+	d := g.Len[st]
+	for k := 0; d < headingSpan && k < 16; k++ {
+		prev := s.prev[st]
+		if prev == noPrev {
+			break
+		}
+		// prev ends at from; its own source is the end of the state before it
+		if pp := s.prev[prev]; pp != noPrev {
+			from = g.To[pp]
+		} else {
+			from = g.edgeFrom(prev)
+		}
+		d += g.Len[prev]
+		st = prev
+	}
+	return from
+}
+
+// ahead returns a node at least headingSpan metres on from n along the edge
+// n -> q (of length l) and its continuation while that does not branch, or the
+// farthest one reached in 16 edges or before a branch or a dead end.
+func (g *Graph) ahead(n, q uint32, l float32, ks Kinds) uint32 {
+	prev, cur := n, q
+	for k := 0; l < headingSpan && k < 16; k++ {
+		next, count := uint32(0), 0
+		var nl float32
+		for e := g.Off[cur]; e < g.Off[cur+1]; e++ {
+			if g.Kind[e]&ks != 0 && g.To[e] != prev {
+				next, nl = g.To[e], g.Len[e]
+				count++
 			}
 		}
-		return true
+		if count != 1 {
+			break
+		}
+		prev, cur, l = cur, next, l+nl
 	}
-	a, b, c := g.Point(p), g.Point(n), g.Point(q)
+	return cur
+}
+
+// deadEnd reports whether n has no edge of kinds ks other than back to p.
+func (g *Graph) deadEnd(n, p uint32, ks Kinds) bool {
+	for e := g.Off[n]; e < g.Off[n+1]; e++ {
+		if g.Kind[e]&ks != 0 && g.To[e] != p {
+			return false
+		}
+	}
+	return true
+}
+
+// turnDeg is the change of heading at b in degrees (0 straight on, 180 back).
+func turnDeg(a, b, c geo.Point) float64 {
 	cos := math.Cos(b[1] * math.Pi / 180)
 	x1, y1 := (b[0]-a[0])*cos, b[1]-a[1]
 	x2, y2 := (c[0]-b[0])*cos, c[1]-b[1]
-	turn := math.Abs(math.Atan2(x1*y2-y1*x2, x1*x2+y1*y2)) * 180 / math.Pi
-	return turn <= maxTurn
+	return math.Abs(math.Atan2(x1*y2-y1*x2, x1*x2+y1*y2)) * 180 / math.Pi
 }
 
 // sameComponent drops candidates whose component no candidate on the other
@@ -393,29 +475,49 @@ func sameComponent(g *Graph, srcs, dsts []edgeHit) (s, d []edgeHit) {
 }
 
 // directLeg handles a source and a target on the same edge, reached in a
-// permitted direction without leaving the edge. It returns the cheapest such
-// leg by length plus snap penalties (cost +Inf and nil when there is none) and
-// its plain length. When both stops project to the same point the leg is the
-// single point (never two identical points).
-func directLeg(g *Graph, srcs, dsts []edgeHit) (cost float32, pts []geo.Point, length float64) {
+// permitted direction without leaving the edge, at the same node, or one at a
+// node and the other on an edge leaving (or reaching) that node. It returns
+// the cheapest such leg by length plus snap penalties (nil when there is none)
+// with its cost and plain length. With distinct set (two different stops) a
+// leg under minLeg is no leg: the search and the straight fallback take over.
+// Otherwise a zero-length leg is the single point.
+func directLeg(g *Graph, srcs, dsts []edgeHit, distinct bool) (pts []geo.Point, cost float32, length float64) {
 	best := math.Inf(1)
 	for _, s := range srcs {
 		for _, d := range dsts {
-			if s.E != d.E {
+			l := math.Inf(1)
+			switch {
+			case s.AtNode && d.AtNode:
+				if s.N == d.N {
+					l = 0
+				}
+			case s.AtNode: // leave the node along the target's edge
+				if d.Fwd && d.From == s.N {
+					l = d.T * float64(g.Len[d.E])
+				} else if d.Bwd && d.To == s.N {
+					l = (1 - d.T) * float64(g.Len[d.E])
+				}
+			case d.AtNode: // run along the source's edge to the node
+				if s.Fwd && s.To == d.N {
+					l = (1 - s.T) * float64(g.Len[s.E])
+				} else if s.Bwd && s.From == d.N {
+					l = s.T * float64(g.Len[s.E])
+				}
+			case s.E == d.E && ((s.Fwd && s.T <= d.T) || (s.Bwd && d.T <= s.T)):
+				l = math.Abs(d.T-s.T) * float64(g.Len[s.E])
+			}
+			if math.IsInf(l, 1) || l < minLeg && distinct {
 				continue
 			}
-			if (s.Fwd && s.T <= d.T) || (s.Bwd && d.T <= s.T) {
-				l := math.Abs(d.T-s.T) * float64(g.Len[s.E])
-				if c := l + snapPenalty*(s.Dist+d.Dist); c < best {
-					best, pts, length = c, []geo.Point{s.Q, d.Q}, l
-				}
+			if c := l + snapPenalty*(s.Dist+d.Dist); c < best {
+				best, pts, length = c, []geo.Point{s.Q, d.Q}, l
 			}
 		}
 	}
 	if pts != nil {
 		pts = dedupePoints(pts)
 	}
-	return float32(best), pts, length
+	return pts, float32(best), length
 }
 
 func dedupePoints(pts []geo.Point) []geo.Point {

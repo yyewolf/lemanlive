@@ -199,14 +199,27 @@ func TestLoad_HugeHeaderWithoutDataAllocatesLittle(t *testing.T) {
 	}
 }
 
-func TestNearEdges_OneHitPerJoinedTrackPoint(t *testing.T) {
-	// track A in two edges meeting at the origin, track B 30 m north; the stop
-	// is 3 m from the joint. Both A edges project to the joint: keep one, so B
-	// still gets a slot.
-	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(500, 0), m(-500, 30), m(500, 30)},
-		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {3, 4, KindRail, false}})
-	hits := g.nearEdges(m(0, 3), 150, KindRail, 2)
-	if len(hits) != 2 || math.Abs(hits[0].Dist-3) > 0.1 || math.Abs(hits[1].Dist-27) > 0.1 {
+func TestNearEdges_OneHitPerNode(t *testing.T) {
+	// track A in two edges meeting at the origin; tracks B, C, D 10, 20 and
+	// 30 m north. The stop projects onto the joint: A counts once, as the node.
+	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(500, 0), m(-500, 10), m(500, 10), m(-500, 20), m(500, 20), m(-500, 30), m(500, 30)},
+		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {3, 4, KindRail, false}, {5, 6, KindRail, false}, {7, 8, KindRail, false}})
+	hits := g.nearEdges(m(0, -3), 150, KindRail, 4)
+	if len(hits) != 4 || !hits[0].AtNode || hits[0].N != 1 {
+		t.Fatalf("%+v", hits)
+	}
+	for i, want := range []float64{3, 13, 23, 33} {
+		if math.Abs(hits[i].Dist-want) > 0.1 {
+			t.Fatalf("%d: %+v", i, hits)
+		}
+	}
+}
+
+func TestNearEdges_BridgeCrossingKeepsBoth(t *testing.T) {
+	// two tracks crossing at the origin with no shared node (a bridge)
+	g := mkGraph([]geo.Point{m(-500, 0), m(500, 0), m(0, -500), m(0, 500)},
+		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
+	if hits := g.nearEdges(m(0.2, 0.2), 150, KindRail, 4); len(hits) != 2 || hits[0].AtNode || hits[1].AtNode {
 		t.Fatalf("%+v", hits)
 	}
 }

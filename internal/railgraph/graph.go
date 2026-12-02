@@ -169,11 +169,17 @@ type edgeHit struct {
 	Q        geo.Point // closest point on the edge
 	T        float64   // fraction of From -> To at Q
 	Dist     float64   // metres from the query point to Q
+	// AtNode is set when Q is an end node N of the edge (T is 0 or 1). The
+	// router then treats the hit as the node itself: a route may leave or
+	// reach it by any permitted edge, so one hit stands for all edges there.
+	AtNode bool
+	N      uint32
 }
 
 // nearEdges returns up to limit edges within radius metres of p that allow
-// some kind of ks in at least one direction, nearest first, at most one
-// two-way edge per projected point (within 1 m).
+// some kind of ks in at least one direction, nearest first. Hits projecting
+// onto the same node count once (see edgeHit.AtNode); hits whose projections
+// merely coincide, like tracks crossing on a bridge, are all kept.
 func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []edgeHit {
 	const mPerDeg = 111195.0802
 	dLat := radius / mPerDeg
@@ -194,10 +200,6 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 		}
 		return hits[i].E < hits[j].E
 	})
-	// Adjacent two-way edges meeting near p project to the same node; either
-	// one reaches every route from there at the same cost, so keep the first
-	// and give the slots to other tracks. One-way edges are always kept: the
-	// one leading out of the node is not interchangeable with the one leading in.
 	kept := hits[:0]
 	for _, h := range hits {
 		if len(kept) == limit {
@@ -205,7 +207,7 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 		}
 		dup := false
 		for _, k := range kept {
-			dup = dup || h.Fwd && h.Bwd && k.Fwd && k.Bwd && geo.Haversine(h.Q, k.Q) < 1
+			dup = dup || h.AtNode && k.AtNode && h.N == k.N
 		}
 		if !dup {
 			kept = append(kept, h)
@@ -233,6 +235,12 @@ func (g *Graph) hit(e uint32, p geo.Point, radius float64, ks Kinds) (edgeHit, b
 		return h, false
 	}
 	h.Q, h.T, h.Dist = geo.Project(p, g.Point(from), g.Point(to))
+	switch h.T {
+	case 0:
+		h.AtNode, h.N, h.Q = true, from, g.Point(from)
+	case 1:
+		h.AtNode, h.N, h.Q = true, to, g.Point(to)
+	}
 	return h, h.Dist <= radius
 }
 

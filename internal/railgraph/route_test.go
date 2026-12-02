@@ -282,13 +282,13 @@ func TestLeg_LongLegBounded(t *testing.T) {
 
 func TestLeg_SameProjectedPointIsOnePoint(t *testing.T) {
 	r := NewRouter(lineGraph())
-	// two stops on opposite sides of the line, projecting to the same point
-	pts, res := r.Leg(geo.Point{6.004, 46.50003}, geo.Point{6.004, 46.49997}, KindRail)
-	if res != LegRouted || len(pts) != 1 || geo.Haversine(pts[0], geo.Point{6.004, 46.5}) > 0.5 {
+	// two different stops on opposite sides of the line, projecting to the
+	// same point: a zero-length route is no route
+	if pts, res := r.Leg(geo.Point{6.004, 46.50003}, geo.Point{6.004, 46.49997}, KindRail); res == LegRouted {
 		t.Fatal(res, pts)
 	}
-	// the very same stop twice
-	pts, res = r.Leg(geo.Point{6.004, 46.50003}, geo.Point{6.004, 46.50003}, KindRail)
+	// the very same stop twice: the one projected point
+	pts, res := r.Leg(geo.Point{6.004, 46.50003}, geo.Point{6.004, 46.50003}, KindRail)
 	if res != LegRouted || len(pts) != 1 {
 		t.Fatal(res, pts)
 	}
@@ -484,11 +484,73 @@ func TestLeg_RailAvoidsAcuteTurn(t *testing.T) {
 	}
 }
 
-func TestLeg_RailTurnsBackAtDeadEnd(t *testing.T) {
-	// a dead-end spur continues north from J to D: reverse there, then take the branch
+func TestLeg_RailNeverReversesInsideLeg(t *testing.T) {
+	// a dead-end spur continues north from J to D: the only way onto the branch
+	// is to reverse at D, which a leg never does
 	g := yJunction(KindTram, []geo.Point{m(0, 50)}, [][2]uint32{{1, 3}})
+	if pts, res := NewRouter(g).Leg(yA, yB, KindTram); res == LegRouted {
+		t.Fatal("reversed at the stub", pathLen(pts))
+	}
+	// with the balloon loop as well, the route takes the loop, not the shorter stub
+	loop := []geo.Point{m(0, 20), m(20, 40), m(0, 60), m(-20, 40)}
+	// nodes 3..6 the loop, 7 a stub leaving J to the south-east
+	g = yJunction(KindTram, append(loop, m(40, -20)), [][2]uint32{{1, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 3}, {1, 7}})
 	pts, res := NewRouter(g).Leg(yA, yB, KindTram)
-	if want := 100 + 50 + 50 + 400.0; res != LegRouted || math.Abs(pathLen(pts)-want) > 2 {
+	if want := 100 + 20 + 4*math.Hypot(20, 20) + 20 + 400; res != LegRouted || math.Abs(pathLen(pts)-want) > 3 {
 		t.Fatal(res, pathLen(pts), want)
+	}
+	if minDist(pts, m(40, -20)) < 20 {
+		t.Fatal("entered the stub", pts)
+	}
+}
+
+func TestLeg_SwitchAtStopNodeAllowsAnyHeading(t *testing.T) {
+	// mainline C(0,500) - J(0,0) - A(0,-500), branch J - B(100,500) on the C
+	// side. Node order puts C-J first, so the old one-hit-per-point rule kept
+	// C-J, arriving at J from C, and J -> B was a 169-degree turn.
+	g := mkGraph([]geo.Point{m(0, 500), m(0, 0), m(0, -500), m(100, 500)},
+		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {1, 3, KindTram, false}})
+	a, b := m(-40, 0), m(82, 400) // a projects onto J for all three edges
+	pts, res := NewRouter(g).Leg(a, b, KindTram)
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	if want := geo.Haversine(m(0, 0), m(80, 400)); math.Abs(pathLen(pts)-want) > 3 {
+		t.Fatal(pathLen(pts), want, pts)
+	}
+}
+
+func TestLeg_ShortEdgeHeadings(t *testing.T) {
+	// a straight west-east line with a 0.36 m jog that points back by 124 degrees
+	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(-0.2, 0.3), m(500, 0.3)},
+		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {2, 3, KindTram, false}})
+	if pts, res := NewRouter(g).Leg(m(-300, 3), m(300, 3), KindTram); res != LegRouted || math.Abs(pathLen(pts)-600) > 2 {
+		t.Fatal("jog blocked the straight run", res, pathLen(pts))
+	}
+	// a 150-degree turn split over two 1 m edges (75 degrees at each node)
+	turn := func(deg, d float64) geo.Point {
+		r := deg * math.Pi / 180
+		return geo.Point{d * math.Cos(r), d * math.Sin(r)}
+	}
+	p2, p3 := turn(75, 1), turn(75, 1)
+	p3 = geo.Point{p2[0] + turn(150, 1)[0], p2[1] + turn(150, 1)[1]}
+	p4 := geo.Point{p3[0] + turn(150, 1000)[0], p3[1] + turn(150, 1000)[1]}
+	b := geo.Point{p3[0] + turn(150, 600)[0], p3[1] + turn(150, 600)[1] + 3}
+	g = mkGraph([]geo.Point{m(-600, 0), m(0, 0), m(p2[0], p2[1]), m(p3[0], p3[1]), m(p4[0], p4[1])},
+		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {2, 3, KindTram, false}, {3, 4, KindTram, false}})
+	if pts, res := NewRouter(g).Leg(m(-300, 5), m(b[0], b[1]), KindTram); res == LegRouted {
+		t.Fatal("took the 150-degree turn over short edges", pathLen(pts))
+	}
+}
+
+func TestLeg_CutOffFallsBackToPassingCandidate(t *testing.T) {
+	// straight 10 m. Direct: 10 m on the bottom edge, 20 m off at each end
+	// (penalised 90). Search: a and b sit on nodes N1 and N4 (offset 0) of the
+	// detour N1-N2-N3-N4 (75 m plain, penalised 75) which fails 3 x 10 m.
+	g := mkGraph([]geo.Point{m(-50, 0), m(0, 0), m(-10, -20), m(20, -20), m(10, 0), m(60, 0)},
+		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {3, 4, KindRail, false}, {4, 5, KindRail, false}})
+	pts, res := NewRouter(g).Leg(m(0, 0), m(10, 0), KindRail)
+	if res != LegRouted || math.Abs(pathLen(pts)-10) > 0.5 || math.Abs(pts[0][1]-m(0, -20)[1]) > 1e-6 {
+		t.Fatal(res, pathLen(pts), pts)
 	}
 }
