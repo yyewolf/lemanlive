@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
+import { Labels } from './vehicles';
 import { ageText, Live, statusWord, type Transport } from './live';
 import { distanceAt, effective } from './position';
-import { decodePolyline, makeSampler } from './polyline';
+import { decodePolyline } from './polyline';
+import { makePath, type PathGeom } from './path';
+import { dimsFor, trainLength } from './chain';
 
 // (lat 46.2, lon 6.1) -> (lat 46.2, lon 6.2), about 7.7 km, polyline precision 5.
 const PATH = '_m~xG_lfd@?_pR';
@@ -50,9 +53,12 @@ class FakeTransport implements Transport {
   }
 }
 
+const pose = (g: PathGeom, dist: number) => g.poseAt(dist, { lon: 0, lat: 0, bearing: 0 });
+const geom = () => makePath(decodePolyline(PATH));
+
 const expected = (distSec: number) => {
   const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
-  return makeSampler(decodePolyline(PATH))(distanceAt(effective(sched, undefined), distSec).dist);
+  return pose(geom(), distanceAt(effective(sched, undefined), distSec).dist);
 };
 
 let tr: FakeTransport;
@@ -73,7 +79,46 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('Live and Labels', () => {
+  it('a trip re-added by a stream event is the object the labels hold', async () => {
+    await start();
+    const labels = new Labels();
+    const before = live.vehicles(Date.now());
+    labels.update(before, 14);
+    const first = before[0]; // the array itself is reused by the next call
+    expect(labels.data[0]).toBe(first);
+    tr.handlers.trip!({ trip: trip() }); // same id: Live builds a new Vehicle
+    const after = live.vehicles(Date.now());
+    expect(after[0]).not.toBe(first);
+    expect(labels.update(after, 14)).toBe(true);
+    expect(labels.data[0]).toBe(after[0]);
+  });
+});
+
 describe('Live', () => {
+  it('reuses its result: the same array and the same Vehicle objects on consecutive frames', async () => {
+    tr.trips = [trip(), trip({ id: 'ch:20261202:b' })];
+    await start();
+    const one = live.vehicles(Date.now());
+    const members = [...one];
+    vi.advanceTimersByTime(1000);
+    const two = live.vehicles(Date.now());
+    expect(two).toBe(one);
+    expect(two).toHaveLength(2);
+    expect(two[0]).toBe(members[0]);
+    expect(two[1]).toBe(members[1]);
+  });
+
+  it('makes no vehicle for a path of one point or none, and never draws one at 0,0', async () => {
+    tr.trips = [trip({ id: 'one', path: '_m~xG_lfd@' }), trip({ id: 'none', path: '' }), trip({ id: 'same', path: '_m~xG_lfd@??' })];
+    await start();
+    expect(live.vehicles(Date.now())).toEqual([]);
+    expect(live.has('one')).toBe(false);
+    tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:a' }) });
+    tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:a', path: '_m~xG_lfd@' }) }); // re-added with no usable path
+    expect(live.vehicles(Date.now())).toEqual([]);
+  });
+
   it('places a fetched trip at the sampler position', async () => {
     await start();
     const vs = live.vehicles(Date.now());
@@ -83,6 +128,140 @@ describe('Live', () => {
     expect(vs[0].lat).toBeCloseTo(want.lat, 9);
     expect(vs[0].bearing).toBeCloseTo(want.bearing, 6);
     expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, color: '#ff8c42' });
+  });
+
+  it('drawDist is the same for a trip at its terminus whatever the zoom', async () => {
+    tr.trips = [trip({ category: 'IC' })];
+    tr.now = T0 + 400;
+    vi.setSystemTime(new Date((T0 + 400) * 1000));
+    for (const zoom of [8, 12]) {
+      live = new Live(tr, () => Date.now());
+      live.setView(view, zoom);
+      await vi.advanceTimersByTimeAsync(300);
+      const v = live.vehicles(Date.now())[0];
+      const want = 7000 - trainLength(dimsFor('rail', 'IC')) / 2;
+      expect(v.drawDist).toBeCloseTo(want, 6);
+      expect(v.category).toBe('IC');
+      const p = pose(v.geom, v.drawDist);
+      expect(v.lon).toBeCloseTo(p.lon, 9);
+      expect(v.lat).toBeCloseTo(p.lat, 9);
+      expect(v.bearing).toBeCloseTo(p.bearing, 6);
+      live.destroy();
+    }
+  });
+
+  describe('cusp stop', () => {
+    // north 2224 m to a stop at the cusp, then straight back south 1112 m
+    const enc = (v: number) => {
+      let n = Math.round(v * 1e5) << 1;
+      if (v < 0) n = ~n;
+      let r = '';
+      while (n >= 0x20) {
+        r += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+        n >>= 5;
+      }
+      return r + String.fromCharCode(n + 63);
+    };
+    const pts = [46.2, 46.22, 46.21];
+    const PATH2 = enc(pts[0]) + enc(6.1) + pts.slice(1).map((l, i) => enc(l - pts[i]) + enc(0)).join('');
+    const g = makePath(decodePolyline(PATH2));
+    const cusp = g.folds[0];
+    const L = trainLength(dimsFor('rail', 'IC'));
+
+    it('holds the train on the incoming leg until it leaves, then on the outgoing leg', async () => {
+      expect(g.folds).toHaveLength(1); // a fold with a stop on it: a reversal
+      tr.trips = [
+        trip({
+          category: 'IC',
+          path: PATH2,
+          stops: [[0, 0, 0], [200, 300, cusp], [500, 500, g.length]],
+        }),
+      ];
+      await start();
+      const frame = (at: number) => {
+        // the 300 ms debounce in start() ran before the trips response set the clock offset
+        vi.setSystemTime(new Date((T0 + at) * 1000 + 300));
+        return live.vehicles(Date.now())[0];
+      };
+      let v = frame(250);
+      expect(v.legHi).toBeCloseTo(cusp, 6);
+      expect(v.drawDist).toBeLessThanOrEqual(cusp - L / 2 + 1e-6);
+      v = frame(299.9);
+      expect(v.legHi).toBeCloseTo(cusp, 6);
+      expect(v.drawDist).toBeLessThanOrEqual(cusp - L / 2 + 1e-6);
+      v = frame(300);
+      expect(v.legLo).toBeCloseTo(cusp, 6);
+      expect(v.drawDist).toBeGreaterThanOrEqual(cusp + L / 2 - 1e-6);
+
+      // frame by frame across the dwell and the departure
+      let prev = { ...frame(150) };
+      let jumps = 0;
+      for (let at = 150.1; at <= 400; at += 0.1) {
+        const cur = { ...frame(at) };
+        expect(cur.drawDist).toBeGreaterThanOrEqual(prev.drawDist - 1e-6);
+        const step = cur.drawDist - prev.drawDist;
+        // the whole body still moves under 100 m/s; the single hand-over at departure is the only jump
+        if (step > 100 * 0.1 + 1e-6) {
+          jumps++;
+          expect(step).toBeCloseTo(L, 3);
+        }
+        prev = cur;
+      }
+      expect(jumps).toBe(1);
+    });
+
+    const reversing = async () => {
+      tr.trips = [trip({ category: 'IC', path: PATH2, stops: [[0, 0, 0], [200, 300, cusp], [500, 500, g.length]] })];
+      await start();
+      return (at: number) => {
+        vi.setSystemTime(new Date((T0 + at) * 1000 + 300));
+        return live.vehicles(Date.now())[0];
+      };
+    };
+    /** Midpoints every 0.1 s from `a` to `b`; the largest step either way, and the steps of about L. */
+    const sweep = (frame: (at: number) => { drawDist: number }, a: number, b: number, from?: number) => {
+      // `from`: the midpoint drawn at `a` before an update that arrived at `a`
+      let prev = from ?? frame(a).drawDist;
+      if (from !== undefined) a -= 0.1;
+      let maxStep = 0;
+      let switches = 0;
+      for (let at = a + 0.1; at <= b + 1e-9; at += 0.1) {
+        const cur = frame(at).drawDist;
+        const step = Math.abs(cur - prev);
+        if (Math.abs(step - L) < 1) switches++;
+        else maxStep = Math.max(maxStep, step);
+        prev = cur;
+      }
+      return { maxStep, switches };
+    };
+
+    it('a +60 s delay after leaving the reversal stop does not flip the leg back: no jump either way', async () => {
+      const frame = await reversing();
+      // departed at 300; 50 m out along the outgoing leg a little later
+      let at = 300;
+      while (frame(at).drawDist < cusp + L / 2 + 50 && at < 400) at += 0.1;
+      const before = { ...frame(at) };
+      expect(before.legLo).toBeCloseTo(cusp, 6);
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [60, 60], [60, 60]] });
+      const { maxStep, switches } = sweep(frame, at, 450, before.drawDist);
+      expect(switches).toBe(0);
+      // per 0.1 s: travel under 1.2 m plus the blend sliding back the distance it had made (about 160 m) over 4 s,
+      // eased (at most 1.5 x offset / 4 s)
+      const offset = before.drawDist - cusp;
+      expect(maxStep).toBeLessThan(1.2 + 0.1 * 1.5 * (offset / 4) + 0.1);
+      expect(frame(450).legLo).toBeCloseTo(cusp, 6); // still the outgoing leg after the new departure (360)
+    });
+
+    it('a -60 s update while dwelling at the reversal stop switches the leg once', async () => {
+      const frame = await reversing();
+      sweep(frame, 220, 250);
+      const dwelling = frame(250).drawDist;
+      expect(dwelling).toBeCloseTo(cusp - L / 2, 6);
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: [[0, 0], [-60, -60], [-60, -60]] });
+      const { switches, maxStep } = sweep(frame, 250, 320, dwelling);
+      expect(switches).toBe(1);
+      expect(maxStep).toBeLessThan(10);
+    });
   });
 
   describe('delay updates', () => {
@@ -109,7 +288,7 @@ describe('Live', () => {
       expect(moved).toBeGreaterThan(100);
       const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
       const eff = effective(sched, DELAY);
-      const want = makeSampler(decodePolyline(PATH))(distanceAt(eff, 100 + 6).dist);
+      const want = pose(geom(), distanceAt(eff, 100 + 6).dist);
       expect(prev.lon).toBeCloseTo(want.lon, 6);
       expect(prev.lat).toBeCloseTo(want.lat, 6);
     });
@@ -431,6 +610,45 @@ describe('Live', () => {
     expect(tr.streams.length).toBe(streams);
     expect(tr.streams.every((s) => s.closed)).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('pinned trip', () => {
+  it('survives replaceTrips until unpinned', async () => {
+    await start();
+    expect(live.has('ch:20261202:a')).toBe(true);
+    live.pin('ch:20261202:a');
+    tr.trips = [];
+    live.setView({ ...view, minLon: 5.0 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(live.has('ch:20261202:a')).toBe(true);
+    live.pin(null);
+    live.setView({ ...view, minLon: 4.0 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(live.has('ch:20261202:a')).toBe(false);
+  });
+
+  it('is replaced by the fresh DTO when the refetched list still has it', async () => {
+    await start();
+    live.pin('ch:20261202:a');
+    tr.trips = [trip({ line: 'S9' })];
+    live.setView({ ...view, minLon: 5.0 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(live.vehicles(Date.now()).map((v) => v.line)).toEqual(['S9']);
+  });
+
+  it('is removed by a stream cancel event even while pinned', async () => {
+    await start();
+    live.pin('ch:20261202:a');
+    tr.handlers.cancel!({ id: 'ch:20261202:a' });
+    expect(live.has('ch:20261202:a')).toBe(false);
+  });
+
+  it('adds a trip outside the view and reports server time', () => {
+    expect(live.has('ch:20261202:z')).toBe(false);
+    live.addPinned(trip({ id: 'ch:20261202:z' }));
+    expect(live.has('ch:20261202:z')).toBe(true);
+    expect(live.serverNowMs(1000)).toBe(1000);
   });
 });
 

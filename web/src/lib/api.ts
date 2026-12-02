@@ -11,6 +11,12 @@ export type TripDTO = Omit<Schemas['TripDTO'], 'stops' | 'delays'> & {
   delays?: [number, number][];
 };
 export type TripsResponse = { now: number; trips: TripDTO[] };
+export type TripDetail = Omit<Schemas['TripDetail'], 'stops' | 'delays'> & {
+  /** per stop: arr, dep (s after t0, scheduled), dist (m) */
+  stops: [number, number, number][];
+  /** per stop: arr, dep delay (s) */
+  delays?: [number, number][];
+};
 export type StatusResponse = Schemas['StatusResponse'];
 export type FeedStatus = Schemas['FeedStatus'];
 
@@ -51,6 +57,14 @@ export async function fetchTrips(box: Box, zoom: number, signal?: AbortSignal): 
     signal,
   );
   return { now: res.now, trips: res.trips ?? [] };
+}
+
+/** One trip's detail; null when the server no longer knows it (404). */
+export async function fetchTrip(id: string, signal?: AbortSignal): Promise<TripDetail | null> {
+  const res = await fetch(`/api/trips/${encodeURIComponent(id)}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`trip ${id}: HTTP ${res.status}`);
+  return (await res.json()) as TripDetail;
 }
 
 export function fetchStatus(): Promise<StatusResponse> {

@@ -41,3 +41,23 @@ export function parseHex(hex: string): [number, number, number] {
   if (h.length !== 6 || Number.isNaN(n)) return [255, 255, 255];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
+
+const OPERATOR_COLORS: [RegExp, string][] = [
+  [/SBB|CFF|FFS/, '#eb0000'],
+  [/TPG|Transports publics genevois/i, '#f39200'],
+  [/Léman Express|LEX/i, '#4f2e83'], // livery match not verified
+  [/SNCF|TER/, '#5a6b7b'],
+];
+
+/** The colour of a vehicle's body: the line colour, else the operator's usual livery, else the mode colour. */
+export function bodyColor(trip: { color?: string; mode: string; category: string; operator: string }): string {
+  if (trip.color) return trip.color;
+  for (const [re, hex] of OPERATOR_COLORS) if (re.test(trip.operator)) return hex;
+  return colorFor(trip);
+}
+
+/** Mixes a colour toward white by `amount` (0..1) in sRGB. */
+export function lighten([r, g, b]: [number, number, number], amount: number): [number, number, number] {
+  const mix = (c: number) => Math.round(c + (255 - c) * amount);
+  return [mix(r), mix(g), mix(b)];
+}

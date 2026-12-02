@@ -1,10 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fetchStatus, fetchTrips, openStream } from './lib/api';
-  import { Dots } from './lib/dots';
-  import { Live, type Status } from './lib/live';
+  import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
+  import { Vehicles } from './lib/vehicles';
+  import { Live, type Status, type Vehicle } from './lib/live';
+  import { moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
   import { createMap } from './lib/map';
+  import { DETAIL_REFRESH_MS } from './lib/detail';
+  import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
+  import { Selection, type SelectionState } from './lib/selection';
+  import { Follow, PendingFollow, findVehicle, followOffset, viewSender } from './lib/follow';
+  import { formatHash, parseHash, type Scene } from './lib/hash';
   import StatusLine from './StatusLine.svelte';
+  import TripPanel from './TripPanel.svelte';
   import type { FeedStatus } from './lib/api';
 
   let container: HTMLDivElement;
@@ -13,9 +20,54 @@
   let loadError = $state('');
   let ready = $state(false);
   let liveRef: Live | undefined;
+  let selectedId = $state<string | null>(null);
+  let detail = $state<TripDetail | null>(null);
+  let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
+  let nowSec = $state(0);
+  let followed = $state(false);
+  let focusOnOpen = $state(true);
+  let panelEl = $state<HTMLElement>();
+  let toggleFollowRef: () => void = () => {};
+  let selectRef: (id: string | null) => void = () => {};
+  let writeHashRef: () => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
   const lastContact = () => (forcedSilence ? Date.now() - forcedSilence * 1000 : (liveRef?.lastContactAt() ?? 0));
+
+  // The open panel's box, for follow's offset: read when the panel appears, resizes, ends its entrance animation, or the
+  // window resizes, never per frame.
+  const panelBox = {
+    rect: null as DOMRect | null,
+    stop: () => {},
+  };
+  $effect(() => {
+    const el = panelEl;
+    panelBox.stop();
+    if (!el || selectedId === null) {
+      panelBox.rect = null;
+      return;
+    }
+    const read = () => (panelBox.rect = el.getBoundingClientRect());
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    el.addEventListener('animationend', read);
+    window.addEventListener('resize', read);
+    panelBox.stop = () => {
+      ro.disconnect();
+      el.removeEventListener('animationend', read);
+      window.removeEventListener('resize', read);
+      panelBox.stop = () => {};
+    };
+    return () => panelBox.stop();
+  });
+
+  // selection and follow changes reach the URL straight away (map moves are throttled in onMount)
+  $effect(() => {
+    void selectedId;
+    void followed;
+    writeHashRef();
+  });
 
   onMount(() => {
     const live = new Live({ fetchTrips, openStream }, Date.now);
@@ -32,36 +84,286 @@
       )
       .finally(() => (ready = true));
 
-    const map = createMap(container);
-    const dots = new Dots(map);
+    // A link's view is where the map starts, before any vehicles are asked for.
+    const linked = parseHash(location.hash);
+    const map = createMap(container, linked.view ?? undefined);
+    const vehicles = new Vehicles(map);
+    const cands: Candidate[] = [];
 
-    if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
+    // The panel's trip is pinned so it survives view changes, and refetched every 30 s.
+    const selection = new Selection({
+      fetchTrip,
+      pin: (id) => live.pin(id),
+      onState: (s) => {
+        selectedId = s.id;
+        detail = s.detail;
+        detailState = s.phase;
+        if (s.id !== null && s.id === restoring) onRestored(s);
+      },
+      refreshMs: DETAIL_REFRESH_MS,
+    });
+    const serverSec = () => live.serverNowMs(Date.now()) / 1000;
+    const clockTimer = setInterval(() => (nowSec = serverSec()), 5000);
+    nowSec = serverSec();
+    let lastTap: { id: string; x: number; y: number } | undefined;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const follow = new Follow(() => reduced.matches);
+    // A trip taken from the URL (first load, back/forward, an edited hash), and whether to follow it once it is drawn.
+    let restoring: string | null = null;
+    const pending = new PendingFollow();
+    const onRestored = (s: SelectionState) => {
+      if (s.phase === 'gone') {
+        restoring = null;
+        pending.cancel();
+        select(null); // an old link: leave the app with nothing selected
+      } else if (s.phase === 'ready' && s.detail) {
+        restoring = null;
+        if (!live.has(s.id!)) live.addPinned(s.detail); // not in the view the server sent
+      }
+    };
+    const select = (id: string | null) => {
+      if (id !== restoring) restoring = null;
+      if (id !== selectedId) pending.cancel();
+      focusOnOpen = true;
+      if (id === null) lastTap = undefined;
+      if (id !== follow.following()) follow.stop();
+      followed = follow.following() !== null;
+      nowSec = serverSec();
+      selection.select(id);
+    };
+    selectRef = select;
+    toggleFollowRef = () => {
+      pending.cancel();
+      if (follow.following()) follow.stop();
+      else if (selectedId !== null) follow.start(selectedId);
+      followed = follow.following() !== null;
+    };
+    // Only the user's own gestures carry an originalEvent; our jumpTo/easeTo calls and the zoom buttons do not.
+    for (const type of ['dragstart', 'zoomstart', 'rotatestart', 'pitchstart', 'movestart', 'wheel'] as const) {
+      map.on(type, (e) => {
+        if (!(e as { originalEvent?: unknown }).originalEvent) return;
+        if (pending.cancel()) writeHashRef(); // a link's follow is off once the user takes the map
+        if (!follow.following()) return;
+        follow.userGesture();
+        followed = false;
+      });
+    }
+
+    const coarse = window.matchMedia('(pointer: coarse)');
+    map.on('click', (e) => {
+      cands.length = vehicles.candidates(map, cands);
+      const radius = coarse.matches ? PICK_RADIUS_COARSE : PICK_RADIUS_FINE;
+      const id = pickNearest(cands, e.point.x, e.point.y, radius, lastTap);
+      lastTap = id ? { id, x: e.point.x, y: e.point.y } : undefined;
+      // a click is the user acting, even on the trip already selected: a link's pending follow is off
+      if (pending.cancel()) writeHashRef();
+      select(id);
+    });
+
+    const extra: Vehicle[] = [];
+    const extraSpecs: { spec: SyntheticSpec; t0: number }[] = []; // debug hook: what each injected vehicle was made from
+    const extraPose = { lon: 0, lat: 0, bearing: 0 };
+    const withExtra: Vehicle[] = []; // the frame's vehicles plus the injected ones, reused
+    const frames: number[] = []; // debug hook: rAF timestamps of the last 2 s
+    const stamp = (t: number) => {
+      frames.push(t);
+      while (frames.length && frames[0] < t - 2000) frames.shift();
+      debugRaf = requestAnimationFrame(stamp);
+    };
+    let debugRaf = 0;
+    let debugNowMs: number | null = null; // debug hook: light the scene as of this instant
+    let frozenMs: number | null = null; // debug hook: the vehicles' clock, stopped
+    // Dev server, or a build made with VITE_DEBUG=1 (the e2e build); a production build leaves the hook out entirely.
+    if (import.meta.env.DEV || import.meta.env.VITE_DEBUG === '1') {
+      debugRaf = requestAnimationFrame(stamp);
       (window as unknown as Record<string, unknown>).__lemanlive = {
-        vehicles: () => live.vehicles(Date.now()),
+        // frames per second over the last 2 s of animation frames
+        fps: () => (frames.length < 2 ? 0 : ((frames.length - 1) * 1000) / (frames[frames.length - 1] - frames[0])),
+        frameTimes: () => frames.slice(),
+        setZoom: (z: number) => map.setZoom(z),
+        // resolves once the map has stopped moving with its tiles loaded and two more frames are drawn (e2e waits)
+        settled: () =>
+          new Promise<void>((resolve) => {
+            const frames = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            map.once('idle', frames); // after the next render with no move or tile load pending
+            map.triggerRepaint();
+          }),
+        moving: () => map.isMoving(),
+        drawn: () => vehicles.drawn(),
+        drawnPoint: (id: string) => vehicles.drawnPoint(id),
+        // the vehicles of the last drawn frame (a copy: asking never advances Live or touches its objects)
+        vehicles: () => vehicles.drawnVehicles(),
+        // stop the vehicles' clock where it is (true), or let it run again (false): click targets then hold still
+        freeze: (on: boolean) => (frozenMs = on ? (frozenMs ?? Date.now()) : null),
         status: () => status,
         forceSilence: (seconds: number) => (forcedSilence = seconds),
         zoom: () => map.getZoom(),
+        level: () => vehicles.level(),
+        labels: () => vehicles.labelText(),
+        labelPoints: () => vehicles.labelPoints(),
+        // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
+        // a vehicle on a given path (see lib/debug.ts), standing still or moving at `speed`, to look at bends and liveries
+        inject: (spec: SyntheticSpec) => {
+          const v = syntheticVehicle(spec);
+          const at = extra.findIndex((x) => x.id === v.id);
+          const made = { spec, t0: Date.now() };
+          if (at >= 0) {
+            extra[at] = v; // same id, new object: what Live does when a trip is re-added
+            extraSpecs[at] = made;
+          } else {
+            extra.push(v);
+            extraSpecs.push(made);
+          }
+        },
+        // light the models and headlights as of an instant (ISO string), or back to the clock with null
+        setTime: (iso: string | null) => (debugNowMs = iso === null ? null : Date.parse(iso)),
+        camera: (o: { lon: number; lat: number; zoom: number; pitch?: number; bearing?: number }) =>
+          map.jumpTo({ center: [o.lon, o.lat], zoom: o.zoom, pitch: o.pitch ?? 0, bearing: o.bearing ?? 0 }),
+        jumpTo: (id: string, zoom: number) => {
+          const v = vehicles.drawnVehicles().find((x) => x.id === id);
+          if (v) map.jumpTo({ center: [v.lon, v.lat], zoom });
+        },
+        screenPoint: (id: string) => {
+          // where the last frame drew it (the middle car as models), on screen
+          const d = vehicles.drawnPoint(id);
+          const p = d && map.project([d.lon, d.lat]);
+          return p ? { x: p.x, y: p.y } : null;
+        },
       };
     }
 
-    const sendView = () => {
+    // the map centre for the sun, refreshed whenever the view is sent (no allocation per frame)
+    const centre = { lng: 0, lat: 0 };
+    const sendViewNow = () => {
+      const c = map.getCenter();
+      centre.lng = c.lng;
+      centre.lat = c.lat;
       const b = map.getBounds();
       live.setView(
         { minLon: b.getWest(), minLat: b.getSouth(), maxLon: b.getEast(), maxLat: b.getNorth() },
         map.getZoom(),
       );
     };
-    map.on('moveend', sendView);
-    sendView();
+    // Following moves the camera every frame: send the view at most once a second then.
+    const views = viewSender(sendViewNow, () => follow.following() !== null);
+    map.on('moveend', () => views.moved());
+    views.moved();
 
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    // The URL hash mirrors the view, the selected trip and follow. replaceState neither adds history entries nor
+    // fires hashchange, so writing never loops back into a restore; map moves (every frame while following) are
+    // written at most every 500 ms.
+    let easing = false;
+    let easeEnd: { done: () => void; timer: ReturnType<typeof setTimeout> } | null = null; // the eased move under way
+    const cancelEaseEnd = () => {
+      if (!easeEnd) return;
+      map.off('moveend', easeEnd.done);
+      clearTimeout(easeEnd.timer);
+      easeEnd = null;
+    };
+    const scene = (): Scene => {
+      const c = map.getCenter().wrap();
+      return {
+        // while an eased move from an edited hash is under way the hash already holds where it ends
+        view: easing
+          ? parseHash(location.hash).view
+          : { zoom: map.getZoom(), lat: c.lat, lon: c.lng, bearing: map.getBearing(), pitch: map.getPitch() },
+        trip: selectedId,
+        follow: follow.following() !== null || pending.armed(),
+      };
+    };
+    const writeHash = () => {
+      const h = formatHash(scene());
+      if (h !== location.hash) history.replaceState(history.state, '', location.pathname + location.search + h);
+    };
+    writeHashRef = writeHash;
+    const hashes = viewSender(writeHash, () => true, 500);
+    map.on('moveend', () => hashes.moved());
+
+    // Takes a scene read from the URL; the trip goes through the same path as a click, including "no longer exists".
+    const applyScene = (sc: Scene, view: boolean) => {
+      const want = sc.follow && sc.trip !== null;
+      if (!want || follow.following() !== sc.trip) {
+        follow.stop();
+        followed = false;
+      }
+      if (view && sc.view) {
+        cancelEaseEnd(); // a second edit during an ease: the first one's end must not write its view
+        easing = false;
+        if (!reduced.matches) {
+          easing = true;
+          const done = () => {
+            cancelEaseEnd();
+            if (!easing) return;
+            easing = false;
+            writeHash();
+          };
+          easeEnd = { done, timer: setTimeout(done, 1000) }; // the timer: in case the move was a no-op and ends without an event
+          map.once('moveend', done);
+        }
+        map.easeTo({
+          center: [sc.view.lon, sc.view.lat],
+          zoom: sc.view.zoom,
+          bearing: sc.view.bearing,
+          pitch: sc.view.pitch,
+          duration: reduced.matches ? 0 : 800,
+          animate: !reduced.matches,
+        });
+      }
+      if (sc.trip === null) select(null);
+      else if (sc.trip !== selectedId) {
+        restoring = sc.trip;
+        select(sc.trip);
+      }
+      if (want && follow.following() !== sc.trip) pending.arm(sc.trip!, Date.now());
+      else pending.cancel();
+      writeHash();
+    };
+    const onHashChange = () => applyScene(parseHash(location.hash), true);
+    window.addEventListener('hashchange', onHashChange);
+    applyScene(linked, false); // the map already stands at the linked view
+    if (linked.trip !== null) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
+
     let raf = 0;
     let lastDraw = -Infinity;
     const tick = () => {
-      const now = Date.now();
-      if (!reduced.matches || now - lastDraw >= 1000) {
-        lastDraw = now;
-        dots.update(live.vehicles(now));
+      const wall = Date.now();
+      const now = frozenMs ?? wall;
+      if (!reduced.matches || wall - lastDraw >= 1000) {
+        lastDraw = wall;
+        vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
+        // Live reuses the array it returns; Vehicles.update copies what it keeps
+        let all = live.vehicles(now);
+        if (extra.length) {
+          for (let i = 0; i < extra.length; i++) moveSynthetic(extra[i], extraSpecs[i].spec, (now - extraSpecs[i].t0) / 1000, extraPose);
+          withExtra.length = 0;
+          for (let i = 0; i < all.length; i++) withExtra.push(all[i]);
+          for (let i = 0; i < extra.length; i++) withExtra.push(extra[i]);
+          all = withExtra;
+        }
+        // a restored follow starts once the trip is on screen (its clock may not have synced before)
+        if (pending.armed()) {
+          const id = pending.poll(wall, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));
+          if (id !== null) follow.start(id);
+          else if (!pending.armed()) writeHash(); // expired: follow=1 leaves the URL
+        }
+        const followId = follow.following();
+        if (followId !== null) {
+          // the vehicle is shown at the middle of the map the open panel leaves free (an offset, so the
+          // map keeps no padding once follow ends)
+          const off = followOffset({ w: container.clientWidth, h: container.clientHeight }, panelBox.rect);
+          const cmd = follow.frame(
+            findVehicle(all, followId),
+            () => {
+              const c = map.getContainer();
+              const p = map.unproject([c.clientWidth / 2 + off.x, c.clientHeight / 2 + off.y]);
+              return { lon: p.lng, lat: p.lat };
+            },
+            wall,
+          );
+          if (cmd) map.easeTo({ center: [cmd.lon, cmd.lat], offset: [off.x, off.y], duration: 0, animate: false });
+          followed = follow.following() !== null;
+        }
+        vehicles.update(all, map.getZoom(), selectedId);
       }
       raf = requestAnimationFrame(tick);
     };
@@ -75,24 +377,64 @@
     window.addEventListener('online', onOnline);
 
     return () => {
+      selectRef = () => {};
+      writeHashRef = () => {};
+      window.removeEventListener('hashchange', onHashChange);
+      cancelEaseEnd();
+      panelBox.stop();
+      clearInterval(clockTimer);
+      views.cancel();
+      hashes.cancel();
+      selection.destroy();
       cancelAnimationFrame(raf);
+      cancelAnimationFrame(debugRaf);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
       unsubStatus();
       unsubFeeds();
       live.destroy();
-      dots.destroy(map);
+      vehicles.destroy(map);
       map.remove();
     };
   });
 </script>
 
-<div class="map" bind:this={container} role="region" aria-label="Map of running public transport vehicles"></div>
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && selectedId !== null) {
+      selectRef(null);
+      container.focus();
+    }
+  }}
+/>
+
+<div class="map" bind:this={container} tabindex="-1" role="region" aria-label="Map of running public transport vehicles"></div>
+{#if selectedId !== null}
+  {#key selectedId}
+  <TripPanel
+    {detail}
+    state={detailState}
+    {nowSec}
+    live={status === 'live'}
+    {followed}
+    {focusOnOpen}
+    bind:el={panelEl}
+    ontogglefollow={() => toggleFollowRef()}
+    onclose={() => {
+      selectRef(null);
+      container.focus();
+    }}
+  />
+  {/key}
+{/if}
 <StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} />
 
 <style>
   .map {
     position: fixed;
     inset: 0;
+  }
+  .map:focus {
+    outline: none;
   }
 </style>

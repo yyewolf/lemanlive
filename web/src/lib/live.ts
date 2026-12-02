@@ -1,7 +1,9 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
-import { colorFor } from './palette';
-import { decodePolyline, makeSampler } from './polyline';
-import { distanceAt, ease, effective, type Timing } from './position';
+import { bodyColor, colorFor } from './palette';
+import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
+import { makePath, reversals, type PathGeom, type Pose, type Reversals } from './path';
+import { decodePolyline } from './polyline';
+import { distanceAt, distanceInto, ease, effective, type At, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
 
@@ -12,8 +14,18 @@ export type Vehicle = {
   bearing: number;
   mode: Mode;
   color: string;
+  /** Colour of the 3D body: line colour, else operator livery. */
+  body: string;
   line: string;
   alpha: number;
+  category: string;
+  dims: Dims;
+  geom: PathGeom;
+  /** Distance along `geom` of the vehicle's midpoint, clamped so no car overshoots its leg (or, when the leg is
+   *  shorter than the train, the whole path). */
+  drawDist: number;
+  legLo: number;
+  legHi: number;
 };
 
 export type Status = 'live' | 'timetable' | 'reconnecting';
@@ -66,6 +78,8 @@ const FRAME_GAP_MS = 30_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
 const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
+const MIN_PATH_M = 1; // a shorter path draws no vehicle
+const POSE: Pose = { lon: 0, lat: 0, bearing: 0 };
 const FETCH_TIMEOUT_MS = 15_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000]; // then 30 s again
 
@@ -77,7 +91,11 @@ type Tracked = {
   sched: Timing[];
   eff: Timing[];
   end: number; // effective last arrival, seconds after t0
-  sample: ReturnType<typeof makeSampler>;
+  length: number; // train length, metres
+  /** Where the path reverses: its folds that have a stop within 30 m, each with that stop. */
+  rev: Reversals;
+  /** Per cusp, whether the leg has switched there (see placeOnPath); a re-added trip starts afresh. */
+  latch: Uint8Array;
   vehicle: Vehicle;
   /** Rendering only: metres still to be removed from the position after a timing change. */
   blend?: { offset: number; startMs: number };
@@ -91,6 +109,7 @@ export class Live {
   private feedsStore = new Store<FeedStatus[]>([]);
   private trips = new Map<string, Tracked>();
   private offsetMs = 0;
+  private pinned: string | null = null;
   private lastContact: number;
   private lastFrame: number | null = null;
 
@@ -142,6 +161,25 @@ export class Live {
     return this.lastContact;
   }
 
+  /** The pinned trip survives `replaceTrips` when the server's list no longer has it. */
+  pin(id: string | null): void {
+    this.pinned = id;
+  }
+
+  /** Adds a trip that is not in the view (e.g. one opened from a link). */
+  addPinned(dto: TripDTO): void {
+    this.addTrip(dto);
+  }
+
+  has(id: string): boolean {
+    return this.trips.has(id);
+  }
+
+  /** Server time in ms for a client time. */
+  serverNowMs(nowMs: number): number {
+    return nowMs + this.offsetMs;
+  }
+
   /** Feeds the status line, e.g. from /api/status. */
   setFeeds(feeds: FeedStatus[] | null): void {
     this.feedsStore.set(feeds ?? []);
@@ -160,34 +198,48 @@ export class Live {
     this.closeStream = undefined;
   }
 
-  /** Positions for this frame. The Vehicle objects are reused between calls. */
+  /**
+   * Positions for this frame. Allocation-free: the returned array and the Vehicle objects in it are reused and
+   * rewritten by the next call, so a caller that keeps the list across frames must copy it.
+   */
   vehicles(nowMs: number): Vehicle[] {
     if (this.lastFrame !== null && nowMs - this.lastFrame > FRAME_GAP_MS) this.reload(true);
     this.lastFrame = nowMs;
 
     const silence = nowMs - this.lastContact;
-    const alpha = silence <= SILENCE_MS ? 1 : Math.max(0, 1 - (silence - SILENCE_MS) / FADE_MS);
-    const serverSec = (nowMs + this.offsetMs) / 1000;
-
-    const out: Vehicle[] = [];
-    for (const [id, t] of this.trips) {
-      const at = serverSec - t.t0;
-      if (at > t.end) {
-        this.trips.delete(id);
-        continue;
-      }
-      const d = distanceAt(t.eff, at);
-      if (!d.ok) continue;
-      const p = t.sample(blended(t, d.dist, nowMs));
-      const v = t.vehicle;
-      v.lon = p.lon;
-      v.lat = p.lat;
-      v.bearing = p.bearing;
-      v.alpha = alpha;
-      out.push(v);
-    }
-    return out;
+    this.frameAlpha = silence <= SILENCE_MS ? 1 : Math.max(0, 1 - (silence - SILENCE_MS) / FADE_MS);
+    this.frameSec = (nowMs + this.offsetMs) / 1000;
+    this.frameMs = nowMs;
+    this.out.length = 0;
+    this.trips.forEach(this.place);
+    return this.out;
   }
+
+  private out: Vehicle[] = [];
+  private frameAlpha = 1;
+  private frameSec = 0;
+  private frameMs = 0;
+  private at: At = { dist: 0, ok: false };
+
+  /** One trip of the frame `vehicles` is building (a bound method, so the Map walk allocates nothing). */
+  private place = (t: Tracked, id: string): void => {
+    const at = this.frameSec - t.t0;
+    if (at > t.end) {
+      this.trips.delete(id);
+      return;
+    }
+    const d = distanceInto(t.eff, at, this.at);
+    if (!d.ok) return;
+    const v = t.vehicle;
+    const dist = blended(t, d.dist, this.frameMs);
+    placeOnPath(dist, at, t.rev, t.eff, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
+    v.geom.poseAt(v.drawDist, POSE);
+    v.lon = POSE.lon;
+    v.lat = POSE.lat;
+    v.bearing = POSE.bearing;
+    v.alpha = this.frameAlpha;
+    this.out.push(v);
+  };
 
   private applyView(): void {
     if (this.destroyed) return;
@@ -324,8 +376,10 @@ export class Live {
   }
 
   private replaceTrips(list: TripDTO[]): void {
+    const keep = this.pinned === null ? undefined : this.trips.get(this.pinned);
     this.trips.clear();
     for (const dto of list) this.addTrip(dto);
+    if (keep && this.pinned !== null && !this.trips.has(this.pinned)) this.trips.set(this.pinned, keep);
   }
 
   private addTrip(dto: TripDTO): void {
@@ -333,23 +387,41 @@ export class Live {
       this.trips.delete(dto.id);
       return;
     }
+    const geom = makePath(decodePolyline(dto.path));
+    if (!(geom.length >= MIN_PATH_M)) {
+      // nowhere to draw it (one point, or none): no vehicle; the panel's detail is fetched on its own
+      this.trips.delete(dto.id);
+      return;
+    }
     const sched: Timing[] = dto.stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
     const eff = effective(sched, dto.delays);
+    const rev = reversals(geom.folds, sched.map((s) => s.dist));
+    const mode = dto.mode as Mode;
+    const dims = dimsFor(mode, dto.category);
     this.trips.set(dto.id, {
       t0: dto.t0,
       sched,
       eff,
       end: lastArrival(eff),
-      sample: makeSampler(decodePolyline(dto.path)),
+      length: trainLength(dims),
+      rev,
+      latch: new Uint8Array(rev.at.length),
       vehicle: {
         id: dto.id,
         lon: 0,
         lat: 0,
         bearing: 0,
-        mode: dto.mode as Mode,
+        mode,
         color: colorFor(dto),
+        body: bodyColor(dto),
         line: dto.line,
         alpha: 1,
+        category: dto.category,
+        dims,
+        geom,
+        drawDist: 0,
+        legLo: 0,
+        legHi: 0,
       },
     });
   }

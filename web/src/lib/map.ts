@@ -1,4 +1,5 @@
 import * as maplibregl from 'maplibre-gl';
+import { MAX_PITCH, MAX_ZOOM, type View } from './hash';
 // maplibre-gl 6 loads its worker from a separate file next to the bundle; bundling
 // moves the bundle, so point it at the emitted copy.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -7,14 +8,17 @@ maplibregl.setWorkerUrl(workerUrl);
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
-export function createMap(el: HTMLElement): maplibregl.Map {
+/** `view` (from a link) replaces the default camera; the map is built there, so nothing animates. */
+export function createMap(el: HTMLElement, view?: View): maplibregl.Map {
   const map = new maplibregl.Map({
     container: el,
     style: STYLE_URL,
-    center: [6.19, 46.2],
-    zoom: 11.5,
-    pitch: 50,
-    bearing: -15,
+    center: view ? [view.lon, view.lat] : [6.19, 46.2],
+    zoom: view?.zoom ?? 11.5,
+    pitch: view?.pitch ?? 50,
+    bearing: view?.bearing ?? -15,
+    maxZoom: MAX_ZOOM,
+    maxPitch: MAX_PITCH,
     attributionControl: false,
   });
   map.addControl(new maplibregl.AttributionControl({ compact: false }));

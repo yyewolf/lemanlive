@@ -6,27 +6,48 @@ export function ease(t: number): number {
   return 3 * t * t - 2 * t * t * t;
 }
 
+export type At = { dist: number; ok: boolean };
+
 /**
  * Metres along the path at time now. ok is false before the first dep or after
  * the last arr; dist is then clamped to the first or last stop's dist.
  */
-export function distanceAt(stops: Timing[], now: number): { dist: number; ok: boolean } {
-  if (stops.length === 0) return { dist: 0, ok: false };
-  if (now < stops[0].dep) return { dist: stops[0].dist, ok: false };
+export function distanceAt(stops: Timing[], now: number): At {
+  return distanceInto(stops, now, { dist: 0, ok: false });
+}
+
+/** `distanceAt` written into `out` (no allocation). */
+export function distanceInto(stops: Timing[], now: number, out: At): At {
+  out.ok = false;
+  out.dist = 0;
+  if (stops.length === 0) return out;
+  if (now < stops[0].dep) {
+    out.dist = stops[0].dist;
+    return out;
+  }
   const last = stops[stops.length - 1];
-  if (now > last.arr) return { dist: last.dist, ok: false };
+  if (now > last.arr) {
+    out.dist = last.dist;
+    return out;
+  }
   for (let i = 0; i < stops.length; i++) {
     const s = stops[i];
-    if (now >= s.arr && now <= s.dep) return { dist: s.dist, ok: true };
+    if (now >= s.arr && now <= s.dep) {
+      out.dist = s.dist;
+      out.ok = true;
+      return out;
+    }
     if (i + 1 < stops.length) {
       const next = stops[i + 1];
       if (now > s.dep && now < next.arr) {
         const progress = (now - s.dep) / (next.arr - s.dep);
-        return { dist: s.dist + ease(progress) * (next.dist - s.dist), ok: true };
+        out.dist = s.dist + ease(progress) * (next.dist - s.dist);
+        out.ok = true;
+        return out;
       }
     }
   }
-  return { dist: 0, ok: false };
+  return out;
 }
 
 /**
