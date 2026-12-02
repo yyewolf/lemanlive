@@ -558,3 +558,77 @@ test('night legibility: operator colours side by side after dark', async ({ page
   await page.waitForTimeout(2500);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/light-night-mixed.png') });
 });
+
+test('stale trip in URL opens nothing', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1#map=13.00/46.2000/6.1500/0/0&trip=ch%3A19990101%3Agone&follow=1`);
+  await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  await expect(page.getByRole('region', { name: 'Trip details' })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('trip=');
+  expect(await page.evaluate(() => location.hash)).not.toContain('follow=');
+  expect(await page.evaluate(() => location.search)).toBe('?debug=1');
+  expect(await page.evaluate(() => (window as any).__lemanlive.zoom() as number)).toBeCloseTo(13, 1);
+  expect(await page.evaluate(() => location.hash)).toMatch(/^#map=13\.00\/46\.2000\/6\.15\d\d\/0\/0$/);
+});
+
+test('a link reopens the selected trip', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const point = await page.evaluate(() => {
+    const l = (window as any).__lemanlive;
+    for (const v of l.vehicles()) {
+      const p = l.screenPoint(v.id);
+      if (p && p.x > 60 && p.x < window.innerWidth - 400 && p.y > 60 && p.y < window.innerHeight - 100) return p;
+    }
+    return null;
+  });
+  expect(point).not.toBeNull();
+  await page.mouse.click(point!.x, point!.y);
+  const panel = page.getByRole('region', { name: 'Trip details' });
+  await expect(panel).toBeVisible();
+  const title = await panel.getByRole('heading').innerText();
+  await expect.poll(() => page.evaluate(() => location.hash)).toContain('trip=');
+  const entries = await page.evaluate(() => history.length);
+
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('heading')).toHaveText(title);
+  expect(await page.evaluate(() => history.length)).toBe(entries);
+  expect(await page.evaluate(() => location.search)).toBe('?debug=1');
+
+  // following survives the reload too (it starts once the vehicle is drawn)
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  await panel.getByRole('button', { name: /follow/i }).click();
+  await expect.poll(() => page.evaluate(() => location.hash)).toContain('follow=1');
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('button', { name: /follow/i })).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => location.hash)).toContain('follow=1');
+
+  // closing the panel removes the trip from the URL; back/forward and edits apply
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('trip=');
+});
+
+test('editing the hash moves the map and opens or closes the trip', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  const panel = page.getByRole('region', { name: 'Trip details' });
+
+  await page.evaluate((i) => (location.hash = `#map=15.00/46.2000/6.1900/0/0&trip=${encodeURIComponent(i)}`), id);
+  await expect(panel).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.zoom() as number)).toBeCloseTo(15, 1);
+
+  await page.evaluate(() => (location.hash = '#map=13.00/46.2000/6.1900/0/0&trip=%E0%A4%A')); // malformed: no trip
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.zoom() as number)).toBeCloseTo(13, 1);
+});

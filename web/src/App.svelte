@@ -7,8 +7,9 @@
   import { createMap } from './lib/map';
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
-  import { Selection } from './lib/selection';
+  import { Selection, type SelectionState } from './lib/selection';
   import { Follow, findVehicle, followOffset, viewSender } from './lib/follow';
+  import { formatHash, parseHash, type Scene } from './lib/hash';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
   import type { FeedStatus } from './lib/api';
@@ -27,9 +28,17 @@
   let panelEl = $state<HTMLElement>();
   let toggleFollowRef: () => void = () => {};
   let selectRef: (id: string | null) => void = () => {};
+  let writeHashRef: () => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
   const lastContact = () => (forcedSilence ? Date.now() - forcedSilence * 1000 : (liveRef?.lastContactAt() ?? 0));
+
+  // selection and follow changes reach the URL straight away (map moves are throttled in onMount)
+  $effect(() => {
+    void selectedId;
+    void followed;
+    writeHashRef();
+  });
 
   onMount(() => {
     const live = new Live({ fetchTrips, openStream }, Date.now);
@@ -46,7 +55,9 @@
       )
       .finally(() => (ready = true));
 
-    const map = createMap(container);
+    // A link's view is where the map starts, before any vehicles are asked for.
+    const linked = parseHash(location.hash);
+    const map = createMap(container, linked.view ?? undefined);
     const vehicles = new Vehicles(map);
     const cands: Candidate[] = [];
 
@@ -58,6 +69,7 @@
         selectedId = s.id;
         detail = s.detail;
         detailState = s.phase;
+        if (s.id !== null && s.id === restoring) onRestored(s);
       },
       refreshMs: DETAIL_REFRESH_MS,
     });
@@ -67,7 +79,22 @@
     let lastTap: { id: string; x: number; y: number } | undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const follow = new Follow(() => reduced.matches);
+    // A trip taken from the URL (first load, back/forward, an edited hash), and whether to follow it once it is drawn.
+    let restoring: string | null = null;
+    let wantFollow = false;
+    const onRestored = (s: SelectionState) => {
+      if (s.phase === 'gone') {
+        restoring = null;
+        wantFollow = false;
+        select(null); // an old link: leave the app with nothing selected
+      } else if (s.phase === 'ready' && s.detail) {
+        restoring = null;
+        if (!live.has(s.id!)) live.addPinned(s.detail); // not in the view the server sent
+      }
+    };
     const select = (id: string | null) => {
+      if (id !== restoring) restoring = null;
+      if (id !== selectedId) wantFollow = false;
       if (id === null) lastTap = undefined;
       if (id !== follow.following()) follow.stop();
       followed = follow.following() !== null;
@@ -76,6 +103,7 @@
     };
     selectRef = select;
     toggleFollowRef = () => {
+      wantFollow = false;
       if (follow.following()) follow.stop();
       else if (selectedId !== null) follow.start(selectedId);
       followed = follow.following() !== null;
@@ -84,6 +112,7 @@
     for (const type of ['dragstart', 'zoomstart', 'rotatestart', 'pitchstart', 'movestart', 'wheel'] as const) {
       map.on(type, (e) => {
         if (!(e as { originalEvent?: unknown }).originalEvent || !follow.following()) return;
+        wantFollow = false;
         follow.userGesture();
         followed = false;
       });
@@ -150,6 +179,54 @@
     map.on('moveend', () => views.moved());
     views.moved();
 
+    // The URL hash mirrors the view, the selected trip and follow. replaceState neither adds history entries nor
+    // fires hashchange, so writing never loops back into a restore; map moves (every frame while following) are
+    // written at most every 500 ms.
+    const scene = (): Scene => {
+      const c = map.getCenter().wrap();
+      return {
+        view: { zoom: map.getZoom(), lat: c.lat, lon: c.lng, bearing: map.getBearing(), pitch: map.getPitch() },
+        trip: selectedId,
+        follow: follow.following() !== null || wantFollow,
+      };
+    };
+    const writeHash = () => {
+      const h = formatHash(scene());
+      if (h !== location.hash) history.replaceState(history.state, '', location.pathname + location.search + h);
+    };
+    writeHashRef = writeHash;
+    const hashes = viewSender(writeHash, () => true, 500);
+    map.on('moveend', () => hashes.moved());
+
+    // Takes a scene read from the URL; the trip goes through the same path as a click, including "no longer exists".
+    const applyScene = (sc: Scene, view: boolean) => {
+      const want = sc.follow && sc.trip !== null;
+      if (!want || follow.following() !== sc.trip) {
+        follow.stop();
+        followed = false;
+      }
+      if (view && sc.view) {
+        map.easeTo({
+          center: [sc.view.lon, sc.view.lat],
+          zoom: sc.view.zoom,
+          bearing: sc.view.bearing,
+          pitch: sc.view.pitch,
+          duration: reduced.matches ? 0 : 800,
+          animate: !reduced.matches,
+        });
+      }
+      if (sc.trip === null) select(null);
+      else if (sc.trip !== selectedId) {
+        restoring = sc.trip;
+        select(sc.trip);
+      }
+      wantFollow = want && follow.following() !== sc.trip;
+      writeHash();
+    };
+    const onHashChange = () => applyScene(parseHash(location.hash), true);
+    window.addEventListener('hashchange', onHashChange);
+    applyScene(linked, false); // the map already stands at the linked view
+
     let raf = 0;
     let lastDraw = -Infinity;
     const tick = () => {
@@ -158,6 +235,11 @@
         lastDraw = now;
         vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
         const all = extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now);
+        // a restored follow starts once the trip is on screen (its clock may not have synced before)
+        if (wantFollow && selectedId !== null && detailState === 'ready' && findVehicle(all, selectedId)) {
+          wantFollow = false;
+          follow.start(selectedId);
+        }
         const followId = follow.following();
         if (followId !== null) {
           // the vehicle is shown at the middle of the map the open panel leaves free (an offset, so the
@@ -191,8 +273,11 @@
 
     return () => {
       selectRef = () => {};
+      writeHashRef = () => {};
+      window.removeEventListener('hashchange', onHashChange);
       clearInterval(clockTimer);
       views.cancel();
+      hashes.cancel();
       selection.destroy();
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisible);
