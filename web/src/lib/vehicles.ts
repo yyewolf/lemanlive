@@ -1,9 +1,13 @@
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { IconLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
+import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
-import { parseHex, radiusFor } from './palette';
+import type { Pose } from './path';
+import { carDistances, trainLength } from './chain';
+import { bodyBoost, bodyMesh, glassMesh, kindFor, KINDS, yawFor, type Kind, type Mesh } from './meshes';
+import { lighten, parseHex, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
 
 const GLOW_SCALE = 2.5;
@@ -99,6 +103,76 @@ export class VehicleBuffers {
   }
 }
 
+const SELECTED_LIGHTEN = 0.25;
+const GLASS: [number, number, number, number] = [22, 28, 38, 255];
+/** Length (metres) the unit-length mesh of each kind is shaped for; the instance scale stretches it to the real car. */
+const NOMINAL: Record<Kind, number> = { railcar: 24, tramcar: 14, bus: 12, boat: 48, small: 12 };
+const MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 24, specularColor: [40, 40, 40] as [number, number, number] };
+
+/** Per-car attributes of one kind of vehicle: each car sits on its own point of the path and lies along its chord. */
+export class CarBuffers {
+  count = 0;
+  owner = new Uint32Array(0); // index of the car's vehicle in the list passed to fill
+  positions = new Float64Array(0);
+  orientations = new Float32Array(0); // pitch, yaw, roll in degrees
+  lengths = new Float32Array(0); // metres, shrunk with the train when a leg is short
+  colors = new Uint8Array(0);
+  private dist = new Float64Array(16);
+  private front: Pose = { lon: 0, lat: 0, bearing: 0 };
+  private rear: Pose = { lon: 0, lat: 0, bearing: 0 };
+
+  /** Writes the cars of the vehicles of `kind`; `selected` lightens that vehicle's body. */
+  fill(vs: Vehicle[], kind: Kind, selected: string | null = null): void {
+    let need = 0;
+    for (const v of vs) if (kindFor(v.mode) === kind) need += v.dims.cars;
+    if (need > this.owner.length) {
+      let cap = Math.max(64, this.owner.length);
+      while (cap < need) cap *= 2;
+      this.owner = new Uint32Array(cap);
+      this.positions = new Float64Array(cap * 3);
+      this.orientations = new Float32Array(cap * 3);
+      this.lengths = new Float32Array(cap);
+      this.colors = new Uint8Array(cap * 4);
+    }
+    let n = 0;
+    for (let vi = 0; vi < vs.length; vi++) {
+      const v = vs[vi];
+      if (kindFor(v.mode) !== kind) continue;
+      const { dims } = v;
+      if (this.dist.length < dims.cars) this.dist = new Float64Array(dims.cars);
+      const cars = carDistances(v.drawDist, v.legLo, v.legHi, dims, this.dist);
+      const full = trainLength(dims);
+      const k = v.legHi - v.legLo < full ? (v.legHi - v.legLo) / full : 1;
+      const length = dims.carLength * k;
+      let c = rgb(v.body);
+      if (v.id === selected) c = lighten(c, SELECTED_LIGHTEN);
+      for (let i = 0; i < cars; i++, n++) {
+        v.geom.poseAt(this.dist[i] + length / 2, this.front);
+        v.geom.poseAt(this.dist[i] - length / 2, this.rear);
+        const mx = (this.front.lon + this.rear.lon) / 2;
+        const my = (this.front.lat + this.rear.lat) / 2;
+        const dx = (this.front.lon - this.rear.lon) * Math.cos((my * Math.PI) / 180);
+        const dy = this.front.lat - this.rear.lat;
+        // the chord of the car's two ends; a car too short to have one keeps the path's heading
+        const bearing = Math.hypot(dx, dy) > 1e-12 ? ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 : this.front.bearing;
+        this.owner[n] = vi;
+        this.positions[n * 3] = mx;
+        this.positions[n * 3 + 1] = my;
+        this.positions[n * 3 + 2] = 0;
+        this.orientations[n * 3] = 0;
+        this.orientations[n * 3 + 1] = yawFor(bearing);
+        this.orientations[n * 3 + 2] = 0;
+        this.lengths[n] = length;
+        this.colors[n * 4] = c[0];
+        this.colors[n * 4 + 1] = c[1];
+        this.colors[n * 4 + 2] = c[2];
+        this.colors[n * 4 + 3] = Math.round(v.alpha * 255);
+      }
+    }
+    this.count = n;
+  }
+}
+
 type Target = number[];
 
 /** Draws vehicles on top of the map with deck.gl: glowing dots, then oriented shapes with line numbers. */
@@ -115,6 +189,8 @@ export class Vehicles {
   private paper: [number, number, number] = tokenColor('--color-paper', [27, 30, 36]);
   private ringFor: Vehicle | undefined;
   private ringData: Vehicle[] = [];
+  private cars = new Map<Kind, CarBuffers>(KINDS.map((k) => [k, new CarBuffers()]));
+  private meshes = new Map<Kind, { body: Mesh; glass: Mesh }>();
 
   constructor(map: MapLibreMap) {
     map.addControl(this.overlay);
@@ -136,13 +212,17 @@ export class Vehicles {
       this.ringData = sel ? [sel] : []; // Vehicle objects are reused, so the array only changes with the selection
     }
     const inkRing: [number, number, number, number] = [...this.ink, 255];
-    const ringRadius = (v: Vehicle) => (this.lvl === 'dots' ? radiusFor(v.mode) : lengthFor(v.mode) / 2) + 3;
+    const models = this.lvl === 'models';
+    const ringRadius = (v: Vehicle) =>
+      models ? trainLength(v.dims) / 2 + 4 : (this.lvl === 'dots' ? radiusFor(v.mode) : lengthFor(v.mode) / 2) + 3;
     const ring = new ScatterplotLayer<Vehicle>({
       id: 'selected',
       data: this.ringData,
       pickable: false,
-      radiusUnits: 'pixels',
+      radiusUnits: models ? 'meters' : 'pixels',
+      radiusMinPixels: models ? 14 : 0,
       billboard: true,
+      parameters: { depthCompare: 'always' as const },
       filled: false,
       stroked: true,
       lineWidthUnits: 'pixels',
@@ -158,36 +238,17 @@ export class Vehicles {
       return;
     }
 
-    const b = this.buffers;
-    b.fill(vs);
     const labels = this.labelled;
     labels.length = 0;
     for (const v of vs) if (v.mode !== 'bus' || zoom >= BUS_LABEL_ZOOM) if (v.line) labels.push(v);
     this.overlay.setProps({
       layers: [
-        new IconLayer({
-          id: 'shapes',
-          data: {
-            length: b.count,
-            attributes: {
-              getPosition: { value: b.positions, size: 3 },
-              getAngle: { value: b.angles, size: 1 },
-              getSize: { value: b.sizes, size: 1 },
-              getColor: { value: b.colors, size: 4, normalized: true },
-            },
-          } as never,
-          pickable: false,
-          billboard: false,
-          sizeUnits: 'pixels',
-          iconAtlas: this.atlas as unknown as string,
-          iconMapping: ICON_MAPPING,
-          getIcon: () => 'bar',
-          updateTriggers: { getPosition: frame, getAngle: frame, getSize: frame, getColor: frame },
-        }),
+        ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
         new TextLayer<Vehicle>({
           id: 'labels',
           data: labels,
           pickable: false,
+          parameters: { depthCompare: 'always' as const },
           getPosition: this.positionOf,
           getText: (v) => v.line,
           getSize: 12,
@@ -218,6 +279,81 @@ export class Vehicles {
         ring,
       ],
     });
+  }
+
+  private shapeLayer(vs: Vehicle[], frame: number) {
+    const b = this.buffers;
+    b.fill(vs);
+    return new IconLayer({
+      id: 'shapes',
+      data: {
+        length: b.count,
+        attributes: {
+          getPosition: { value: b.positions, size: 3 },
+          getAngle: { value: b.angles, size: 1 },
+          getSize: { value: b.sizes, size: 1 },
+          getColor: { value: b.colors, size: 4, normalized: true },
+        },
+      } as never,
+      pickable: false,
+      billboard: false,
+      sizeUnits: 'pixels',
+      iconAtlas: this.atlas as unknown as string,
+      iconMapping: ICON_MAPPING,
+      getIcon: () => 'bar',
+      updateTriggers: { getPosition: frame, getAngle: frame, getSize: frame, getColor: frame },
+    });
+  }
+
+  /** Per kind, a body layer and a window layer sharing one set of car buffers. */
+  private meshLayers(vs: Vehicle[], frame: number, selected: string | null, zoom: number) {
+    const layers: SimpleMeshLayer[] = [];
+    const orientation = [0, 0, 0];
+    const scale = [1, 1, 1];
+    for (const kind of KINDS) {
+      const cars = this.cars.get(kind)!;
+      cars.fill(vs, kind, selected);
+      if (cars.count === 0) continue;
+      const boost = bodyBoost(kind, zoom);
+      let meshes = this.meshes.get(kind);
+      if (!meshes) this.meshes.set(kind, (meshes = { body: bodyMesh(kind, NOMINAL[kind]), glass: glassMesh(kind, NOMINAL[kind]) }));
+      const position = { value: cars.positions, size: 3 };
+      const common = {
+        data: {
+          length: cars.count,
+          attributes: { getPosition: position, getColor: { value: cars.colors, size: 4, normalized: true } },
+        } as never,
+        pickable: false,
+        material: MATERIAL,
+        getOrientation: (_: unknown, { index }: { index: number }) => {
+          orientation[0] = cars.orientations[index * 3];
+          orientation[1] = cars.orientations[index * 3 + 1];
+          orientation[2] = cars.orientations[index * 3 + 2];
+          return orientation as [number, number, number];
+        },
+        getScale: (_: unknown, { index }: { index: number }) => {
+          scale[0] = scale[2] = boost;
+          scale[1] = cars.lengths[index];
+          return scale as [number, number, number];
+        },
+        updateTriggers: { getPosition: frame, getColor: frame, getOrientation: frame, getScale: frame },
+      };
+      const asMesh = (m: Mesh) => ({
+        attributes: { positions: { value: m.positions, size: 3 }, normals: { value: m.normals, size: 3 } },
+        indices: { value: m.indices, size: 1 },
+      });
+      layers.push(
+        new SimpleMeshLayer({ ...common, id: `body-${kind}`, mesh: asMesh(meshes.body) }),
+        new SimpleMeshLayer({
+          ...common,
+          id: `glass-${kind}`,
+          mesh: asMesh(meshes.glass),
+          getColor: GLASS,
+          data: { length: cars.count, attributes: { getPosition: position } } as never,
+        }),
+      );
+    }
+    return layers;
   }
 
   /** Screen points of the vehicles drawn last, for picking. Returns how many were written to `out`. */

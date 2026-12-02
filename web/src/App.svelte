@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
   import { Vehicles } from './lib/vehicles';
-  import { Live, type Status } from './lib/live';
+  import { Live, type Status, type Vehicle } from './lib/live';
+  import { syntheticVehicle, type SyntheticSpec } from './lib/debug';
   import { createMap } from './lib/map';
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
@@ -76,6 +77,7 @@
       select(id);
     });
 
+    const extra: Vehicle[] = [];
     if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
       (window as unknown as Record<string, unknown>).__lemanlive = {
         vehicles: () => live.vehicles(Date.now()),
@@ -84,6 +86,10 @@
         zoom: () => map.getZoom(),
         level: () => vehicles.level(),
         // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
+        // a stationary vehicle on a given path (see lib/debug.ts), to look at bends and liveries
+        inject: (spec: SyntheticSpec) => extra.push(syntheticVehicle(spec)),
+        camera: (o: { lon: number; lat: number; zoom: number; pitch?: number; bearing?: number }) =>
+          map.jumpTo({ center: [o.lon, o.lat], zoom: o.zoom, pitch: o.pitch ?? 0, bearing: o.bearing ?? 0 }),
         jumpTo: (id: string, zoom: number) => {
           const v = live.vehicles(Date.now()).find((x) => x.id === id);
           if (v) map.jumpTo({ center: [v.lon, v.lat], zoom });
@@ -113,7 +119,7 @@
       const now = Date.now();
       if (!reduced.matches || now - lastDraw >= 1000) {
         lastDraw = now;
-        vehicles.update(live.vehicles(now), map.getZoom(), selectedId);
+        vehicles.update(extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now), map.getZoom(), selectedId);
       }
       raf = requestAnimationFrame(tick);
     };

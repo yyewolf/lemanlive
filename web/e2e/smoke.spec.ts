@@ -261,3 +261,61 @@ test('dots below zoom 12, oriented shapes above, with hysteresis', async ({ page
   expect(await at(15, 'z15')).toBe('models');
   expect(await at(11.5, 'z11.5')).toBe('dots');
 });
+
+test('3D models from zoom 14: the fixture train and a synthetic train on a curve', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const shot = async (name: string) => {
+    await page.waitForTimeout(2000); // tiles and a few frames
+    await page.screenshot({ path: path.join(repo, `cache/screenshots/models-${name}.png`) });
+  };
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  const at = async (zoom: number, pitch: number, name: string) => {
+    await page.evaluate(([i, z, p]) => {
+      const l = (window as any).__lemanlive;
+      const v = l.vehicles().find((x: any) => x.id === i);
+      l.camera({ lon: v.lon, lat: v.lat, zoom: z, pitch: p });
+    }, [id, zoom, pitch] as const);
+    await shot(name);
+    return page.evaluate(() => (window as any).__lemanlive.level() as string);
+  };
+  expect(await at(15, 0, 'fixture-z15')).toBe('models');
+  expect(await at(17, 50, 'fixture-z17-pitched')).toBe('models');
+
+  // a long-distance train and a tram on a quarter circle of 180 m, heading north then east
+  const where = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  await page.evaluate((c) => {
+    const R = 180;
+    const mDeg = 111195.0802;
+    const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+    const arc = (dx: number, dy: number) =>
+      Array.from({ length: 91 }, (_, i) => {
+        const a = (i * Math.PI) / 180;
+        return [c.lon + (dx + R - R * Math.cos(a)) / kx, c.lat + (dy + R * Math.sin(a)) / mDeg];
+      });
+    const l = (window as any).__lemanlive;
+    l.inject({ id: 'syn-ic', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: arc(0, 60), mid: 140 });
+    l.inject({ id: 'syn-tram', mode: 'tram', category: 'T', line: '15', operator: 'TPG', path: arc(-40, 20), mid: 150 });
+    l.inject({ id: 'syn-bus', mode: 'bus', category: 'B', line: '3', operator: 'TPG', path: arc(-80, 0), mid: 120 });
+    l.camera({ lon: c.lon + 120 / kx, lat: c.lat + 150 / mDeg, zoom: 17.2, pitch: 0 });
+  }, where);
+  await shot('curve-z17');
+  // close on the long-distance train, flat then pitched
+  const mid = (c: { lon: number; lat: number }) => {
+    const a = 140 / 180;
+    const kx = 111195.0802 * Math.cos((c.lat * Math.PI) / 180);
+    return { lon: c.lon + (180 - 180 * Math.cos(a)) / kx, lat: c.lat + (60 + 180 * Math.sin(a)) / 111195.0802 };
+  };
+  const m = mid(where);
+  await page.evaluate((o) => (window as any).__lemanlive.camera({ ...o, zoom: 18.3 }), m);
+  await shot('curve-z18');
+  await page.evaluate((o) => (window as any).__lemanlive.camera({ ...o, zoom: 17.6, pitch: 55, bearing: 200 }), m);
+  await shot('curve-pitched');
+  await shot('curve-pitched');
+});
