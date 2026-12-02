@@ -142,7 +142,8 @@ type seed struct {
 
 // Leg returns the path from a to b over edges whose Kind&ks != 0, starting at
 // the projection of a and ending at the projection of b (a and b themselves are
-// not included). On anything but LegRouted, pts is nil and the caller draws a
+// not included). Consecutive points are never equal: a zero-length leg is the
+// one projected point. On anything but LegRouted, pts is nil and the caller draws a
 // straight line.
 func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
 	g := r.g
@@ -301,7 +302,9 @@ func sameComponent(g *Graph, srcs, dsts []edgeHit) (s, d []edgeHit) {
 }
 
 // directLeg handles a source and a target on the same edge, reached in a
-// permitted direction without leaving the edge. It picks the shortest.
+// permitted direction without leaving the edge. It picks the shortest. When
+// both stops project to the same point the leg has zero length and is the
+// single point (never two identical points).
 func directLeg(g *Graph, srcs, dsts []edgeHit) ([]geo.Point, bool) {
 	best := math.Inf(1)
 	var pts []geo.Point
@@ -316,6 +319,9 @@ func directLeg(g *Graph, srcs, dsts []edgeHit) ([]geo.Point, bool) {
 				}
 			}
 		}
+	}
+	if pts != nil {
+		pts = dedupePoints(pts)
 	}
 	return pts, pts != nil
 }

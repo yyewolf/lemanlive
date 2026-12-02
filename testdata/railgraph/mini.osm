@@ -21,7 +21,9 @@
  <node id="19" lat="46.47" lon="6.601" version="1"/>
  <node id="20" lat="46.46" lon="6.6" version="1"/>
  <node id="21" lat="46.46" lon="6.601" version="1"/>
- <node id="30" lat="46.44" lon="6.6" version="1"/>
+ <node id="48" lat="46.35" lon="6.6" version="1"/>
+<node id="49" lat="46.35" lon="6.601" version="1"/>
+<node id="30" lat="46.44" lon="6.6" version="1"/>
  <node id="31" lat="46.44" lon="6.601" version="1"/>
  <node id="32" lat="46.43" lon="6.6" version="1"/>
  <node id="33" lat="46.43" lon="6.601" version="1"/>
@@ -150,6 +152,13 @@
   <tag k="highway" v="service"/>
   <tag k="railway" v="rail"/>
  </way>
+ <way id="119" version="1">
+  <nd ref="48"/>
+  <nd ref="49"/>
+  <tag k="highway" v="primary"/>
+  <tag k="oneway" v="yes"/>
+  <tag k="oneway:bus" v="no"/>
+ </way>
  <relation id="901" version="1">
   <member type="way" ref="110" role=""/>
   <member type="way" ref="111" role=""/>
@@ -159,6 +168,7 @@
   <member type="way" ref="116" role=""/>
   <member type="way" ref="117" role="platform_entry_only"/>
   <member type="way" ref="118" role=""/>
+  <member type="way" ref="119" role=""/>
   <tag k="type" v="route"/>
   <tag k="route" v="bus"/>
  </relation>

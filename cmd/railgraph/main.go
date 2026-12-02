@@ -29,6 +29,9 @@ func main() {
 }
 
 func run(out string, inputs []string) error {
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return fmt.Errorf("create output dir: %w", err)
+	}
 	var srcs []railgraph.Source
 	for _, p := range inputs {
 		if strings.HasSuffix(p, ".osm") {
@@ -40,9 +43,6 @@ func run(out string, inputs []string) error {
 	g, st, err := railgraph.FromOSM(context.Background(), srcs)
 	if err != nil {
 		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		return fmt.Errorf("create output dir: %w", err)
 	}
 	tmp := out + ".tmp"
 	if err := writeGraph(g, tmp); err != nil {

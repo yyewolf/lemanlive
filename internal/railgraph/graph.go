@@ -171,9 +171,9 @@ type edgeHit struct {
 	Dist     float64   // metres from the query point to Q
 }
 
-// nearEdges returns up to max edges within radius metres of p that allow
+// nearEdges returns up to limit edges within radius metres of p that allow
 // some kind of ks in at least one direction, nearest first.
-func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, max int) []edgeHit {
+func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []edgeHit {
 	const mPerDeg = 111195.0802
 	dLat := radius / mPerDeg
 	dLon := dLat / math.Max(math.Cos(p[1]*math.Pi/180), 0.01)
@@ -193,8 +193,8 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, max int) []edge
 		}
 		return hits[i].E < hits[j].E
 	})
-	if len(hits) > max {
-		hits = hits[:max]
+	if len(hits) > limit {
+		hits = hits[:limit]
 	}
 	return hits
 }

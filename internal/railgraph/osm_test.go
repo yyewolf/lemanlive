@@ -44,7 +44,7 @@ func build(t *testing.T, srcs []Source) (*Graph, Stats) {
 
 func TestFromOSM_KeepsOnlyWantedWays(t *testing.T) {
 	g, st := build(t, mini())
-	if st.RailWays != 5 || st.BusWays != 10 || st.Nodes != 31 || st.MissingNodes != 0 {
+	if st.RailWays != 5 || st.BusWays != 11 || st.Nodes != 33 || st.MissingNodes != 0 {
 		t.Fatalf("stats %+v", st)
 	}
 	if st.Nodes != len(g.Lat) || st.Edges != len(g.To) {
@@ -155,7 +155,7 @@ func TestFromOSM_BusDirections(t *testing.T) {
 		t.Fatal("roundabout must be one-way forward")
 	}
 	for name, lat := range map[string]float64{
-		"oneway:bus=no": 46.42, "oneway:psv=no": 46.41, "oneway=no roundabout": 46.40, "trolleybus": 46.39,
+		"oneway:bus=no": 46.42, "oneway=yes + oneway:bus=no": 46.35, "oneway:psv=no": 46.41, "oneway=no roundabout": 46.40, "trolleybus": 46.39,
 	} {
 		a, b = pair(lat)
 		if !edgeExists(g, a, b) || !edgeExists(g, b, a) {

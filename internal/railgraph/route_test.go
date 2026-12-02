@@ -1,7 +1,10 @@
 package railgraph
 
 import (
+	"fmt"
 	"math"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,5 +277,104 @@ func TestLeg_LongLegBounded(t *testing.T) {
 	_, res := NewRouter(g).Leg(corner(g, 0), corner(g, 2), KindRail)
 	if res != LegRouted || time.Since(start) > 2*time.Second {
 		t.Fatal(res, time.Since(start))
+	}
+}
+
+func TestLeg_SameProjectedPointIsOnePoint(t *testing.T) {
+	r := NewRouter(lineGraph())
+	// two stops on opposite sides of the line, projecting to the same point
+	pts, res := r.Leg(geo.Point{6.004, 46.50003}, geo.Point{6.004, 46.49997}, KindRail)
+	if res != LegRouted || len(pts) != 1 || geo.Haversine(pts[0], geo.Point{6.004, 46.5}) > 0.5 {
+		t.Fatal(res, pts)
+	}
+	// the very same stop twice
+	pts, res = r.Leg(geo.Point{6.004, 46.50003}, geo.Point{6.004, 46.50003}, KindRail)
+	if res != LegRouted || len(pts) != 1 {
+		t.Fatal(res, pts)
+	}
+}
+
+func TestLeg_SameEdgeReversedOrder(t *testing.T) {
+	r := NewRouter(lineGraph())
+	a, b := geo.Point{6.002, 46.50003}, geo.Point{6.006, 46.50003}
+	pts, res := r.Leg(b, a, KindRail)
+	if res != LegRouted || len(pts) != 2 {
+		t.Fatal(res, pts)
+	}
+	if geo.Haversine(pts[0], geo.Point{6.006, 46.5}) > 0.5 || geo.Haversine(pts[1], geo.Point{6.002, 46.5}) > 0.5 {
+		t.Fatal(pts)
+	}
+	if pts[1][0] >= pts[0][0] { // runs west, toward the target
+		t.Fatal(pts)
+	}
+}
+
+// m converts local metres east/north of (6.0, 46.5) to a point.
+func m(x, y float64) geo.Point { return geo.Point{6.0 + x/76541.6423, 46.5 + y/111195.0802} }
+
+func TestLeg_FarTargetSnapKeepsHeuristicAdmissible(t *testing.T) {
+	// Target b is 145 m (radius is 150) off edge n1-n2 and only that edge is
+	// within the radius; it snaps 50 m from n2 and 150 m from n1. Haversine
+	// from n2 to b is 153 m, 103 m above the true remaining cost, while n1
+	// (209 m) is overestimated by less. An unreduced heuristic expands n1 first,
+	// finds S -> n1 (100 m) plus 150 m and prunes the optimal S -> n2 (175 m)
+	// plus 50 m.
+	pts := []geo.Point{m(48.4, -300), m(48.4, -87.5), m(0, 0), m(200, 0)}
+	g := mkGraph(pts, []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {1, 3, KindRail, false}, {2, 3, KindRail, false}})
+	a, b := m(48.4, -290), m(150, 145)
+	got, res := NewRouter(g).Leg(a, b, KindRail)
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	want := geo.Haversine(m(48.4, -290), pts[1]) + geo.Haversine(pts[1], pts[3]) + 50
+	if l := pathLen(got); l > want+2 {
+		t.Fatalf("path %.1f m, optimal %.1f m", l, want)
+	}
+}
+
+func TestLeg_ConcurrentMatchesSerial(t *testing.T) {
+	g := gridGraph(40, 40, 500)
+	r := NewRouter(g)
+	type pair struct{ a, b geo.Point }
+	var pairs []pair
+	for i := 0; i < 12; i++ {
+		f := float64(i)
+		pairs = append(pairs, pair{
+			geo.Point{6.0 + (3+f)*0.0065 + 0.00002, 46.0 + (2+2*f)*0.0045 + 0.00004},
+			geo.Point{6.0 + (30-f)*0.0065 + 0.00002, 46.0 + (35-f)*0.0045 + 0.00004},
+		})
+	}
+	type out struct {
+		pts []geo.Point
+		res LegResult
+	}
+	want := make([]out, len(pairs))
+	for i, p := range pairs {
+		want[i].pts, want[i].res = r.Leg(p.a, p.b, KindRail)
+		if want[i].res != LegRouted {
+			t.Fatal(i, want[i].res)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan string, 8*len(pairs)*5)
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for round := 0; round < 5; round++ { // scratch buffers are reused across calls
+				for k := range pairs {
+					i := (k + w) % len(pairs)
+					pts, res := r.Leg(pairs[i].a, pairs[i].b, KindRail)
+					if res != want[i].res || !reflect.DeepEqual(pts, want[i].pts) {
+						errs <- fmt.Sprintf("worker %d pair %d differs", w, i)
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
 	}
 }
