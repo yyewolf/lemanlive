@@ -430,14 +430,14 @@ func logContinuity(t *testing.T, fd *FeedData, g *railgraph.Graph, legs []record
 			cum[k] = float32(c)
 		}
 		reversal := map[int]bool{} // path vertices at a stop whose departing leg retraces the arriving one
-		atStop := map[int]bool{}   // path vertices within one of a stop's vertex
+		atStop := map[int]int{}    // path vertices within one of a stop's vertex -> that stop
 		k := 0
 		for j := 1; j+1 < len(tr.Stops); j++ {
 			for k < len(cum)-1 && cum[k] < tr.Stops[j].Dist {
 				k++
 			}
 			for v := max(0, k-1); v <= min(len(cum)-1, k+1); v++ {
-				atStop[v] = true
+				atStop[v] = j
 			}
 			if retraces(leg(tr, j-1), leg(tr, j)) || tr.Stops[j-1].Stop == tr.Stops[j+1].Stop {
 				for v := max(0, k-1); v <= min(len(cum)-1, k+1); v++ {
@@ -450,15 +450,23 @@ func logContinuity(t *testing.T, fd *FeedData, g *railgraph.Graph, legs []record
 			turn := turnAngle(tr.Path[v-1], tr.Path[v], tr.Path[v+1])
 			if turn > 150 && !reversal[v] {
 				st.folds++
-				if atStop[v] {
+				js, isStop := atStop[v]
+				if isStop {
 					st.foldsAtStop++
 				}
 				hit = true
 				j := sort.Search(len(tr.Stops), func(j int) bool { return tr.Stops[j].Dist > cum[v] })
-				leg := fd.Stops[tr.Stops[max(0, j-1)].Stop].Name + " -> " + fd.Stops[tr.Stops[min(len(tr.Stops)-1, j)].Stop].Name
+				legName := fd.Stops[tr.Stops[max(0, j-1)].Stop].Name + " -> " + fd.Stops[tr.Stops[min(len(tr.Stops)-1, j)].Stop].Name
 				d := diagnoseFold(g, ng, railgraph.KindsFor(tr.Mode), tr.Path, v)
+				if d.cause == "other" && isStop { // where two legs join at a stop
+					if len(leg(tr, js-1)) > 0 && len(leg(tr, js)) > 0 {
+						d.cause = "stop_joint_routed"
+					} else {
+						d.cause = "stop_joint_straight"
+					}
+				}
 				st.causes[d.cause]++
-				folds = append(folds, foldEx{mname, leg, d, tr.Path[v], turn})
+				folds = append(folds, foldEx{mname, legName, d, tr.Path[v], turn})
 			}
 		}
 		if hit {
@@ -475,8 +483,10 @@ func logContinuity(t *testing.T, fd *FeedData, g *railgraph.Graph, legs []record
 	}
 	for _, m := range modeNames {
 		if st := stats[m.mode]; st != nil && st.folds > 0 {
-			t.Logf("fold causes %-9s topology_gap %d, stub_excursion %d, kind_boundary %d, other %d",
-				m.name, st.causes["topology_gap"], st.causes["stub_excursion"], st.causes["kind_boundary"], st.causes["other"])
+			t.Logf("fold causes %-9s topology_gap %d, stub_excursion %d, kind_boundary %d, other %d (at a stop where two routed legs join %d, where a straight leg joins %d, elsewhere %d)",
+				m.name, st.causes["topology_gap"], st.causes["stub_excursion"], st.causes["kind_boundary"],
+				st.causes["other"]+st.causes["stop_joint_routed"]+st.causes["stop_joint_straight"],
+				st.causes["stop_joint_routed"], st.causes["stop_joint_straight"], st.causes["other"])
 		}
 	}
 	// Per mode: the 15 largest gaps at distinct stops, and 15 fold-backs spread
