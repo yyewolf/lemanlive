@@ -1,5 +1,5 @@
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import { AmbientLight, DirectionalLight, LightingEffect } from '@deck.gl/core';
+import { AmbientLight, DirectionalLight, LayerExtension, LightingEffect } from '@deck.gl/core';
 import { IconLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
@@ -10,6 +10,8 @@ import { carDistances, carLengthOn, carScale } from './chain';
 import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
 import { lighten, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
+import { Declutter } from './declutter';
+import { ScreenProjector } from './screen';
 import { offset } from './geo';
 import { FILL_DIRECTION, lightFor, MATERIAL, sunPosition } from './sun';
 
@@ -18,6 +20,49 @@ const GLOW_ALPHA = 0.18 * 255;
 const CORE_ALPHA = 0.95 * 255;
 const BUS_LABEL_ZOOM = 13;
 const LABEL_OFFSET = 14; // px above the shape's centre
+const LABEL_FONT = "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif";
+const LABEL_PAD_X = 3; // px, the chip's horizontal padding (backgroundPadding)
+const LABEL_BOX_H = 18; // px: the chip, 12 px text with 1 px padding, plus a margin
+const LABEL_RISE = LABEL_OFFSET + 4; // px from the vehicle to the middle of its label
+const SELECTED_LABEL_RISE = 28; // px: the selected vehicle's label clears its ring (16 px at models level)
+
+/** The width of a label chip in px for a text: measured once per text on a canvas, else about 7.2 px per character. */
+const widthCache = new Map<string, number>();
+let measure: CanvasRenderingContext2D | null | undefined;
+function labelWidth(text: string): number {
+  let w = widthCache.get(text);
+  if (w === undefined) {
+    if (measure === undefined) {
+      measure = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+      if (measure) measure.font = `600 12px ${LABEL_FONT}`;
+    }
+    w = (measure ? measure.measureText(text).width : text.length * 7.2) + 2 * LABEL_PAD_X;
+    widthCache.set(text, w);
+  }
+  return w;
+}
+
+/** Priority of a label: selected first, then rail, tram and metro, bus, the rest. */
+const LABEL_RANK: Record<Mode, number> = { rail: 0, tram: 1, metro: 1, bus: 2, boat: 3, funicular: 3, cablecar: 3 };
+
+/**
+ * Keeps the pixel size of billboarded text and circles constant on a pitched map. deck scales a billboard's pixel
+ * offsets by its focal distance over the point's clip-space w, which is 1 only at the centre of the view: nearer
+ * points came out larger. The offsets are scaled back by w / focalDistance.
+ */
+export class ConstantPixelSize extends LayerExtension {
+  static override extensionName = 'ConstantPixelSize';
+  override getShaders() {
+    return {
+      inject: {
+        'vs:#decl': 'float constantPixelW = 1.0;',
+        'vs:DECKGL_FILTER_GL_POSITION': 'constantPixelW = position.w;',
+        'vs:DECKGL_FILTER_SIZE': 'size.xy *= constantPixelW / project.focalDistance;',
+      },
+    };
+  }
+}
+const CONSTANT_PIXELS = [new ConstantPixelSize()];
 
 /** Shape length in pixels by mode. */
 const LENGTH: Record<Mode, number> = { rail: 28, tram: 22, boat: 24, bus: 16, metro: 16, funicular: 16, cablecar: 16 };
@@ -437,6 +482,13 @@ export class Vehicles {
   private current: Vehicle[] = this.lists[0];
   private mpp = 1; // metres per pixel at the map centre, shapes level
   private labels = new Labels();
+  private declutter = new Declutter();
+  private projector = new ScreenProjector();
+  private labelWidths = new Float32Array(0);
+  private widthsFor = -1; // the Labels version the widths were measured for
+  private labelRise = [0, -LABEL_RISE] as [number, number];
+  private selectedRise = [0, -SELECTED_LABEL_RISE] as [number, number];
+  private selectedLabel: string | null = null;
   private atlas = drawAtlas();
   private ink: [number, number, number] = tokenColor('--color-ink', [240, 243, 247]);
   private paper: [number, number, number] = tokenColor('--color-paper', [27, 30, 36]);
@@ -529,6 +581,7 @@ export class Vehicles {
       parameters: { depthCompare: 'always' as const },
       filled: false,
       stroked: true,
+      extensions: CONSTANT_PIXELS,
       lineWidthUnits: 'pixels',
       getLineWidth: 2,
       getPosition: this.positionOf,
@@ -543,6 +596,8 @@ export class Vehicles {
     }
 
     this.labels.update(vs, zoom);
+    this.selectedLabel = selected;
+    this.placeLabels(zoom);
     if (this.lvl === 'shapes' || this.night) this.mpp = metresPerPixel(zoom, this.map.getCenter().lat);
     this.setLayers([
         ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
@@ -556,33 +611,84 @@ export class Vehicles {
           getText: (v) => v.line,
           getSize: 12,
           sizeUnits: 'pixels',
-          fontFamily: "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif",
+          fontFamily: LABEL_FONT,
           fontWeight: 600,
           // the atlas takes every character the labels use ("Zürich", "É"); recomputed only when the labels change
           characterSet: 'auto',
-          getColor: (v: Vehicle, { target }: { target: Target }) => {
+          extensions: CONSTANT_PIXELS,
+          getColor: (v: Vehicle, { target, index }: { target: Target; index: number }) => {
             target[0] = this.ink[0];
             target[1] = this.ink[1];
             target[2] = this.ink[2];
-            target[3] = 255 * v.alpha;
+            target[3] = this.declutter.shown[index] ? 255 * v.alpha : 0; // thinned labels are drawn clear
             return target as unknown as Uint8ClampedArray;
           },
           background: true,
-          getBackgroundColor: (v: Vehicle, { target }: { target: Target }) => {
+          getBackgroundColor: (v: Vehicle, { target, index }: { target: Target; index: number }) => {
             target[0] = this.paper[0];
             target[1] = this.paper[1];
             target[2] = this.paper[2];
-            target[3] = 230 * v.alpha;
+            target[3] = this.declutter.shown[index] ? 230 * v.alpha : 0;
             return target as unknown as Uint8ClampedArray;
           },
-          backgroundPadding: [3, 1],
-          getPixelOffset: [0, -LABEL_OFFSET - 4],
+          backgroundPadding: [LABEL_PAD_X, 1],
+          getPixelOffset: (v: Vehicle) => (v.id === this.selectedLabel ? this.selectedRise : this.labelRise),
           getTextAnchor: 'middle',
           getAlignmentBaseline: 'center',
           updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame },
         }),
         ring,
     ]);
+  }
+
+  /** Decides which labels are drawn: projects each to the screen and thins the overlapping ones (see Declutter). */
+  private placeLabels(zoom: number): void {
+    const data = this.labels.data;
+    const n = data.length;
+    const d = this.declutter;
+    d.reserve(n);
+    d.n = n;
+    if (this.widthsFor !== this.labels.version) {
+      this.widthsFor = this.labels.version;
+      if (this.labelWidths.length < n) this.labelWidths = new Float32Array(Math.max(64, 2 * n));
+      for (let i = 0; i < n; i++) this.labelWidths[i] = labelWidth(data[i].line);
+    }
+    const map = this.map;
+    const centre = map.getCenter();
+    const canvas = map.getCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    this.projector.setView(centre.lng, centre.lat, zoom, map.getBearing(), map.getPitch(), w, h);
+    const sel = this.selectedLabel;
+    for (let i = 0; i < n; i++) {
+      const v = data[i];
+      d.ids[i] = v.id;
+      d.w[i] = this.labelWidths[i];
+      d.h[i] = LABEL_BOX_H;
+      d.rank[i] = v.id === sel ? -1 : (LABEL_RANK[v.mode] ?? 3);
+      if (this.projector.project(v.lon, v.lat)) {
+        d.x[i] = this.projector.x;
+        d.y[i] = this.projector.y - (v.id === sel ? SELECTED_LABEL_RISE : LABEL_RISE);
+        d.dist[i] = Math.hypot(this.projector.x - w / 2, this.projector.y - h / 2);
+      } else {
+        d.x[i] = -1e6; // behind the camera
+        d.y[i] = -1e6;
+        d.dist[i] = 1e6;
+      }
+    }
+    d.ids.length = n;
+    d.run(performance.now(), w, h);
+  }
+
+  /** The label boxes drawn in the last frame, in screen pixels (debug hook). */
+  labelBoxes(): { line: string; id: string; x0: number; y0: number; x1: number; y1: number }[] {
+    const d = this.declutter;
+    const out: { line: string; id: string; x0: number; y0: number; x1: number; y1: number }[] = [];
+    this.labels.data.forEach((v, i) => {
+      if (!d.shown[i]) return;
+      out.push({ line: v.line, id: v.id, x0: d.x[i] - d.w[i] / 2, y0: d.y[i] - d.h[i] / 2, x1: d.x[i] + d.w[i] / 2, y1: d.y[i] + d.h[i] / 2 });
+    });
+    return out;
   }
 
   private layers: { id: string; props: { data?: unknown } }[] = [];

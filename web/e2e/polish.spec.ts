@@ -159,3 +159,128 @@ test('one colour per mode and network at shapes and models levels, day and night
   expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
   await look(20, 17.3, 35, '2026-12-02T23:00:00+01:00', 'fix-colours-models-night.png');
 });
+
+type Box = { line: string; id: string; x0: number; y0: number; x1: number; y1: number };
+const boxes = (page: Page) => page.evaluate(() => (window as any).__lemanlive.labelBoxes() as Box[]);
+const overlapping = (b: Box[]) => {
+  const bad: string[] = [];
+  for (let i = 0; i < b.length; i++)
+    for (let j = i + 1; j < b.length; j++)
+      if (b[i].x0 < b[j].x1 && b[j].x0 < b[i].x1 && b[i].y0 < b[j].y1 && b[j].y0 < b[i].y1) bad.push(`${b[i].line}/${b[j].line}`);
+  return bad;
+};
+
+test('dense labels: 30 vehicles within 40 px show no overlapping labels, and the boxes follow the real projection', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  await page.evaluate((c) => {
+    const l = (window as any).__lemanlive;
+    const mDeg = 111195.0802;
+    const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+    l.camera({ lon: c.lon, lat: c.lat, zoom: 15, pitch: 0 }); // 1.66 m per pixel: 40 px is 66 m
+    let seed = 11;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const modes = [['rail', 'S', 'S'], ['tram', 'T', ''], ['bus', 'B', ''], ['bus', 'B', ''], ['metro', 'M', 'm']] as const;
+    for (let i = 0; i < 30; i++) {
+      const [mode, category, prefix] = modes[i % modes.length];
+      const x = (rnd() - 0.5) * 66;
+      const y = (rnd() - 0.5) * 66;
+      l.inject({
+        id: `dense-${i}`,
+        mode,
+        category,
+        line: `${prefix}${10 + i}`,
+        operator: 'TPG',
+        path: [[c.lon + (x - 60) / kx, c.lat + y / mDeg], [c.lon + (x + 60) / kx, c.lat + y / mDeg]],
+        mid: 60,
+      });
+    }
+  }, c);
+  await page.waitForTimeout(800); // longer than the hold: labels that lost have gone
+  await settled(page);
+  const shown = await boxes(page);
+  expect(shown.length).toBeGreaterThanOrEqual(1);
+  expect(shown.length).toBeLessThan(15);
+  expect(overlapping(shown)).toEqual([]);
+  // a rail label is among them: rail beats everything it overlaps
+  expect(shown.some((b) => /^S\d+$/.test(b.line))).toBe(true);
+  await shot(page, 'fix-labels-dense.png');
+
+  // stable: the same labels a second later (nothing moves), and none overlaps
+  await page.waitForTimeout(500);
+  expect((await boxes(page)).map((b) => b.id).sort()).toEqual(shown.map((b) => b.id).sort());
+
+  // pitched and turned: each box sits 18 px above where MapLibre puts its vehicle
+  await page.evaluate((c) => (window as any).__lemanlive.camera({ lon: c.lon, lat: c.lat, zoom: 15, pitch: 55, bearing: 30 }), c);
+  await page.waitForTimeout(600);
+  await settled(page);
+  const pitched = await boxes(page);
+  expect(pitched.length).toBeGreaterThan(0);
+  expect(overlapping(pitched)).toEqual([]);
+  for (const b of pitched) {
+    const p = await page.evaluate((id) => (window as any).__lemanlive.screenPoint(id) as { x: number; y: number }, b.id);
+    expect(Math.abs((b.x0 + b.x1) / 2 - p.x)).toBeLessThan(1.5);
+    expect(Math.abs((b.y0 + b.y1) / 2 + 18 - p.y)).toBeLessThan(1.5);
+  }
+});
+
+test('labels keep their size on a pitched map: near the bottom the same as near the top', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  await page.evaluate((c) => {
+    const l = (window as any).__lemanlive;
+    const mDeg = 111195.0802;
+    const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+    l.camera({ lon: c.lon, lat: c.lat, zoom: 15.2, pitch: 62, bearing: 0 });
+    // rows of buses every 150 m from far ahead to close behind the centre; the same text "88" on all of them
+    for (let i = 0; i < 9; i++) {
+      const y = (i - 4) * 150;
+      const x = ((i % 2) - 0.5) * 300;
+      l.inject({ id: `row-${i}`, mode: 'rail', category: 'S', line: '88', operator: 'SBB', path: [[c.lon + (x - 30) / kx, c.lat + y / mDeg], [c.lon + (x + 30) / kx, c.lat + y / mDeg]], mid: 30 });
+    }
+  }, c);
+  await page.waitForTimeout(500);
+  await settled(page);
+  await shot(page, 'fix-labels-pitched.png');
+  const shown = (await boxes(page)).filter((b) => b.line === '88').sort((a, b) => a.y0 - b.y0);
+  expect(shown.length).toBeGreaterThanOrEqual(6);
+  expect(shown[shown.length - 1].y0 - shown[0].y0).toBeGreaterThan(300); // from the far end to the near end of the view
+  // the ink pixels (the digits) of each label: the same width and height from the top to the bottom of the screen
+  const img = await pixels(page);
+  const sizes: { w: number; h: number }[] = [];
+  for (const b of shown) {
+    const cx = Math.round((b.x0 + b.x1) / 2);
+    const cy = Math.round((b.y0 + b.y1) / 2);
+    const s = await img.evaluate(
+      (d, [cx, cy]) => {
+        let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+        for (let y = cy - 8; y <= cy + 8; y++)
+          for (let x = cx - 14; x <= cx + 14; x++) {
+            const i = (y * d.width + x) * 4;
+            if (d.data[i] > 170 && d.data[i + 1] > 170 && d.data[i + 2] > 170) {
+              x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+            }
+          }
+        return { w: x1 - x0 + 1, h: y1 - y0 + 1 };
+      },
+      [cx, cy] as const,
+    );
+    sizes.push(s);
+  }
+  const usable = sizes.filter((s) => s.w > 3);
+  expect(usable.length).toBeGreaterThanOrEqual(5);
+  const ws = usable.map((s) => s.w);
+  const hs = usable.map((s) => s.h);
+  expect(Math.max(...ws) - Math.min(...ws), JSON.stringify(sizes)).toBeLessThanOrEqual(1);
+  expect(Math.max(...hs) - Math.min(...hs), JSON.stringify(sizes)).toBeLessThanOrEqual(1);
+});

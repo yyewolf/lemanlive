@@ -4,10 +4,20 @@ import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
-import { CarScene, fillCandidates, Headlights, Labels, metresPerPixel, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
+import { CarScene, ConstantPixelSize, fillCandidates, Headlights, Labels, metresPerPixel, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
+
+/** A map with just what Vehicles reads: a 1000 x 800 view centred on 6 E 46 N, flat and north up. */
+const fakeMap = (extra: object = {}) => ({
+  addControl: () => {},
+  getCenter: () => ({ lng: 6, lat: 46 }),
+  getBearing: () => 0,
+  getPitch: () => 0,
+  getCanvas: () => ({ clientWidth: 1000, clientHeight: 800 }),
+  ...extra,
+});
 
 // the overlay records the layers it is given, so a test can read the props deck would receive
 const given: { layers: { id: string; props: Record<string, unknown> }[] }[] = [];
@@ -361,7 +371,7 @@ describe('Vehicles at the models level', () => {
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const M = 111195.0802;
     const vs = [{ ...train([[6, 46], [6, 46 + 1000 / M]], 500), alpha: 0.5 } as Vehicle];
-    const vehicles = new Vehicles({ addControl: () => {} } as never);
+    const vehicles = new Vehicles(fakeMap() as never);
     vehicles.update(vs, 16, null);
     vehicles.update(vs, 16, null);
     vi.unstubAllGlobals();
@@ -383,7 +393,7 @@ describe('Vehicles at the models level', () => {
     vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const M = 111195.0802;
-    const vehicles = new Vehicles({ addControl: () => {}, getCenter: () => ({ lat: 46 }) } as never);
+    const vehicles = new Vehicles(fakeMap() as never);
     vi.unstubAllGlobals();
     const shared = [{ ...train([[6, 46], [6, 46 + 1000 / M]], 500), lon: 6, lat: 46.004 } as Vehicle];
     vehicles.update(shared, 11, null);
@@ -477,7 +487,7 @@ describe('Vehicles.setSun', () => {
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const centre = { lng: 6.14, lat: 46.2 };
     const getCenter = vi.fn(() => centre);
-    const vehicles = new Vehicles({ addControl: () => {}, getCenter } as never);
+    const vehicles = new Vehicles(fakeMap({ getCenter }) as never);
     vi.unstubAllGlobals();
     const lights = vehicles as unknown as { sunLight: { direction: number[]; intensity: number }; ambientLight: { intensity: number }; fillLight: { intensity: number } };
     return { vehicles, centre, lights };
@@ -554,7 +564,7 @@ describe('selection ring: a constant size on screen', () => {
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const M = 111195.0802;
     const long = { ...train([[6, 46], [6, 46 + 1000 / M]], 500), id: 'ic' } as Vehicle;
-    const vehicles = new Vehicles({ addControl: () => {}, getCenter: () => ({ lat: 46 }) } as never);
+    const vehicles = new Vehicles(fakeMap() as never);
     vi.unstubAllGlobals();
     for (const [zoom, px] of [[11, 10], [14, 17], [17, 16]] as const) {
       vehicles.update([long], zoom, 'ic');
@@ -600,7 +610,7 @@ describe('one colour at every level', () => {
         lon: 6,
         lat: 46.004,
       } as Vehicle;
-      const vehicles = new Vehicles({ addControl: () => {}, getCenter: () => ({ lat: 46 }) } as never);
+      const vehicles = new Vehicles(fakeMap() as never);
       vi.unstubAllGlobals();
       const colourOf = (zoom: number, layer: string): number[] => {
         vehicles.update([car], zoom, null);
@@ -616,4 +626,44 @@ describe('one colour at every level', () => {
       expect(Array.from(mesh.data.attributes.getColor.value.slice(0, 3) as Uint8Array)).toEqual(want); // models
     });
   }
+});
+
+describe('label thinning in Vehicles', () => {
+  const lv = (id: string, line: string, mode: Vehicle['mode'], lon: number): Vehicle =>
+    ({ ...v(id, lon, 0), lat: 46, line, mode, rgb: [1, 2, 3] }) as Vehicle;
+  const run = (vs: Vehicle[], selected: string | null) => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap() as never);
+    vi.unstubAllGlobals();
+    vehicles.update(vs, 14, selected);
+    const text = given[given.length - 1].layers.find((l) => l.id === 'labels')!.props as Record<string, any>;
+    const alpha = (i: number) => text.getColor(text.data[i], { target: [0, 0, 0, 0], index: i })[3] as number;
+    return { vehicles, text, alpha };
+  };
+
+  it('draws the rail label and leaves the bus label under it clear; both still get a vehicle', () => {
+    // 6 E 46 N is the centre of the fake view; 0.00001 degree is a few hundredths of a pixel apart at zoom 14
+    const { vehicles, text, alpha } = run([lv('bus', '14', 'bus', 6.00001), lv('rail', 'S1', 'rail', 6), lv('far', '9', 'bus', 6.01)], null);
+    expect(text.data.map((x: Vehicle) => x.line)).toEqual(['14', 'S1', '9']);
+    expect([alpha(0), alpha(1), alpha(2)]).toEqual([0, 255, 255]);
+    expect(vehicles.labelBoxes().map((b) => b.line)).toEqual(['S1', '9']);
+    expect(vehicles.drawn()['shapes']).toBe(3);
+  });
+
+  it('always draws the selected vehicle label, above the ring', () => {
+    const { vehicles, text, alpha } = run([lv('bus', '14', 'bus', 6.00001), lv('rail', 'S1', 'rail', 6)], 'bus');
+    expect([alpha(0), alpha(1)]).toEqual([255, 0]);
+    expect(text.getPixelOffset(text.data[0])).toEqual([0, -28]);
+    expect(text.getPixelOffset(text.data[1])).toEqual([0, -18]);
+    expect(vehicles.labelBoxes().map((b) => b.line)).toEqual(['14']);
+  });
+
+  it('gives the labels and the ring a constant pixel size when pitched', () => {
+    const { text } = run([lv('rail', 'S1', 'rail', 6)], 'rail');
+    const ring = given[given.length - 1].layers.find((l) => l.id === 'selected')!.props as Record<string, any>;
+    for (const props of [text, ring]) expect(props.extensions[0].constructor.extensionName).toBe('ConstantPixelSize');
+    const inject = (text.extensions[0] as ConstantPixelSize).getShaders().inject;
+    expect(inject['vs:DECKGL_FILTER_SIZE']).toContain('constantPixelW / project.focalDistance');
+  });
 });

@@ -207,6 +207,8 @@
         level: () => vehicles.level(),
         labels: () => vehicles.labelText(),
         labelPoints: () => vehicles.labelPoints(),
+        // the label boxes drawn in the last frame, in screen pixels
+        labelBoxes: () => vehicles.labelBoxes(),
         // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
         // a vehicle on a given path (see lib/debug.ts), standing still or moving at `speed`, to look at bends and liveries
         inject: (spec: SyntheticSpec) => {
