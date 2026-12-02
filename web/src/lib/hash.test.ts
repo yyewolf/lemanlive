@@ -92,4 +92,20 @@ describe('hash', () => {
   it('a repeated key keeps the first', () => {
     expect(parseHash('#trip=a&trip=b').trip).toBe('a');
   });
+
+  it('is a fixed point: format(parse(format(x))) equals format(x)', () => {
+    const cases: [number, number, number, number, number][] = [
+      [14.5, -0, -0, -0, -0],
+      [21.996, 89.99996, 179.99996, 359.6, 59.6],
+      [0.004, -84.99996, -179.99996, -359.6, 0.4],
+      [21.9951, -0.00004, 0.00004, -0.4, 59.5],
+      [11.5, 46.20005, 6.19995, -14.5, 49.5],
+    ];
+    for (const [zoom, lat, lon, bearing, pitch] of cases) {
+      const once = formatHash({ view: { zoom, lat, lon, bearing, pitch }, trip: null, follow: false });
+      const back = parseHash(once);
+      expect(back.view, once).not.toBeNull();
+      expect(formatHash(back), once).toBe(once);
+    }
+  });
 });

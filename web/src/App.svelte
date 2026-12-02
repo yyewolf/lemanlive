@@ -8,7 +8,7 @@
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
   import { Selection, type SelectionState } from './lib/selection';
-  import { Follow, findVehicle, followOffset, viewSender } from './lib/follow';
+  import { Follow, PendingFollow, findVehicle, followOffset, viewSender } from './lib/follow';
   import { formatHash, parseHash, type Scene } from './lib/hash';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
@@ -25,6 +25,7 @@
   let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
   let nowSec = $state(0);
   let followed = $state(false);
+  let focusOnOpen = $state(true);
   let panelEl = $state<HTMLElement>();
   let toggleFollowRef: () => void = () => {};
   let selectRef: (id: string | null) => void = () => {};
@@ -81,11 +82,11 @@
     const follow = new Follow(() => reduced.matches);
     // A trip taken from the URL (first load, back/forward, an edited hash), and whether to follow it once it is drawn.
     let restoring: string | null = null;
-    let wantFollow = false;
+    const pending = new PendingFollow();
     const onRestored = (s: SelectionState) => {
       if (s.phase === 'gone') {
         restoring = null;
-        wantFollow = false;
+        pending.cancel();
         select(null); // an old link: leave the app with nothing selected
       } else if (s.phase === 'ready' && s.detail) {
         restoring = null;
@@ -94,7 +95,8 @@
     };
     const select = (id: string | null) => {
       if (id !== restoring) restoring = null;
-      if (id !== selectedId) wantFollow = false;
+      if (id !== selectedId) pending.cancel();
+      focusOnOpen = true;
       if (id === null) lastTap = undefined;
       if (id !== follow.following()) follow.stop();
       followed = follow.following() !== null;
@@ -103,7 +105,7 @@
     };
     selectRef = select;
     toggleFollowRef = () => {
-      wantFollow = false;
+      pending.cancel();
       if (follow.following()) follow.stop();
       else if (selectedId !== null) follow.start(selectedId);
       followed = follow.following() !== null;
@@ -111,8 +113,9 @@
     // Only the user's own gestures carry an originalEvent; our jumpTo/easeTo calls and the zoom buttons do not.
     for (const type of ['dragstart', 'zoomstart', 'rotatestart', 'pitchstart', 'movestart', 'wheel'] as const) {
       map.on(type, (e) => {
-        if (!(e as { originalEvent?: unknown }).originalEvent || !follow.following()) return;
-        wantFollow = false;
+        if (!(e as { originalEvent?: unknown }).originalEvent) return;
+        if (pending.cancel()) writeHashRef(); // a link's follow is off once the user takes the map
+        if (!follow.following()) return;
         follow.userGesture();
         followed = false;
       });
@@ -196,12 +199,16 @@
     // The URL hash mirrors the view, the selected trip and follow. replaceState neither adds history entries nor
     // fires hashchange, so writing never loops back into a restore; map moves (every frame while following) are
     // written at most every 500 ms.
+    let easing = false;
     const scene = (): Scene => {
       const c = map.getCenter().wrap();
       return {
-        view: { zoom: map.getZoom(), lat: c.lat, lon: c.lng, bearing: map.getBearing(), pitch: map.getPitch() },
+        // while an eased move from an edited hash is under way the hash already holds where it ends
+        view: easing
+          ? parseHash(location.hash).view
+          : { zoom: map.getZoom(), lat: c.lat, lon: c.lng, bearing: map.getBearing(), pitch: map.getPitch() },
         trip: selectedId,
-        follow: follow.following() !== null || wantFollow,
+        follow: follow.following() !== null || pending.armed(),
       };
     };
     const writeHash = () => {
@@ -220,6 +227,16 @@
         followed = false;
       }
       if (view && sc.view) {
+        if (!reduced.matches) {
+          easing = true;
+          const done = () => {
+            if (!easing) return;
+            easing = false;
+            writeHash();
+          };
+          map.once('moveend', done);
+          setTimeout(done, 1000); // in case the move was a no-op and ends without an event
+        }
         map.easeTo({
           center: [sc.view.lon, sc.view.lat],
           zoom: sc.view.zoom,
@@ -234,12 +251,14 @@
         restoring = sc.trip;
         select(sc.trip);
       }
-      wantFollow = want && follow.following() !== sc.trip;
+      if (want && follow.following() !== sc.trip) pending.arm(sc.trip!, Date.now());
+      else pending.cancel();
       writeHash();
     };
     const onHashChange = () => applyScene(parseHash(location.hash), true);
     window.addEventListener('hashchange', onHashChange);
     applyScene(linked, false); // the map already stands at the linked view
+    if (linked.trip !== null) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
 
     let raf = 0;
     let lastDraw = -Infinity;
@@ -250,9 +269,10 @@
         vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
         const all = extra.length ? [...live.vehicles(now), ...extra] : live.vehicles(now);
         // a restored follow starts once the trip is on screen (its clock may not have synced before)
-        if (wantFollow && selectedId !== null && detailState === 'ready' && findVehicle(all, selectedId)) {
-          wantFollow = false;
-          follow.start(selectedId);
+        if (pending.armed()) {
+          const id = pending.poll(now, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));
+          if (id !== null) follow.start(id);
+          else if (!pending.armed()) writeHash(); // expired: follow=1 leaves the URL
         }
         const followId = follow.following();
         if (followId !== null) {
@@ -324,6 +344,7 @@
     {nowSec}
     live={status === 'live'}
     {followed}
+    {focusOnOpen}
     bind:el={panelEl}
     ontogglefollow={() => toggleFollowRef()}
     onclose={() => {

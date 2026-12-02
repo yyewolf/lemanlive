@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Follow, findVehicle, followOffset, viewSender } from './follow';
+import { Follow, PENDING_FOLLOW_MS, PendingFollow, findVehicle, followOffset, viewSender } from './follow';
 
 const here = () => ({ lon: 6, lat: 46 });
 
@@ -127,5 +127,44 @@ describe('viewSender', () => {
     s.cancel();
     vi.advanceTimersByTime(2000);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PendingFollow', () => {
+  it('is 10 s', () => expect(PENDING_FOLLOW_MS).toBe(10_000));
+  it('starts when the vehicle is drawn in time, once', () => {
+    const p = new PendingFollow();
+    p.arm('a', 1000);
+    expect(p.armed()).toBe(true);
+    expect(p.poll(5000, () => false)).toBeNull();
+    expect(p.armed()).toBe(true);
+    expect(p.poll(1000 + 9900, (id) => id === 'a')).toBe('a');
+    expect(p.armed()).toBe(false);
+    expect(p.poll(1000 + 9950, () => true)).toBeNull();
+  });
+  it('expires at 10 s without looking for the vehicle', () => {
+    const p = new PendingFollow();
+    p.arm('a', 1000);
+    let looked = false;
+    expect(
+      p.poll(1000 + 10_100, () => (looked = true)),
+    ).toBeNull();
+    expect(looked).toBe(false);
+    expect(p.armed()).toBe(false);
+  });
+  it('a gesture, a selection change or a close cancels it', () => {
+    const p = new PendingFollow();
+    p.arm('a', 0);
+    p.cancel();
+    expect(p.armed()).toBe(false);
+    expect(p.poll(1, () => true)).toBeNull();
+  });
+  it('reports whether it was armed when cancelled, and what it waits for', () => {
+    const p = new PendingFollow();
+    expect(p.cancel()).toBe(false);
+    p.arm('a', 0);
+    expect(p.id()).toBe('a');
+    expect(p.cancel()).toBe(true);
+    expect(p.id()).toBeNull();
   });
 });

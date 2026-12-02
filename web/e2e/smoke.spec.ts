@@ -761,3 +761,64 @@ test('the level switch never drops or doubles a vehicle', async ({ page }) => {
   // the layers match the level the frame reports
   expect(samples.filter((s) => (s.level === 'dots' ? s.dots : s.level === 'shapes' ? s.shapes : s.models) === 0)).toEqual([]);
 });
+
+test('a pending follow from a link is cancelled by the user taking the map', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+
+  // the trip's detail is slow, so the link's follow is still pending while the user pans
+  await page.route('**/api/trips/*', async (route) => {
+    await new Promise((r) => setTimeout(r, 3000));
+    await route.continue();
+  });
+  await page.goto('about:blank'); // a hash-only goto would not reload
+  await page.goto(`${baseURL}/?debug=1#map=11.50/46.2000/6.1900/-15/50&trip=${encodeURIComponent(id)}&follow=1`);
+  await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
+  expect(await page.evaluate(() => location.hash)).toContain('follow=1');
+
+  await page.mouse.move(400, 300);
+  await page.mouse.down();
+  await page.mouse.move(300, 250, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('follow=');
+
+  const panel = page.getByRole('region', { name: 'Trip details' });
+  await expect(panel.getByRole('heading')).not.toHaveText('Trip', { timeout: 10_000 });
+  const before = await page.evaluate(() => location.hash);
+  await page.waitForTimeout(2500);
+  expect(await page.evaluate(() => location.hash)).toBe(before);
+  await expect(panel.getByRole('button', { name: /follow/i })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a trip restored on load does not take focus; a click does', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  await page.goto('about:blank'); // a hash-only goto would not reload
+  await page.goto(`${baseURL}/?debug=1#trip=${encodeURIComponent(id)}`);
+  const panel = page.getByRole('region', { name: 'Trip details' });
+  await expect(panel.getByRole('heading')).not.toHaveText('Trip');
+  expect(await page.evaluate(() => !!document.activeElement?.closest('[aria-label="Trip details"]'))).toBe(false);
+
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.screenPoint((window as any).__lemanlive.vehicles()[0]?.id)?.x ?? -1))
+    .toBeGreaterThan(60);
+  const point = await page.evaluate(() => {
+    const l = (window as any).__lemanlive;
+    for (const v of l.vehicles()) {
+      const p = l.screenPoint(v.id);
+      if (p && p.x > 60 && p.x < window.innerWidth - 400 && p.y > 60 && p.y < window.innerHeight - 100) return p;
+    }
+    return null;
+  });
+  expect(point).not.toBeNull();
+  await page.mouse.click(point!.x, point!.y);
+  await expect(panel.getByRole('heading')).toBeFocused();
+});

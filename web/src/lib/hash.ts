@@ -2,11 +2,15 @@
 export type View = { zoom: number; lat: number; lon: number; bearing: number; pitch: number };
 export type Scene = { view: View | null; trip: string | null; follow: boolean };
 
-// The map's own limits: maxZoom 22, maxPitch 60, Web Mercator latitude.
-const MAX_ZOOM = 22;
+// The map's limits (map.ts builds the map with these, so the parser cannot drift from it) and Web Mercator latitude.
+export const MAX_ZOOM = 22;
+export const MAX_PITCH = 60;
 const MAX_LAT = 85;
-const MAX_PITCH = 60;
+const MAX_LON = 180;
+const MAX_BEARING = 360;
 const MAX_TRIP_LENGTH = 300;
+
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
 const NUMBER = /^-?\d+(\.\d+)?$/;
 
@@ -20,7 +24,13 @@ export function formatHash(s: Scene): string {
   const parts: string[] = [];
   if (s.view) {
     const v = s.view;
-    parts.push(`map=${fixed(v.zoom, 2)}/${fixed(v.lat, 4)}/${fixed(v.lon, 4)}/${whole(v.bearing)}/${whole(v.pitch)}`);
+    // clamped first, so rounding can never write a value the parser rejects
+    const zoom = clamp(v.zoom, 0, MAX_ZOOM);
+    const lat = clamp(v.lat, -MAX_LAT, MAX_LAT);
+    const lon = clamp(v.lon, -MAX_LON, MAX_LON);
+    const bearing = clamp(v.bearing, -MAX_BEARING, MAX_BEARING);
+    const pitch = clamp(v.pitch, 0, MAX_PITCH);
+    parts.push(`map=${fixed(zoom, 2)}/${fixed(lat, 4)}/${fixed(lon, 4)}/${whole(bearing)}/${whole(pitch)}`);
   }
   if (s.trip !== null) {
     parts.push(`trip=${encodeURIComponent(s.trip)}`);
@@ -33,8 +43,8 @@ function parseView(v: string): View | null {
   const p = v.split('/');
   if (p.length !== 5 || !p.every((x) => NUMBER.test(x))) return null;
   const [zoom, lat, lon, bearing, pitch] = p.map(Number);
-  if (zoom < 0 || zoom > MAX_ZOOM || Math.abs(lat) > MAX_LAT || Math.abs(lon) > 180) return null;
-  if (Math.abs(bearing) > 360 || pitch < 0 || pitch > MAX_PITCH) return null;
+  if (zoom < 0 || zoom > MAX_ZOOM || Math.abs(lat) > MAX_LAT || Math.abs(lon) > MAX_LON) return null;
+  if (Math.abs(bearing) > MAX_BEARING || pitch < 0 || pitch > MAX_PITCH) return null;
   return { zoom, lat, lon, bearing, pitch };
 }
 

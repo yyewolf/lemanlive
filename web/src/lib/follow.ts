@@ -101,3 +101,45 @@ export function viewSender(send: () => void, following: () => boolean, ms = FOLL
     },
   };
 }
+
+/** A restored follow waits this long for its vehicle to be drawn, then gives up. */
+export const PENDING_FOLLOW_MS = 10_000;
+
+/** A follow asked for by a link, waiting for the vehicle to be drawn. Any user action cancels it. */
+export class PendingFollow {
+  private target: string | null = null;
+  private since = 0;
+
+  arm(id: string, now: number): void {
+    this.target = id;
+    this.since = now;
+  }
+
+  armed(): boolean {
+    return this.target !== null;
+  }
+
+  id(): string | null {
+    return this.target;
+  }
+
+  /** Returns whether it was armed. */
+  cancel(): boolean {
+    const was = this.target !== null;
+    this.target = null;
+    return was;
+  }
+
+  /** The id to start following now (and disarms), or null: still waiting, expired or not armed. `drawn` is only asked while waiting. */
+  poll(now: number, drawn: (id: string) => boolean): string | null {
+    const id = this.target;
+    if (id === null) return null;
+    if (now - this.since >= PENDING_FOLLOW_MS) {
+      this.target = null;
+      return null;
+    }
+    if (!drawn(id)) return null;
+    this.target = null;
+    return id;
+  }
+}

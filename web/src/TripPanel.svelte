@@ -9,6 +9,7 @@
     nowSec,
     live,
     followed,
+    focusOnOpen = true,
     ontogglefollow,
     el = $bindable(),
     onclose,
@@ -20,6 +21,8 @@
     /** real-time delays are being received */
     live: boolean;
     followed: boolean;
+    /** False when the trip was opened by a link on load: the user did nothing, so focus stays put. */
+    focusOnOpen?: boolean;
     el?: HTMLElement;
     ontogglefollow: () => void;
     onclose: () => void;
@@ -28,7 +31,9 @@
   let showEarlier = $state(false);
   let heading = $state<HTMLHeadingElement>();
   // The panel is keyed on the trip, so it mounts once per selection: move focus to its heading.
-  onMount(() => heading?.focus());
+  onMount(() => {
+    if (focusOnOpen) heading?.focus();
+  });
   const model = $derived(detail ? panelModel(detail, nowSec, live && detail.delays != null) : null);
   const earlier = $derived(model ? model.stops.filter((s) => s.passed) : []);
   const shown = $derived(model ? model.stops.filter((s) => showEarlier || !s.passed) : []);

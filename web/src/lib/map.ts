@@ -1,5 +1,5 @@
 import * as maplibregl from 'maplibre-gl';
-import type { View } from './hash';
+import { MAX_PITCH, MAX_ZOOM, type View } from './hash';
 // maplibre-gl 6 loads its worker from a separate file next to the bundle; bundling
 // moves the bundle, so point it at the emitted copy.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -17,6 +17,8 @@ export function createMap(el: HTMLElement, view?: View): maplibregl.Map {
     zoom: view?.zoom ?? 11.5,
     pitch: view?.pitch ?? 50,
     bearing: view?.bearing ?? -15,
+    maxZoom: MAX_ZOOM,
+    maxPitch: MAX_PITCH,
     attributionControl: false,
   });
   map.addControl(new maplibregl.AttributionControl({ compact: false }));
