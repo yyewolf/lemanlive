@@ -21,6 +21,11 @@ const magic = "LLRG"
 // maxCount bounds the node and edge counts read from a file header.
 const maxCount = 1 << 30
 
+// readChunk is how many array elements Load reads and allocates at a time, so
+// a header claiming huge counts over a short file fails after a small
+// allocation instead of reserving the claimed size up front.
+const readChunk = 1 << 20
+
 // Write writes gzip( "LLRG" | FormatVersion | nodes | edges | Lat | Lon | Off | To | Kind ),
 // little-endian. Len, Comp and the grid are not stored.
 func (g *Graph) Write(w io.Writer) error {
@@ -71,17 +76,14 @@ func Load(path string) (*Graph, error) {
 	if nodes > maxCount || edges > maxCount {
 		return nil, fmt.Errorf("%w: implausible size", ErrFormat)
 	}
-	g := &Graph{
-		Lat:  make([]int32, nodes),
-		Lon:  make([]int32, nodes),
-		Off:  make([]uint32, nodes+1),
-		To:   make([]uint32, edges),
-		Kind: make([]Kinds, edges),
-	}
-	for _, v := range []any{g.Lat, g.Lon, g.Off, g.To, g.Kind} {
-		if err := binary.Read(r, binary.LittleEndian, v); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrFormat, err)
-		}
+	g := &Graph{}
+	g.Lat, err = readArray[int32](r, int(nodes), err)
+	g.Lon, err = readArray[int32](r, int(nodes), err)
+	g.Off, err = readArray[uint32](r, int(nodes)+1, err)
+	g.To, err = readArray[uint32](r, int(edges), err)
+	g.Kind, err = readArray[Kinds](r, int(edges), err)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrFormat, err)
 	}
 	if g.Off[0] != 0 || g.Off[nodes] != edges {
 		return nil, fmt.Errorf("%w: inconsistent offsets", ErrFormat)
@@ -98,4 +100,26 @@ func Load(path string) (*Graph, error) {
 	}
 	g.Finish()
 	return g, nil
+}
+
+// readArray reads n little-endian elements in chunks of readChunk, growing the
+// result only as data arrives. The result has exactly n elements. It does
+// nothing and returns prev when prev is an earlier read's error.
+func readArray[T int32 | uint32 | Kinds](r io.Reader, n int, prev error) ([]T, error) {
+	if prev != nil {
+		return nil, prev
+	}
+	buf := make([]T, min(n, readChunk))
+	out := make([]T, 0, min(n, readChunk))
+	for len(out) < n {
+		k := min(n-len(out), readChunk)
+		if err := binary.Read(r, binary.LittleEndian, buf[:k]); err != nil {
+			return nil, err
+		}
+		out = append(out, buf[:k]...)
+	}
+	if cap(out) > n {
+		out = append([]T(nil), out...)
+	}
+	return out, nil
 }

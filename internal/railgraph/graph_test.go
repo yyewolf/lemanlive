@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"lemanlive/internal/geo"
@@ -176,5 +177,24 @@ func TestNearEdges_RadiusKindAndLimit(t *testing.T) {
 	hits := sq.nearEdges(geo.Point{6.0, 46.5}, 150, KindRail, 2)
 	if len(hits) != 2 || hits[0].Dist > hits[1].Dist {
 		t.Fatal(hits)
+	}
+}
+
+func TestLoad_HugeHeaderWithoutDataAllocatesLittle(t *testing.T) {
+	// valid magic and version, a header claiming 1<<29 nodes and edges, no arrays
+	head := []byte("LLRG\x01\x00\x00\x00\x00\x00\x00\x20\x00\x00\x00\x20")
+	p := filepath.Join(t.TempDir(), "g.bin")
+	if err := os.WriteFile(p, gzipBytes(string(head)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Load(p)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrFormat) {
+		t.Fatal(err)
+	}
+	if d := after.TotalAlloc - before.TotalAlloc; d > 64<<20 {
+		t.Fatalf("allocated %d MiB for an empty file", d>>20)
 	}
 }
