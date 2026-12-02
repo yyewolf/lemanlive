@@ -10,6 +10,12 @@ import (
 	"lemanlive/internal/railgraph"
 )
 
+// maxRouteWorkers caps the goroutines that route legs. Each one holds router
+// scratch of 16 bytes per graph node (about 40 MB on the Swiss graph), and
+// the GC lets the heap grow to twice what is live, so each worker costs about
+// 80 MB of peak for a few seconds saved (3 s on 12 workers, 6 s on 2).
+const maxRouteWorkers = 2
+
 // LegRouter is satisfied by *railgraph.Router; tests use a fake.
 type LegRouter interface {
 	Leg(a, b geo.Point, ks railgraph.Kinds) ([]geo.Point, railgraph.LegResult)
@@ -49,7 +55,8 @@ type stopsKey struct {
 // ApplyGeometry replaces each trip's straight Path with a routed one, rewrites
 // StopTime.Dist and Trip.BBox. Trips with the same (kinds, stop sequence) share
 // one Path slice and one Stops-Dist computation. Legs are cached per
-// (from stop, to stop, kinds) and computed on GOMAXPROCS workers. r == nil is a no-op.
+// (from stop, to stop, kinds) while the paths are built, and computed on
+// min(GOMAXPROCS, maxRouteWorkers) workers. r == nil is a no-op.
 // Counts go to fd.Info.Geometry with keys "routed", "no_match", "no_path",
 // "too_long", "straight_mode" (legs), and "paths" (distinct paths).
 func ApplyGeometry(fd *FeedData, r LegRouter) {
@@ -128,7 +135,7 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 	}
 }
 
-// computeLegs routes every distinct leg of every sequence on GOMAXPROCS workers.
+// computeLegs routes every distinct leg of every sequence on at most maxRouteWorkers goroutines.
 func computeLegs(fd *FeedData, seqs map[seqKey]*seqOut, r LegRouter) map[legKey]legVal {
 	set := make(map[legKey]struct{})
 	for _, so := range seqs {
@@ -145,7 +152,7 @@ func computeLegs(fd *FeedData, seqs map[seqKey]*seqOut, r LegRouter) map[legKey]
 	vals := make([]legVal, len(keys))
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for w := 0; w < runtime.GOMAXPROCS(0); w++ {
+	for w := 0; w < min(runtime.GOMAXPROCS(0), maxRouteWorkers); w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

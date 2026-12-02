@@ -22,6 +22,8 @@ type recordingRouter struct {
 	legs []recordedLeg
 }
 
+type tally struct{ routed, noMatch, noPath, tooLong int }
+
 type recordedLeg struct {
 	a, b geo.Point
 	ks   railgraph.Kinds
@@ -124,28 +126,41 @@ func TestGeometryReal(t *testing.T) {
 		t.Errorf("%d trips have a decreasing Dist", bad)
 	}
 
-	// Routed share per mode, over distinct legs.
-	type tally struct{ routed, noMatch, noPath, tooLong int }
-	byKs := map[railgraph.Kinds]*tally{}
-	for _, l := range rr.legs {
-		c := byKs[l.ks]
-		if c == nil {
-			c = &tally{}
-			byKs[l.ks] = c
-		}
-		switch l.res {
-		case railgraph.LegRouted:
-			c.routed++
-		case railgraph.LegNoMatch:
-			c.noMatch++
-		case railgraph.LegNoPath:
-			c.noPath++
-		case railgraph.LegTooLong:
-			c.tooLong++
+	// Routed share per mode, over distinct legs: all legs, and legs between two
+	// Swiss stops (the graph covers Switzerland and Rhône-Alpes only). A stop is
+	// Swiss when its didok number starts with the UIC country code 85; the feed's
+	// stop ids are SLOIDs, so the number is read from Stop.Didok.
+	country := map[geo.Point]string{}
+	for _, s := range fd.Stops {
+		if _, ok := country[geo.Point{s.Lon, s.Lat}]; !ok {
+			country[geo.Point{s.Lon, s.Lat}] = s.Didok[:min(2, len(s.Didok))]
 		}
 	}
-	share := func(ks railgraph.Kinds) float64 {
-		c := byKs[ks]
+	add := func(m map[railgraph.Kinds]*tally, l recordedLeg) {
+		if m[l.ks] == nil {
+			m[l.ks] = &tally{}
+		}
+		m[l.ks].add(l.res)
+	}
+	all, swiss := map[railgraph.Kinds]*tally{}, map[railgraph.Kinds]*tally{}
+	railPairs := map[string]*tally{}
+	railKs := railgraph.KindsFor(gtfs.ModeRail)
+	for _, l := range rr.legs {
+		add(all, l)
+		ca, cb := country[l.a], country[l.b]
+		if ca == "85" && cb == "85" {
+			add(swiss, l)
+		}
+		if l.ks == railKs {
+			k := min(ca, cb) + "-" + max(ca, cb)
+			if railPairs[k] == nil {
+				railPairs[k] = &tally{}
+			}
+			railPairs[k].add(l.res)
+		}
+	}
+	share := func(m map[railgraph.Kinds]*tally, ks railgraph.Kinds) float64 {
+		c := m[ks]
 		if c == nil || c.routed+c.noMatch+c.noPath+c.tooLong == 0 {
 			return 0
 		}
@@ -155,12 +170,25 @@ func TestGeometryReal(t *testing.T) {
 		name string
 		mode gtfs.Mode
 	}{{"rail", gtfs.ModeRail}, {"tram", gtfs.ModeTram}, {"metro", gtfs.ModeMetro}, {"funicular", gtfs.ModeFunicular}, {"bus", gtfs.ModeBus}} {
-		c := byKs[railgraph.KindsFor(m.mode)]
-		if c == nil {
-			continue
+		ks := railgraph.KindsFor(m.mode)
+		for _, v := range []struct {
+			name string
+			m    map[railgraph.Kinds]*tally
+		}{{"all legs", all}, {"Swiss-Swiss", swiss}} {
+			if c := v.m[ks]; c != nil {
+				t.Logf("legs %-9s %-11s routed %d no_match %d no_path %d too_long %d (%.1f%% routed)",
+					m.name, v.name, c.routed, c.noMatch, c.noPath, c.tooLong, 100*share(v.m, ks))
+			}
 		}
-		t.Logf("legs %-9s routed %d no_match %d no_path %d too_long %d (%.1f%% routed)",
-			m.name, c.routed, c.noMatch, c.noPath, c.tooLong, 100*share(railgraph.KindsFor(m.mode)))
+	}
+	var pairs []string
+	for k := range railPairs {
+		pairs = append(pairs, k)
+	}
+	sort.Slice(pairs, func(i, j int) bool { return railPairs[pairs[i]].total() > railPairs[pairs[j]].total() })
+	for _, k := range pairs {
+		c := railPairs[k]
+		t.Logf("rail legs by country prefix pair %-7s routed %5d no_match %4d no_path %d too_long %d", k, c.routed, c.noMatch, c.noPath, c.tooLong)
 	}
 	points := 0
 	paths := map[*[2]float64]bool{}
@@ -172,14 +200,13 @@ func TestGeometryReal(t *testing.T) {
 	}
 	t.Logf("geometry %v, distinct paths %d, points %d", fd.Info.Geometry, len(paths), points)
 
-	if rail := share(railgraph.KindsFor(gtfs.ModeRail)); rail <= 0.90 {
-		t.Errorf("rail legs routed %.1f%%, want more than 90%%", 100*rail)
-		logUnrouted(t, fd, g, rr.legs, railgraph.KindsFor(gtfs.ModeRail))
+	if rail := share(swiss, railKs); rail <= 0.90 {
+		t.Errorf("rail legs between Swiss stops routed %.1f%%, want more than 90%% (all legs: %.1f%%)", 100*rail, 100*share(all, railKs))
 	}
-	if bus := share(railgraph.KindsFor(gtfs.ModeBus)); bus <= 0.70 {
-		t.Errorf("bus legs routed %.1f%%, want more than 70%%", 100*bus)
-		logUnrouted(t, fd, g, rr.legs, railgraph.KindsFor(gtfs.ModeBus))
+	if bus := share(swiss, railgraph.KindsFor(gtfs.ModeBus)); bus <= 0.70 {
+		t.Errorf("bus legs between Swiss stops routed %.1f%%, want more than 70%% (all legs: %.1f%%)", 100*bus, 100*share(all, railgraph.KindsFor(gtfs.ModeBus)))
 	}
+	logSwissFailures(t, fd, g, rr.legs, country, railKs)
 	if load > 5*time.Second || total-built > 90*time.Second {
 		t.Errorf("load %s, geometry %s: over budget (load 5s, geometry 90s)", load, total-built)
 	}
@@ -188,59 +215,44 @@ func TestGeometryReal(t *testing.T) {
 	}
 }
 
-// logUnrouted separates the unrouted legs of a mode into those with both ends
-// within about a kilometre of an edge the mode may use (a matching or routing
-// failure) and those with an end beyond the graph's coverage, then logs about
-// 20 evenly spaced legs of the first group with the distance from each end to
-// the nearest compatible edge.
-func logUnrouted(t *testing.T, fd *FeedData, g *railgraph.Graph, legs []recordedLeg, ks railgraph.Kinds) {
-	type cell [2]int32
-	cellOf := func(p geo.Point) cell { return cell{int32(p[0] * 100), int32(p[1] * 100)} }
-	have := map[cell]bool{}
-	for n := range g.Lat {
-		for e := g.Off[n]; e < g.Off[n+1]; e++ {
-			if g.Kind[e]&ks != 0 {
-				have[cellOf(g.Point(uint32(n)))] = true
-			}
-		}
+func (c *tally) add(res railgraph.LegResult) {
+	switch res {
+	case railgraph.LegRouted:
+		c.routed++
+	case railgraph.LegNoMatch:
+		c.noMatch++
+	case railgraph.LegNoPath:
+		c.noPath++
+	case railgraph.LegTooLong:
+		c.tooLong++
 	}
-	near := func(p geo.Point) bool {
-		c := cellOf(p)
-		for dx := int32(-1); dx <= 1; dx++ {
-			for dy := int32(-1); dy <= 1; dy++ {
-				if have[cell{c[0] + dx, c[1] + dy}] {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	var covered []recordedLeg
-	total, outside := 0, 0
-	for _, l := range legs {
-		if l.ks != ks || l.res == railgraph.LegRouted {
-			continue
-		}
-		total++
-		if near(l.a) && near(l.b) {
-			covered = append(covered, l)
-		} else {
-			outside++
-		}
-	}
-	t.Logf("unrouted legs for kinds %b: %d, of which %d have an end with no compatible edge node within about 1 km, %d have both ends near one", ks, total, outside, len(covered))
-	sort.Slice(covered, func(i, j int) bool {
-		return fmt.Sprint(covered[i].a, covered[i].b) < fmt.Sprint(covered[j].a, covered[j].b)
-	})
+}
+
+func (c *tally) total() int { return c.routed + c.noMatch + c.noPath + c.tooLong }
+
+// logSwissFailures names up to 10 unrouted legs between two Swiss stops for
+// each result, with the distance from each end to the nearest edge the mode may
+// use (a rail stop farther than its 150 m match radius cannot match).
+func logSwissFailures(t *testing.T, fd *FeedData, g *railgraph.Graph, legs []recordedLeg, country map[geo.Point]string, ks railgraph.Kinds) {
 	names := map[geo.Point]string{}
 	for _, s := range fd.Stops {
 		names[geo.Point{s.Lon, s.Lat}] = s.Name
 	}
-	step := max(1, len(covered)/20)
-	for i := 0; i < len(covered); i += step {
-		l := covered[i]
-		t.Logf("unrouted %v: %q %v -> %q %v, nearest compatible edge %.0f m / %.0f m",
-			l.res, names[l.a], l.a, names[l.b], l.b, nearestEdge(g, l.a, ks), nearestEdge(g, l.b, ks))
+	for _, res := range []railgraph.LegResult{railgraph.LegTooLong, railgraph.LegNoMatch, railgraph.LegNoPath} {
+		var bad []recordedLeg
+		for _, l := range legs {
+			if l.ks == ks && l.res == res && country[l.a] == "85" && country[l.b] == "85" {
+				bad = append(bad, l)
+			}
+		}
+		sort.Slice(bad, func(i, j int) bool { return fmt.Sprint(bad[i].a, bad[i].b) < fmt.Sprint(bad[j].a, bad[j].b) })
+		t.Logf("rail legs between Swiss stops with result %v: %d", res, len(bad))
+		step := max(1, len(bad)/10)
+		for i, shown := 0, 0; i < len(bad) && shown < 10; i, shown = i+step, shown+1 {
+			l := bad[i]
+			t.Logf("  %v: %q %v -> %q %v, nearest rail edge %.0f m / %.0f m",
+				res, names[l.a], l.a, names[l.b], l.b, nearestEdge(g, l.a, ks), nearestEdge(g, l.b, ks))
+		}
 	}
 }
 

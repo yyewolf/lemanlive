@@ -2,8 +2,10 @@ package timetable
 
 import (
 	"math"
+	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"lemanlive/internal/geo"
 	"lemanlive/internal/gtfs"
@@ -435,5 +437,56 @@ func TestApply_OnePointLeg(t *testing.T) {
 	}
 	if d[1] != 0 || d[2] <= 0 {
 		t.Fatal(d)
+	}
+}
+
+// concurrencyRouter records the most simultaneous Leg calls.
+type concurrencyRouter struct {
+	mu        sync.Mutex
+	cur, peak int
+}
+
+func (c *concurrencyRouter) Leg(a, b geo.Point, _ railgraph.Kinds) ([]geo.Point, railgraph.LegResult) {
+	c.mu.Lock()
+	c.cur++
+	c.peak = max(c.peak, c.cur)
+	c.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	c.mu.Lock()
+	c.cur--
+	c.mu.Unlock()
+	return []geo.Point{a, b}, railgraph.LegRouted
+}
+
+func TestApplyGeometry_CapsWorkers(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(16))
+	build := func() *FeedData {
+		var pts []geo.Point
+		for i := 0; i < 40; i++ {
+			pts = append(pts, geo.Point{6.1 + float64(i)*0.01, 46.2})
+		}
+		fd := feedOf(pts)
+		for i := uint32(0); i+1 < 40; i++ {
+			addTrip(fd, gtfs.ModeRail, "t", i, i+1)
+		}
+		return fd
+	}
+	cr := &concurrencyRouter{}
+	fd := build()
+	ApplyGeometry(fd, cr)
+	if cr.peak > maxRouteWorkers {
+		t.Errorf("%d legs routed at once, want at most %d", cr.peak, maxRouteWorkers)
+	}
+	if fd.Info.Geometry["routed"] != 39 {
+		t.Errorf("geometry %v, want 39 routed", fd.Info.Geometry)
+	}
+	// Same results with a single worker.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	fd2 := build()
+	ApplyGeometry(fd2, &concurrencyRouter{})
+	for i := range fd.Trips {
+		if len(fd.Trips[i].Path) != len(fd2.Trips[i].Path) || fd.Trips[i].Stops[1].Dist != fd2.Trips[i].Stops[1].Dist {
+			t.Fatalf("trip %d differs between 16 and 1 procs", i)
+		}
 	}
 }
