@@ -1,4 +1,4 @@
-import { dimsFor } from './chain';
+import { dimsFor, drawDistance, trainLength } from './chain';
 import type { Mode, Vehicle } from './live';
 import { bodyColor, colorFor } from './palette';
 import { makePath, type Pose } from './path';
@@ -19,7 +19,9 @@ export type SyntheticSpec = {
 export function syntheticVehicle(s: SyntheticSpec): Vehicle {
   const dims = dimsFor(s.mode, s.category);
   const geom = makePath(s.path);
-  const pose: Pose = geom.poseAt(s.mid, { lon: 0, lat: 0, bearing: 0 });
+  // clamped inside the leg (the whole path) like a real vehicle's midpoint
+  const drawDist = drawDistance(s.mid, 0, geom.length, trainLength(dims));
+  const pose: Pose = geom.poseAt(drawDist, { lon: 0, lat: 0, bearing: 0 });
   const trip = { color: s.color, mode: s.mode, category: s.category, operator: s.operator ?? '' };
   return {
     id: s.id,
@@ -32,7 +34,7 @@ export function syntheticVehicle(s: SyntheticSpec): Vehicle {
     category: s.category,
     dims,
     geom,
-    drawDist: s.mid,
+    drawDist,
     legLo: 0,
     legHi: geom.length,
   };

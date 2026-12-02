@@ -632,3 +632,132 @@ test('editing the hash moves the map and opens or closes the trip', async ({ pag
   await expect(panel).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.zoom() as number)).toBeCloseTo(13, 1);
 });
+
+// A path of straight and curved parts, `len` metres long from (lon, lat), heading north then bending east.
+const bendFrom = (lon: number, lat: number) => {
+  const mDeg = 111195.0802;
+  const kx = mDeg * Math.cos((lat * Math.PI) / 180);
+  const pts: [number, number][] = [];
+  for (let y = 0; y <= 300; y += 50) pts.push([lon, lat + y / mDeg]);
+  for (let a = 5; a <= 90; a += 5) {
+    const r = (a * Math.PI) / 180;
+    pts.push([lon + (300 - 300 * Math.cos(r)) / kx, lat + (300 + 300 * Math.sin(r)) / mDeg]);
+  }
+  return pts;
+};
+
+const metres = (a: { lon: number; lat: number }, b: { lon: number; lat: number }) => {
+  const kx = 111195.0802 * Math.cos((a.lat * Math.PI) / 180);
+  return Math.hypot((a.lon - b.lon) * kx, (a.lat - b.lat) * 111195.0802);
+};
+
+test('3D scene holds 20 fps in software WebGL', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  // the fixture's busiest point: where its vehicles are, with a handful of cars around it
+  await page.evaluate(() => {
+    const l = (window as any).__lemanlive;
+    const v = l.vehicles()[0];
+    l.camera({ lon: v.lon, lat: v.lat, zoom: 15 });
+    l.setZoom(15);
+  });
+  await page.waitForTimeout(3000);
+  expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
+  expect(await page.evaluate(() => (window as any).__lemanlive.fps() as number)).toBeGreaterThanOrEqual(20);
+});
+
+test('no vehicle jumps across zoom levels', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const where = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  const path = bendFrom(where.lon, where.lat);
+  const lens = { 'syn-bus': 150, 'syn-train': 300, 'syn-near': 12 }; // metres along the path; syn-near stands by the path's end
+  await page.evaluate(
+    ([p, mids]) => {
+      const l = (window as any).__lemanlive;
+      l.inject({ id: 'syn-bus', mode: 'bus', category: 'B', line: '3', operator: 'TPG', path: p, mid: mids['syn-bus'] });
+      l.inject({ id: 'syn-train', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: p, mid: mids['syn-train'] });
+      // a long train whose middle is 12 m from the start of its leg: the cars must be clamped inside the leg
+      l.inject({ id: 'syn-near', mode: 'rail', category: 'IC', line: 'IC1', operator: 'SBB', path: p, mid: mids['syn-near'] });
+    },
+    [path, lens] as const,
+  );
+  const ids = Object.keys(lens);
+  const probe = async (zoom: number) => {
+    await page.evaluate((z) => {
+      const l = (window as any).__lemanlive;
+      l.camera({ lon: l.vehicles()[0].lon, lat: l.vehicles()[0].lat, zoom: z });
+    }, zoom);
+    await page.waitForTimeout(400);
+    return page.evaluate((list) => {
+      const l = (window as any).__lemanlive;
+      return { level: l.level() as string, pts: list.map((id) => l.drawnPoint(id) as { lon: number; lat: number }) };
+    }, ids);
+  };
+  // each threshold up and down; the hysteresis band 11.85..12.15 and 13.85..14.15 keeps the level it had
+  const steps: [number, string][] = [
+    [11.5, 'dots'], [11.9, 'dots'], [12.2, 'shapes'], [11.9, 'shapes'], [11.8, 'dots'], [12.2, 'shapes'],
+    [13.9, 'shapes'], [14.2, 'models'], [13.9, 'models'], [13.8, 'shapes'], [14.2, 'models'], [12.2, 'shapes'],
+  ];
+  let base: { lon: number; lat: number }[] | undefined;
+  for (const [z, level] of steps) {
+    const r = await probe(z);
+    expect(r.level, `level at ${z}`).toBe(level);
+    base ??= r.pts;
+    r.pts.forEach((pt, i) => {
+      expect(pt, `${ids[i]} drawn at ${z}`).toBeTruthy();
+      expect(metres(pt, base![i]), `${ids[i]} moved at zoom ${z} (${level})`).toBeLessThan(1);
+    });
+  }
+});
+
+test('the level switch never drops or doubles a vehicle', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const where = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  await page.evaluate(
+    ([p]) => {
+      const l = (window as any).__lemanlive;
+      l.inject({ id: 'syn-train', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: p, mid: 250 });
+      l.camera({ lon: l.vehicles()[0].lon, lat: l.vehicles()[0].lat, zoom: 11 });
+    },
+    [bendFrom(where.lon, where.lat)] as const,
+  );
+  // sweep the zoom up and down in 0.05 steps, a frame apart; read what each frame's layers drew
+  const samples = await page.evaluate(async () => {
+    const l = (window as any).__lemanlive;
+    const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const zs: number[] = [];
+    for (let z = 11; z <= 15; z += 0.05) zs.push(z);
+    for (let z = 15; z >= 11; z -= 0.05) zs.push(z);
+    const out: { z: number; level: string; dots: number; shapes: number; models: number }[] = [];
+    for (const z of zs) {
+      l.setZoom(z);
+      await frame();
+      const d = l.drawn() as Record<string, number>;
+      const models = Object.entries(d).reduce((n, [k, v]) => n + (k.startsWith('body-') ? v : 0), 0);
+      out.push({ z, level: l.level(), dots: d.glow ?? 0, shapes: d.shapes ?? 0, models });
+    }
+    return out;
+  });
+  const kinds = (s: (typeof samples)[number]) => [s.dots, s.shapes, s.models].filter((n) => n > 0).length;
+  expect(samples.filter((s) => kinds(s) !== 1)).toEqual([]);
+  expect(new Set(samples.map((s) => s.level))).toEqual(new Set(['dots', 'shapes', 'models']));
+  // the layers match the level the frame reports
+  expect(samples.filter((s) => (s.level === 'dots' ? s.dots : s.level === 'shapes' ? s.shapes : s.models) === 0)).toEqual([]);
+});

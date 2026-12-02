@@ -478,13 +478,12 @@ export class Vehicles {
     });
 
     if (this.lvl === 'dots') {
-      this.overlay.setProps({ layers: [...this.dotLayers(vs, frame), ring] });
+      this.setLayers([...this.dotLayers(vs, frame), ring]);
       return;
     }
 
     this.labels.update(vs, zoom);
-    this.overlay.setProps({
-      layers: [
+    this.setLayers([
         ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
         ...this.headlights(vs, frame, zoom),
         new TextLayer<Vehicle>({
@@ -520,8 +519,40 @@ export class Vehicles {
           updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame },
         }),
         ring,
-      ],
-    });
+    ]);
+  }
+
+  private counts: Record<string, number> = {};
+
+  /** Where a vehicle is drawn: the middle car, or the middle of the two middle cars, as models (the average of all cars
+   *  would sit inside a bend); its own position otherwise (debug hook). */
+  drawnPoint(id: string): { lon: number; lat: number } | null {
+    const v = this.current.find((x) => x.id === id);
+    if (!v) return null;
+    if (this.lvl !== 'models') return { lon: v.lon, lat: v.lat };
+    const at = this.current.indexOf(v);
+    const pts: [number, number][] = [];
+    for (const set of this.sets) {
+      const c = set.cars;
+      for (let i = 0; i < c.count; i++) if (c.owner[i] === at) pts.push([c.positions[i * 3], c.positions[i * 3 + 1]]);
+    }
+    if (pts.length === 0) return null;
+    const mean = pts.reduce((m, p) => [m[0] + p[0] / pts.length, m[1] + p[1] / pts.length], [0, 0]);
+    pts.sort((p, q) => Math.hypot(p[0] - mean[0], p[1] - mean[1]) - Math.hypot(q[0] - mean[0], q[1] - mean[1]));
+    const mid = pts.slice(0, pts.length % 2 ? 1 : 2);
+    return { lon: mid.reduce((n, p) => n + p[0], 0) / mid.length, lat: mid.reduce((n, p) => n + p[1], 0) / mid.length };
+  }
+
+  /** How many items each layer of the last frame drew, by layer id (debug hook: which representation is on screen). */
+  drawn(): Record<string, number> {
+    return { ...this.counts };
+  }
+
+  private setLayers(layers: { id: string; props: { data?: unknown } }[]): void {
+    const counts: Record<string, number> = {};
+    for (const l of layers) counts[l.id] = (l.props.data as { length: number } | undefined)?.length ?? 0;
+    this.counts = counts;
+    this.overlay.setProps({ layers: layers as never });
   }
 
   private shapeLayer(vs: Vehicle[], frame: number) {

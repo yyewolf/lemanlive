@@ -128,9 +128,23 @@
     });
 
     const extra: Vehicle[] = [];
+    const frames: number[] = []; // debug hook: rAF timestamps of the last 2 s
+    const stamp = (t: number) => {
+      frames.push(t);
+      while (frames.length && frames[0] < t - 2000) frames.shift();
+      debugRaf = requestAnimationFrame(stamp);
+    };
+    let debugRaf = 0;
     let debugNowMs: number | null = null; // debug hook: light the scene as of this instant
     if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
+      debugRaf = requestAnimationFrame(stamp);
       (window as unknown as Record<string, unknown>).__lemanlive = {
+        // frames per second over the last 2 s of animation frames
+        fps: () => (frames.length < 2 ? 0 : ((frames.length - 1) * 1000) / (frames[frames.length - 1] - frames[0])),
+        frameTimes: () => frames.slice(),
+        setZoom: (z: number) => map.setZoom(z),
+        drawn: () => vehicles.drawn(),
+        drawnPoint: (id: string) => vehicles.drawnPoint(id),
         vehicles: () => live.vehicles(Date.now()),
         status: () => status,
         forceSilence: (seconds: number) => (forcedSilence = seconds),
@@ -280,6 +294,7 @@
       hashes.cancel();
       selection.destroy();
       cancelAnimationFrame(raf);
+      cancelAnimationFrame(debugRaf);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
       unsubStatus();
