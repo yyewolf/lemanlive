@@ -12,6 +12,7 @@ export type SyntheticSpec = {
   color?: string;
   path: [number, number][]; // lon, lat
   mid: number; // metres along the path
+  alpha?: number;
 };
 
 /** A stationary vehicle on a given path, for looking at bends and colours in dev and e2e (never used in production). */
@@ -27,7 +28,7 @@ export function syntheticVehicle(s: SyntheticSpec): Vehicle {
     color: colorFor(trip),
     body: bodyColor(trip),
     line: s.line,
-    alpha: 1,
+    alpha: s.alpha ?? 1,
     category: s.category,
     dims,
     geom,

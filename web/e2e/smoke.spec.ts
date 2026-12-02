@@ -317,7 +317,9 @@ test('3D models from zoom 14: the fixture train and a synthetic train on a curve
   await shot('curve-z18');
   await page.evaluate((o) => (window as any).__lemanlive.camera({ ...o, zoom: 17.6, pitch: 55, bearing: 200 }), m);
   await shot('curve-pitched');
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-curve.png') });
   await shot('curve-pitched');
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-curve.png') });
 });
 
 test('vehicles injected after load get their line label', async ({ page }) => {
@@ -351,4 +353,48 @@ test('vehicles injected after load get their line label', async ({ page }) => {
     .toEqual(['S10', 'IC5', '15', '3']);
   await page.waitForTimeout(800);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/labels-after-inject.png') });
+});
+
+test('labels follow a re-injected vehicle; noses, curve and fade screenshots', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat };
+  });
+  const at = (a: number) => {
+    // a straight eastbound 400 m path, shifted north by `a` metres
+    const kx = 111195.0802 * Math.cos((c.lat * Math.PI) / 180);
+    return [
+      [c.lon, c.lat + (80 + a) / 111195.0802],
+      [c.lon + 400 / kx, c.lat + (80 + a) / 111195.0802],
+    ];
+  };
+  const inject = (path: number[][], extra: object = {}) =>
+    page.evaluate(
+      ([p, e]) =>
+        (window as any).__lemanlive.inject({ id: 'syn', mode: 'rail', category: 'IC', line: 'IC9', operator: 'SBB', path: p, mid: 200, ...(e as object) }),
+      [path, extra] as const,
+    );
+  const point = () =>
+    page.evaluate(() => ((window as any).__lemanlive.labelPoints() as [string, number, number][]).find((l) => l[0] === 'IC9') ?? null);
+  await page.evaluate((o) => (window as any).__lemanlive.camera(o), { ...c, zoom: 17.2, pitch: 0 });
+  await inject(at(0));
+  await expect.poll(point).not.toBeNull();
+  const first = (await point())!;
+  await inject(at(40)); // same id, a new object 40 m further north
+  await expect.poll(async () => (await point())?.[2]).toBeGreaterThan(first[2] + 0.0002);
+
+  // close, pitched, both ends of a multi-car train
+  await inject(at(0));
+  await page.evaluate((o) => (window as any).__lemanlive.camera(o), { ...c, lat: c.lat + 80 / 111195.0802, lon: c.lon + 200 / (111195.0802 * Math.cos((c.lat * Math.PI) / 180)), zoom: 17.4, pitch: 55, bearing: 150 });
+  await page.waitForTimeout(2500);
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-train-noses.png') });
+  // half faded
+  await inject(at(0), { alpha: 0.5 });
+  await page.waitForTimeout(1000);
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-fade.png') });
 });

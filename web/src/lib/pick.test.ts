@@ -58,3 +58,17 @@ describe('pickNearest', () => {
     expect(tap('out')).toBe('ic');
   });
 });
+
+describe('pickNearest with several points per vehicle', () => {
+  it('counts a vehicle once', () => {
+    const c = [
+      { id: 'a', x: 100, y: 100, rank: 0 },
+      { id: 'a', x: 101, y: 100, rank: 0 },
+      { id: 'a', x: 102, y: 100, rank: 0 },
+      { id: 'b', x: 103, y: 100, rank: 0 },
+    ];
+    expect(pickNearest(c, 100, 100, 16)).toBe('a');
+    expect(pickNearest(c, 100, 100, 16, { id: 'a', x: 100, y: 100 })).toBe('b');
+    expect(pickNearest(c, 100, 100, 16, { id: 'b', x: 100, y: 100 })).toBe('a');
+  });
+});

@@ -86,9 +86,15 @@
         zoom: () => map.getZoom(),
         level: () => vehicles.level(),
         labels: () => vehicles.labelText(),
+        labelPoints: () => vehicles.labelPoints(),
         // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
         // a stationary vehicle on a given path (see lib/debug.ts), to look at bends and liveries
-        inject: (spec: SyntheticSpec) => extra.push(syntheticVehicle(spec)),
+        inject: (spec: SyntheticSpec) => {
+          const v = syntheticVehicle(spec);
+          const at = extra.findIndex((x) => x.id === v.id);
+          if (at >= 0) extra[at] = v; // same id, new object: what Live does when a trip is re-added
+          else extra.push(v);
+        },
         camera: (o: { lon: number; lat: number; zoom: number; pitch?: number; bearing?: number }) =>
           map.jumpTo({ center: [o.lon, o.lat], zoom: o.zoom, pitch: o.pitch ?? 0, bearing: o.bearing ?? 0 }),
         jumpTo: (id: string, zoom: number) => {

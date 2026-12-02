@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyBoost, bodyMesh, glassMesh, KINDS, kindFor, yawFor } from './meshes';
+import { bodyBoost, VARIANTS, bodyMesh, glassMesh, KINDS, kindFor, yawFor } from './meshes';
 
 const axis = (m: { positions: Float32Array }, a: number) => m.positions.filter((_, i) => i % 3 === a);
 
@@ -49,6 +49,30 @@ describe('meshes', () => {
     expect(Math.max(...axis(glass, 0))).toBeGreaterThan(Math.max(...axis(body, 0)));
     expect(Math.min(...axis(glass, 2))).toBeGreaterThan(0);
     expect(Math.max(...axis(glass, 2))).toBeLessThan(4.2);
+  });
+
+  it('tapers only the outer ends: head at +Y, tail at -Y, middle neither, single both', () => {
+    const widthAt = (variant: (typeof VARIANTS)[number], y: number) => {
+      const m = bodyMesh('railcar', 24, variant);
+      const xs = m.positions.filter((_, i) => i % 3 === 0 && Math.abs(m.positions[i + 1] - y) < 1e-6);
+      return Math.max(...xs) - Math.min(...xs);
+    };
+    const full = 2.9;
+    const nose = 2.9 * 0.72;
+    expect(widthAt('head', -0.5)).toBeCloseTo(full, 5);
+    expect(widthAt('head', 0.5)).toBeCloseTo(nose, 5);
+    expect(widthAt('tail', -0.5)).toBeCloseTo(nose, 5);
+    expect(widthAt('tail', 0.5)).toBeCloseTo(full, 5);
+    expect(widthAt('middle', -0.5)).toBeCloseTo(full, 5);
+    expect(widthAt('middle', 0.5)).toBeCloseTo(full, 5);
+    expect(widthAt('single', -0.5)).toBeCloseTo(nose, 5);
+    expect(widthAt('single', 0.5)).toBeCloseTo(nose, 5);
+    for (const variant of VARIANTS) {
+      const m = bodyMesh('railcar', 24, variant);
+      const ys = m.positions.filter((_, i) => i % 3 === 1);
+      expect(Math.min(...ys)).toBeCloseTo(-0.5, 6);
+      expect(Math.max(...ys)).toBeCloseTo(0.5, 6);
+    }
   });
 
   it('widens bodies only while they would be thinner than a few pixels', () => {

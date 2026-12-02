@@ -33,7 +33,8 @@ export function pickNearest(
   if (!near.length) return null;
   const limit = near[0].d + TIE_PX;
   const tied = near.filter((e) => e.d <= limit).sort((a, b) => a.c.rank - b.c.rank || (a.c.id < b.c.id ? -1 : 1));
-  const ids = [...tied, ...near.filter((e) => e.d > limit)].map((e) => e.c.id);
+  // a vehicle may offer several points (one per car): it counts once, at its nearest
+  const ids = [...new Set([...tied, ...near.filter((e) => e.d > limit)].map((e) => e.c.id))];
   if (last && Math.hypot(last.x - x, last.y - y) <= TIE_PX) {
     const at = ids.indexOf(last.id);
     if (at >= 0) return ids[(at + 1) % ids.length];

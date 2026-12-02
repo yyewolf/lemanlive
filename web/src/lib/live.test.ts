@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
+import { Labels } from './vehicles';
 import { ageText, Live, statusWord, type Transport } from './live';
 import { distanceAt, effective } from './position';
 import { decodePolyline } from './polyline';
@@ -76,6 +77,21 @@ beforeEach(() => {
 afterEach(() => {
   live.destroy();
   vi.useRealTimers();
+});
+
+describe('Live and Labels', () => {
+  it('a trip re-added by a stream event is the object the labels hold', async () => {
+    await start();
+    const labels = new Labels();
+    const before = live.vehicles(Date.now());
+    labels.update(before, 14);
+    expect(labels.data[0]).toBe(before[0]);
+    tr.handlers.trip!({ trip: trip() }); // same id: Live builds a new Vehicle
+    const after = live.vehicles(Date.now());
+    expect(after[0]).not.toBe(before[0]);
+    expect(labels.update(after, 14)).toBe(true);
+    expect(labels.data[0]).toBe(after[0]);
+  });
 });
 
 describe('Live', () => {

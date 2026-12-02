@@ -1,7 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Vehicle } from './live';
 import { makePath } from './path';
-import { CarBuffers, fillCandidates, Labels, VehicleBuffers } from './vehicles';
+import { dimsFor, drawDistance, trainLength } from './chain';
+import { pickNearest } from './pick';
+import { CarBuffers, fillCandidates, Labels, Vehicles, VehicleBuffers } from './vehicles';
+
+// the overlay records the layers it is given, so a test can read the props deck would receive
+const given: { layers: { id: string; props: Record<string, unknown> }[] }[] = [];
+vi.mock('@deck.gl/mapbox', () => ({
+  MapboxOverlay: class {
+    setProps(p: (typeof given)[number]) {
+      given.push(p);
+    }
+  },
+}));
 
 function v(id: string, lon: number, bearing: number, alpha = 1): Vehicle {
   return { id, lon, lat: 46.2, bearing, mode: 'rail', color: '#ff0000', alpha } as Vehicle;
@@ -170,5 +182,143 @@ describe('fillCandidates', () => {
     fillCandidates([w('e', 1, 'rail')], project, out);
     expect(out[0]).toBe(first);
     expect(out[0].id).toBe('e');
+  });
+});
+
+describe('CarBuffers variants, fade and legs', () => {
+  const M = 111195.0802;
+  const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
+
+  it('uses head, middle x3, tail in path order for 5 cars, and single for one', () => {
+    const cars = new CarBuffers();
+    cars.fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })], 'railcar');
+    expect(cars.variants.slice(0, cars.count)).toEqual(['head', 'middle', 'middle', 'middle', 'tail']);
+    const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), mode: 'bus' } as Vehicle;
+    cars.fill([bus], 'bus');
+    expect(cars.variants.slice(0, cars.count)).toEqual(['single']);
+  });
+
+  it('writes only the asked variant', () => {
+    const cars = new CarBuffers();
+    cars.fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })], 'railcar', null, 'middle');
+    expect(cars.count).toBe(3);
+    cars.fill([train(north, 500, { cars: 5, carLength: 20, gap: 1 })], 'railcar', null, 'head');
+    expect(cars.count).toBe(1);
+    expect(cars.positions[1]).toBeCloseTo(46 + (500 + (5 * 20 + 4) / 2 - 10) / M, 7); // the front car
+  });
+
+  it('glass alpha follows the body alpha for every car', () => {
+    const half = { ...train(north, 500), alpha: 0.5 } as Vehicle;
+    const cars = new CarBuffers();
+    cars.fill([half], 'railcar');
+    expect(cars.count).toBe(8);
+    for (let i = 0; i < 8; i++) {
+      expect(cars.colors[i * 4 + 3]).toBe(128);
+      expect(cars.glassColors[i * 4 + 3]).toBe(cars.colors[i * 4 + 3]);
+      expect(Array.from(cars.glassColors.slice(i * 4, i * 4 + 3))).toEqual([22, 28, 38]);
+    }
+  });
+
+  it('long-distance dims (26.5 m cars): first car centre from its own arithmetic', () => {
+    const d = dimsFor('rail', 'IC');
+    const full = d.cars * d.carLength + (d.cars - 1) * d.gap; // 219
+    const cars = new CarBuffers();
+    cars.fill([train(north, 500, d)], 'railcar');
+    expect(cars.count).toBe(d.cars);
+    expect(cars.positions[1]).toBeCloseTo(46 + (500 + full / 2 - d.carLength / 2) / M, 7);
+    expect(cars.lengths[0]).toBeCloseTo(26.5, 5);
+  });
+
+  it('keeps every car inside a leg shorter than the train, and near a path end', () => {
+    const geom = makePath(north);
+    // wanted midpoints as the model would give them; Live clamps them to the leg with drawDistance
+    for (const [want, lo, hi] of [[100, 0, 100], [500, 400, 560], [20, 0, 1000], [990, 0, 1000]] as const) {
+      const mid = drawDistance(want, lo, hi, trainLength({ cars: 8, carLength: 26, gap: 1 }));
+      const v = { ...train(north, mid), geom, drawDist: mid, legLo: lo, legHi: hi } as Vehicle;
+      const cars = new CarBuffers();
+      cars.fill([v], 'railcar');
+      for (let i = 0; i < cars.count; i++) {
+        const lat = cars.positions[i * 3 + 1];
+        expect(Number.isFinite(lat)).toBe(true);
+        const d = (lat - 46) * M;
+        expect(d).toBeGreaterThanOrEqual(lo - 1e-3);
+        expect(d).toBeLessThanOrEqual(hi + 1e-3);
+        expect(Number.isFinite(cars.orientations[i * 3 + 1])).toBe(true);
+        expect(cars.lengths[i]).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+
+describe('fillCandidates at the models level', () => {
+  const M = 111195.0802;
+  const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
+  const project = (lon: number, lat: number) => ({ x: (lon - 6) * 1e6, y: -(lat - 46) * M });
+  const ic = (id: string, lon: number) => ({ ...train(north.map(([x, y]) => [x + lon, y] as [number, number]), 500), id, lon, lat: 46 + 500 / M }) as Vehicle;
+
+  it('every car of a long train picks the train; shapes level only its midpoint', () => {
+    const t = ic('ic', 0);
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const n = fillCandidates([t], project, out, true);
+    expect(n).toBe(8);
+    const last = out[7]; // the rear car, about 190 m (and 190 px here) behind the midpoint
+    expect(pickNearest(out.slice(0, n), last.x + 3, last.y, 16)).toBe('ic');
+    const m = fillCandidates([t], project, out, false);
+    expect(m).toBe(1);
+    expect(pickNearest(out.slice(0, m), last.x + 3, last.y, 16)).toBeNull();
+  });
+
+  it('counts a train once however many cars are near; overlapping trains still cycle between vehicles', () => {
+    const a = ic('a', 0);
+    const b = ic('b', 0.0000001);
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const n = fillCandidates([a, b], project, out, true);
+    expect(n).toBe(16);
+    const at = out[2];
+    const first = pickNearest(out.slice(0, n), at.x, at.y, 16);
+    const second = pickNearest(out.slice(0, n), at.x, at.y, 16, { id: first!, x: at.x, y: at.y });
+    const third = pickNearest(out.slice(0, n), at.x, at.y, 16, { id: second!, x: at.x, y: at.y });
+    expect(new Set([first, second])).toEqual(new Set(['a', 'b']));
+    expect(third).toBe(first);
+  });
+
+  it('still skips faded trains', () => {
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    expect(fillCandidates([{ ...ic('x', 0), alpha: 0.04 }], project, out, true)).toBe(0);
+  });
+});
+
+describe('Vehicles at the models level', () => {
+  it('hands deck the same mesh objects on consecutive updates, and fades the glass with the body', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const M = 111195.0802;
+    const vs = [{ ...train([[6, 46], [6, 46 + 1000 / M]], 500), alpha: 0.5 } as Vehicle];
+    const vehicles = new Vehicles({ addControl: () => {} } as never);
+    vehicles.update(vs, 16, null);
+    vehicles.update(vs, 16, null);
+    vi.unstubAllGlobals();
+    const [one, two] = given.slice(-2).map((g) => new Map(g.layers.map((l) => [l.id, l.props])));
+    const meshIds = [...one.keys()].filter((id) => /^(body|glass)-/.test(id));
+    expect(meshIds.sort()).toEqual(['body-railcar-head', 'body-railcar-middle', 'body-railcar-tail', 'glass-railcar-head', 'glass-railcar-middle', 'glass-railcar-tail']);
+    for (const id of meshIds) expect(two.get(id)!.mesh).toBe(one.get(id)!.mesh);
+    const colors = (id: string) => ((two.get(id)!.data as never) as { attributes: { getColor: { value: Uint8Array } } }).attributes.getColor.value;
+    expect(colors('glass-railcar-middle')[3]).toBe(128);
+    expect(colors('body-railcar-middle')[3]).toBe(128);
+  });
+});
+
+describe('Labels identity', () => {
+  it('follows a replaced Vehicle object with the same id and line', () => {
+    const mk = () => ({ ...v('a', 6.1, 0), line: 'S1' }) as Vehicle;
+    const l = new Labels();
+    const a = mk();
+    const b = mk();
+    expect(l.update([a], 14)).toBe(true);
+    const version = l.version;
+    expect(l.update([b], 14)).toBe(true);
+    expect(l.data[0]).toBe(b);
+    expect(l.version).toBeGreaterThan(version);
+    expect(l.update([b], 14)).toBe(false);
   });
 });

@@ -4,6 +4,10 @@ import type { Mode } from './live';
 export type Mesh = { positions: Float32Array; normals: Float32Array; indices: Uint16Array };
 export type Kind = 'railcar' | 'tramcar' | 'bus' | 'boat' | 'small';
 
+/** Where a car sits in its train: a nose (tapered end) only on the outer ends of the first and last car. */
+export type Variant = 'single' | 'head' | 'middle' | 'tail';
+export const VARIANTS: Variant[] = ['single', 'head', 'middle', 'tail'];
+
 export const KINDS: Kind[] = ['railcar', 'tramcar', 'bus', 'boat', 'small'];
 
 /** Width, height and the length of the tapered ends, all in metres. */
@@ -95,20 +99,28 @@ class Builder {
   }
 }
 
-/** Body of a road or rail car: a box with its ends tapered in plan and lowered at the roof. */
-function carSections(kind: Kind, length: number): Section[] {
+/**
+ * Body of a road or rail car: a box whose tapered ends (in plan, lowered at the roof) depend on the variant.
+ * The nose is +Y: `head` is tapered at +Y only, `tail` at -Y only, `middle` at neither, `single` at both.
+ */
+function carSections(kind: Kind, length: number, variant: Variant): Section[] {
   const { w, h, end } = SIZE[kind];
   const e = Math.min(end / length, 0.3);
   const cap = (y: number): Section => ({ y, w: w * 0.72, z0: 0, z1: h * 0.9 });
   const full = (y: number): Section => ({ y, w, z0: 0, z1: h });
-  return [cap(-0.5), full(-0.5 + e), full(0.5 - e), cap(0.5)];
+  const tailEnd = variant === 'tail' || variant === 'single';
+  const headEnd = variant === 'head' || variant === 'single';
+  return [
+    ...(tailEnd ? [cap(-0.5), full(-0.5 + e)] : [full(-0.5)]),
+    ...(headEnd ? [full(0.5 - e), cap(0.5)] : [full(0.5)]),
+  ];
 }
 
 /** Flat-shaded low-poly body. `length` (metres) only sets how long the tapered ends are in the unit-length mesh. */
-export function bodyMesh(kind: Kind, length: number): Mesh {
+export function bodyMesh(kind: Kind, length: number, variant: Variant = 'single'): Mesh {
   const { w, h, end } = SIZE[kind];
   const b = new Builder();
-  if (kind !== 'boat') return b.prism(carSections(kind, length)).build();
+  if (kind !== 'boat') return b.prism(carSections(kind, length, variant)).build();
   // hull with a pointed bow, then a deckhouse and a wheelhouse
   const hull = 2.4;
   const bow = Math.min(end / length, 0.3);
@@ -131,7 +143,7 @@ export function bodyMesh(kind: Kind, length: number): Mesh {
 }
 
 /** The window band, dark, standing 3 cm proud of the body so it never z-fights with it. */
-export function glassMesh(kind: Kind, length: number): Mesh {
+export function glassMesh(kind: Kind, length: number, variant: Variant = 'single'): Mesh {
   const { w, h, end } = SIZE[kind];
   const o = 0.03;
   const b = new Builder();
@@ -147,10 +159,13 @@ export function glassMesh(kind: Kind, length: number): Mesh {
     return b.build();
   }
   const e = Math.min(end / length, 0.3);
+  const flat = 0.005; // a flat end keeps the band just short of the joint
+  const y0 = variant === 'tail' || variant === 'single' ? -0.5 + e : -0.5 + flat;
+  const y1 = variant === 'head' || variant === 'single' ? 0.5 - e : 0.5 - flat;
   return b
     .prism([
-      { y: -0.5 + e, w: w + 2 * o, z0: h * 0.52, z1: h * 0.82 },
-      { y: 0.5 - e, w: w + 2 * o, z0: h * 0.52, z1: h * 0.82 },
+      { y: y0, w: w + 2 * o, z0: h * 0.52, z1: h * 0.82 },
+      { y: y1, w: w + 2 * o, z0: h * 0.52, z1: h * 0.82 },
     ])
     .build();
 }
