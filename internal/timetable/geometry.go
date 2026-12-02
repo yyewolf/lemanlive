@@ -193,6 +193,8 @@ func stopPoint(fd *FeedData, i uint32) geo.Point {
 // routed leg, else the snapped start of its departing routed leg, else its own
 // coordinates. If arrival and departure snaps differ both are in the path and
 // the stop sits at the arrival. Unrouted legs are straight between those points.
+// Before that, trimJoints cuts out-and-back stubs at joints, so a trimmed stop
+// sits at the cut, the point of the kept path nearest its snap.
 // With straight set every leg is unrouted. A routed path that rounds to a
 // single point is rebuilt straight, so stops at distinct rounded coordinates
 // always give at least two points; stops all at one point give one.
@@ -205,16 +207,23 @@ func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal, straight bool) 
 			pts = append(pts, p)
 		}
 	}
-	// routed returns the points of leg i (stop i to stop i+1), or nil.
+	// legPts[i] is the routed polyline of leg i (stop i to stop i+1), or nil,
+	// with out-and-back artefacts at the joints trimmed (see trimJoints).
+	legPts := make([][]geo.Point, max(0, len(so.stops)-1))
+	for i := range legPts {
+		if straight || so.stops[i] == so.stops[i+1] || so.ks == 0 {
+			continue
+		}
+		if l := legs[legKey{so.stops[i], so.stops[i+1], so.ks}]; l.res == railgraph.LegRouted {
+			legPts[i] = l.pts
+		}
+	}
+	trimJoints(legPts, func(i int) geo.Point { return stopPoint(fd, so.stops[i]) })
 	routed := func(i int) []geo.Point {
-		if straight || i < 0 || i+1 >= len(so.stops) || so.stops[i] == so.stops[i+1] {
+		if i < 0 || i >= len(legPts) {
 			return nil
 		}
-		l := legs[legKey{so.stops[i], so.stops[i+1], so.ks}]
-		if so.ks == 0 || l.res != railgraph.LegRouted {
-			return nil
-		}
-		return l.pts // may be empty: treated as unrouted
+		return legPts[i]
 	}
 	for i := range so.stops {
 		if i > 0 && so.stops[i-1] == so.stops[i] {

@@ -539,3 +539,93 @@ func TestApply_AllStopsAtOnePointGiveOnePoint(t *testing.T) {
 		t.Fatal(tr.Path, tr.Stops)
 	}
 }
+
+// mm converts local metres east/north of (6.1, 46.2) to a point.
+func mm(x, y float64) geo.Point { return geo.Point{6.1 + x/77066.6, 46.2 + y/111195.0802} }
+
+// jointTrip routes A -> B -> C with the given legs (nil = unrouted) and
+// returns the trip after ApplyGeometry, checking the shared invariants: Dist
+// non-decreasing and every Dist the cumulative length at a path vertex.
+func jointTrip(t *testing.T, stops [3]geo.Point, ab, bc []geo.Point) Trip {
+	t.Helper()
+	fd := feedOf(stops[:])
+	addTrip(fd, gtfs.ModeRail, "t", 0, 1, 2)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{}}
+	if ab != nil {
+		f.legs[[2]geo.Point{stops[0], stops[1]}] = fakeLeg{ab, railgraph.LegRouted}
+	}
+	if bc != nil {
+		f.legs[[2]geo.Point{stops[1], stops[2]}] = fakeLeg{bc, railgraph.LegRouted}
+	}
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	cum := []float64{0}
+	for i := 1; i < len(tr.Path); i++ {
+		cum = append(cum, cum[i-1]+geo.Haversine(tr.Path[i-1], tr.Path[i]))
+	}
+	for i, s := range tr.Stops {
+		if i > 0 && s.Dist < tr.Stops[i-1].Dist {
+			t.Fatal("Dist decreases", tr.Stops)
+		}
+		found := false
+		for _, c := range cum {
+			found = found || float32(c) == s.Dist
+		}
+		if !found {
+			t.Fatal("Dist not at a vertex", s.Dist, cum)
+		}
+	}
+	return tr
+}
+
+func maxX(path [][2]float64) float64 {
+	m := math.Inf(-1)
+	for _, p := range path {
+		m = math.Max(m, p[0])
+	}
+	return m
+}
+
+func TestApply_TrimsShortOverlapAtRoutedJoint(t *testing.T) {
+	// AB runs east to x=120; BC first comes back 10 m along it, then turns north
+	stops := [3]geo.Point{mm(0, 3), mm(120, 3), mm(110, 100)}
+	tr := jointTrip(t, stops,
+		[]geo.Point{mm(0, 0), mm(100, 0), mm(120, 0)},
+		[]geo.Point{mm(120, 0), mm(110, 0), mm(110, 100)})
+	if x := maxX(tr.Path); x > mm(111, 0)[0] {
+		t.Fatalf("stub kept: max x %.6f, path %v", x, tr.Path)
+	}
+	if d := float64(tr.Stops[1].Dist); math.Abs(d-109) > 1.5 {
+		t.Fatal("B should sit at the cut", d)
+	}
+}
+
+func TestApply_KeepsGenuineReversal(t *testing.T) {
+	// BC goes 100 m back along AB: a terminus reversal, left as it is
+	stops := [3]geo.Point{mm(0, 3), mm(100, 3), mm(0, 4)}
+	tr := jointTrip(t, stops,
+		[]geo.Point{mm(0, 0), mm(100, 0)},
+		[]geo.Point{mm(100, 0), mm(0, 0)})
+	if math.Abs(maxX(tr.Path)-r5(mm(100, 0))[0]) > 1e-9 || math.Abs(float64(tr.Stops[1].Dist)-100) > 1.5 {
+		t.Fatal(tr.Path, tr.Stops)
+	}
+}
+
+func TestApply_TrimsStubAtStraightJoint(t *testing.T) {
+	// AB routed to x=130; BC is straight to C at (95, 50), turning back 125
+	// degrees: the 35 m stub beyond C's foot is cut
+	stops := [3]geo.Point{mm(0, 3), mm(130, 3), mm(95, 50)}
+	tr := jointTrip(t, stops, []geo.Point{mm(0, 0), mm(100, 0), mm(130, 0)}, nil)
+	if x := maxX(tr.Path); x > mm(96, 0)[0] {
+		t.Fatalf("stub kept: max x %.6f, path %v", x, tr.Path)
+	}
+	if d := float64(tr.Stops[1].Dist); math.Abs(d-95) > 1.5 {
+		t.Fatal("B should sit at the foot", d)
+	}
+	// the mirror: AB straight from A at (35, 50) to B, BC routed with a stub
+	stops = [3]geo.Point{mm(35, 50), mm(0, 3), mm(130, 3)}
+	tr = jointTrip(t, stops, nil, []geo.Point{mm(0, 0), mm(30, 0), mm(130, 0)})
+	if p := tr.Path[1]; math.Abs(p[0]-r5(mm(35, 0))[0]) > 2e-5 {
+		t.Fatal("head stub kept", tr.Path)
+	}
+}
