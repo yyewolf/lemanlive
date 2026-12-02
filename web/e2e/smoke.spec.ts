@@ -138,3 +138,15 @@ test('the strip and the attribution do not overlap at 500 px', async ({ page }) 
   const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
   expect(apart).toBe(true);
 });
+
+test('the panel says why when the timetable is not loaded', async ({ page }) => {
+  await page.route('**/api/stream*', (route) => route.abort()); // its status events would replace the empty feed list
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: { now: 1, feeds: [], error: 'download ch: Get: dial tcp: connect: connection refused' },
+    }),
+  );
+  await page.goto(`${baseURL}/?debug=1`);
+  await page.getByRole('button', { name: 'Timetable only' }).click({ timeout: 15_000 });
+  await expect(page.getByRole('dialog').getByText('Timetable not loaded: download ch: Get: dial tcp: connect: connection refused')).toBeVisible();
+});

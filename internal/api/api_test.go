@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -371,5 +372,44 @@ func TestCancelledWithoutDelays(t *testing.T) {
 	json.Unmarshal(h.Get("/api/trips/ch:20261202:t_rail").Body.Bytes(), &d)
 	if !d.Cancelled {
 		t.Errorf("detail not cancelled: %+v", d)
+	}
+}
+
+func TestStatus_FeedDownNoCache(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	url := dead.URL + "/permalink?sig=SECRETSIG"
+	dead.Close() // connection refused; the error wraps a url.Error with the URL
+	store := timetable.NewStore(t.TempDir())
+	cfg := []timetable.FeedConfig{{ID: "ch", Name: "Swiss", StaticURL: url}}
+	if err := store.Rebuild(context.Background(), cfg, at(8, 0)); err == nil {
+		t.Fatal("rebuild against a dead feed succeeded")
+	}
+	a := New(store, NoDelays{}, func() time.Time { return at(8, 10) })
+	_, h := humatest.New(t)
+	a.Register(h)
+	rr := h.Get("/api/status")
+	var s StatusResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Error == "" {
+		t.Fatalf("status has no error: %s", rr.Body)
+	}
+	for _, bad := range []string{"SECRETSIG", "http://", "127.0.0.1", "?"} {
+		if strings.Contains(rr.Body.String(), bad) {
+			t.Errorf("status leaks %q: %s", bad, rr.Body)
+		}
+	}
+}
+
+func TestSanitizeError(t *testing.T) {
+	for in, want := range map[string]string{
+		`download ch: Get "https://x.example/a/b.zip?X-Sig=abc&e=1": dial tcp: refused`: `download ch: Get: dial tcp: refused`,
+		`plain failure`: `plain failure`,
+		`bad status for https://x.example/p?k=v ok`: `bad status for ok`,
+	} {
+		if got := sanitizeError(in); got != want {
+			t.Errorf("sanitizeError(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

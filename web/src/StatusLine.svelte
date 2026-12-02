@@ -8,7 +8,8 @@
     ready,
     feeds,
     lastContact,
-  }: { status: Status; ready: boolean; feeds: FeedStatus[]; lastContact: () => number } = $props();
+    error = '',
+  }: { status: Status; ready: boolean; feeds: FeedStatus[]; lastContact: () => number; error?: string } = $props();
 
   let open = $state(false);
   let strip = $state<HTMLButtonElement>();
@@ -86,9 +87,12 @@
               <span class="feed-name">{f.name}</span>
               <span class="feed-state">{realtimeText(f.realtime)}</span>
               <span class="feed-attr">{f.attribution}</span>
+              {#if f.error}<span class="feed-error">Last update failed: {f.error}</span>{/if}
             </li>
           {/each}
         </ul>
+      {:else if error}
+        <p class="empty">Timetable not loaded: {error}</p>
       {:else}
         <p class="empty">No feed information yet.</p>
       {/if}
@@ -238,6 +242,11 @@
   .feed-state {
     color: var(--color-ink-2);
     white-space: nowrap;
+  }
+  .feed-error {
+    grid-column: 1 / -1;
+    color: var(--color-ink-2);
+    overflow-wrap: anywhere;
   }
   .feed-attr {
     grid-column: 1 / -1;

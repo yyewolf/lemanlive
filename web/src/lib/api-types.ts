@@ -166,6 +166,7 @@ export interface components {
             feeds: components["schemas"]["FeedStatus"][] | null;
         };
         StatusResponse: {
+            error: string;
             feeds: components["schemas"]["FeedStatus"][] | null;
             /** Format: double */
             now: number;

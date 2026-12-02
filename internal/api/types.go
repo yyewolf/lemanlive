@@ -67,6 +67,9 @@ type FeedStatus struct {
 type StatusResponse struct {
 	Now   float64      `json:"now"`
 	Feeds []FeedStatus `json:"feeds"`
+	// Error is why the timetable is missing or stale, with URLs removed. It is
+	// the only place a load failure shows up while no snapshot has any feed.
+	Error string `json:"error"`
 }
 
 type DelayEvent struct {

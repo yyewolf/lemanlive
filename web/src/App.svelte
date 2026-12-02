@@ -10,6 +10,7 @@
   let container: HTMLDivElement;
   let status = $state<Status>('timetable');
   let feeds = $state<FeedStatus[]>([]);
+  let loadError = $state('');
   let ready = $state(false);
   let liveRef: Live | undefined;
   const lastContact = () => liveRef?.lastContactAt() ?? 0;
@@ -20,7 +21,13 @@
     const unsubFeeds = live.feeds.subscribe((f) => (feeds = f));
     liveRef = live;
     fetchStatus()
-      .then((s) => live.setFeeds(s.feeds), () => {})
+      .then(
+        (s) => {
+          loadError = s.error;
+          live.setFeeds(s.feeds);
+        },
+        () => {},
+      )
       .finally(() => (ready = true));
 
     const map = createMap(container);
@@ -78,7 +85,7 @@
 </script>
 
 <div class="map" bind:this={container} role="region" aria-label="Map of running public transport vehicles"></div>
-<StatusLine {status} {ready} {feeds} {lastContact} />
+<StatusLine {status} {ready} {feeds} {lastContact} error={loadError} />
 
 <style>
   .map {
