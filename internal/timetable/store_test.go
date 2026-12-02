@@ -443,7 +443,7 @@ func TestCache_RoundTripKeepsRoutedPathsShared(t *testing.T) {
 	_, cfgs := fixtureServer(t)
 	dir := t.TempDir()
 	s := NewStore(dir)
-	s.SetRouter(midRouter{})
+	s.SetRouter(midRouter{}, "g1")
 	if err := s.Rebuild(context.Background(), cfgs, testNow); err != nil {
 		t.Fatal(err)
 	}
@@ -495,5 +495,81 @@ func TestCache_OldVersionRejected(t *testing.T) {
 	}
 	if len(s.Snapshot().Trips) != 0 {
 		t.Fatal("snapshot changed")
+	}
+}
+
+// graphIDRun saves a cache under cacheID, then runs a store with storeID and
+// reports whether it rebuilt (the fixture server then holds the feed) and the
+// graph id in the cache afterwards.
+func graphIDRun(t *testing.T, cacheID, storeID string) (rebuilt bool, served int, after string) {
+	t.Helper()
+	srv, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	first := NewStore(dir)
+	if cacheID != "" {
+		first.SetRouter(midRouter{}, cacheID)
+	}
+	if err := first.Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	srv.status.Store(500) // a rebuild would fail and set LastError
+	s := NewStore(dir)
+	if storeID != "" {
+		s.SetRouter(midRouter{}, storeID)
+	}
+	s.now = func() time.Time { return testNow }
+	s.after = func(time.Duration) <-chan time.Time { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, cfgs); close(done) }()
+	waitFor(t, s.Ready)
+	cancel()
+	<-done
+	msg, _ := s.LastError()
+	// a failed rebuild keeps the cached snapshot, which proves it was served
+	return msg != "", len(s.Snapshot().Trips), s.Snapshot().GraphID
+}
+
+func TestStore_RunRebuildsWhenGraphChanges(t *testing.T) {
+	for _, c := range []struct{ name, cache, store string }{
+		{"graph added", "", "g1"},
+		{"graph removed", "g1", ""},
+		{"graph replaced", "g1", "g2"},
+	} {
+		rebuilt, served, _ := graphIDRun(t, c.cache, c.store)
+		if !rebuilt || served == 0 {
+			t.Errorf("%s: rebuilt=%v served=%d", c.name, rebuilt, served)
+		}
+	}
+}
+
+func TestStore_RunSameGraphNoRebuild(t *testing.T) {
+	for _, id := range []string{"", "g1"} {
+		rebuilt, served, after := graphIDRun(t, id, id)
+		if rebuilt || served == 0 || after != id {
+			t.Errorf("id %q: rebuilt=%v served=%d after=%q", id, rebuilt, served, after)
+		}
+	}
+}
+
+func TestStore_GraphChangeRebuildSavesNewID(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	if err := NewStore(dir).Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	s.SetRouter(midRouter{}, "g1")
+	s.now = func() time.Time { return testNow }
+	s.after = func(time.Duration) <-chan time.Time { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx, cfgs); close(done) }()
+	waitFor(t, s.Ready)
+	cancel()
+	<-done
+	snap, err := readCache(filepath.Join(dir, "snapshot.gob"))
+	if err != nil || snap.GraphID != "g1" {
+		t.Fatalf("saved cache: err=%v", err)
 	}
 }

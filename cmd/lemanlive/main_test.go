@@ -103,7 +103,7 @@ func TestLoadGraph_MissingOrOld(t *testing.T) {
 }
 
 func TestConfig_GraphDefault(t *testing.T) {
-	t.Setenv("LEMANLIVE_GRAPH", "")
+	t.Setenv("LEMANLIVE_GRAPH", "") // registers the restore; Unsetenv then makes it truly unset
 	os.Unsetenv("LEMANLIVE_GRAPH")
 	var conf config
 	if err := env.Parse(&conf); err != nil {
@@ -111,5 +111,25 @@ func TestConfig_GraphDefault(t *testing.T) {
 	}
 	if conf.Graph != "./cache/graph.bin" {
 		t.Fatalf("Graph = %q", conf.Graph)
+	}
+}
+
+func TestGraphFileID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "g.bin")
+	if got := graphFileID(path); got != "" {
+		t.Fatalf("missing file: %q", got)
+	}
+	if err := os.WriteFile(path, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := graphFileID(path)
+	if a == "" || a != graphFileID(path) {
+		t.Fatalf("unstable id %q", a)
+	}
+	if err := os.WriteFile(path, []byte("longer content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b := graphFileID(path); b == a {
+		t.Fatalf("id unchanged after rewrite: %q", b)
 	}
 }

@@ -50,7 +50,7 @@ make graph PBF="switzerland-latest.osm.pbf rhone-alpes-latest.osm.pbf"
 
 The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. Run time and memory: to be measured (Task 8). Use the full France extract (5.1 GB) only once French feeds are added.
 
-The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. Routes appear after the next rebuild (daily at 03:30 Zurich, or when a feed changes). A snapshot cached before the graph existed is not re-routed on start; to apply the graph at once, delete `snapshot.gob` from the cache directory before starting. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
+The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. It notices that the cached snapshot was routed with a different graph (or none), serves that snapshot at once and re-routes in the background; the new routes appear when that rebuild finishes. Later rebuilds (daily at 03:30 Zurich, or when a feed changes) use the graph too. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
 
 In Docker the graph is expected at `/cache/graph.bin` on the `/cache` volume. The image does not build it; put the file in the volume.
 

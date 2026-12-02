@@ -70,7 +70,12 @@ func run() error {
 	rt := realtime.NewStore(store, clock)
 	a := api.New(store, rt, clock)
 	rt.Subscribe(a.Hub().OnChanges)
-	store.SetRouter(loadRouter(conf.Graph))
+	router := loadRouter(conf.Graph)
+	graphID := ""
+	if router != nil {
+		graphID = graphFileID(conf.Graph)
+	}
+	store.SetRouter(router, graphID)
 	go store.Run(ctx, cfgs)
 	go runHub(ctx, a.Hub())
 	for _, cfg := range cfgs {
@@ -166,4 +171,14 @@ func loadRouter(path string) timetable.LegRouter {
 	}
 	slog.Info("track graph loaded", "path", path)
 	return railgraph.NewRouter(g)
+}
+
+// graphFileID identifies the graph file by size and modification time; it is ""
+// when the file cannot be read.
+func graphFileID(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", fi.Size(), fi.ModTime().UnixNano())
 }

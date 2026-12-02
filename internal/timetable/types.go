@@ -60,6 +60,8 @@ type Snapshot struct {
 	Stops []Stop
 	Trips []Trip
 	ByID  map[string]int // trip id -> index
+	// GraphID identifies the track graph the paths were routed with; "" for none.
+	GraphID string
 }
 
 // Assemble merges feeds, re-indexing stops, sorting trips by Start.
