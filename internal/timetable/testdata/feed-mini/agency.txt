@@ -1,0 +1,3 @@
+﻿agency_id,agency_name,agency_url,agency_timezone
+"78","Sihltal-Zürich-Uetliberg-Bahn","https://szu.ch","Europe/Berlin"
+"11","Transports Publics Genevois","https://tpg.ch","Europe/Berlin"
