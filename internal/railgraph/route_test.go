@@ -554,3 +554,28 @@ func TestLeg_CutOffFallsBackToPassingCandidate(t *testing.T) {
 		t.Fatal(res, pathLen(pts), pts)
 	}
 }
+
+func TestLeg_TurnVerdictIndependentOfApproach(t *testing.T) {
+	// Two tracks from S meet at M and share the 3 m edge M-X; at X a branch
+	// leaves 110 degrees to the right. The cheaper approach A2 arrives at M
+	// heading 60 degrees; measured along that history over 10 m the move at X
+	// would be about 153 degrees. Along the graph the walk back from X stops
+	// at the branch M, the heading is M -> X (east) and the move is legal.
+	// X is a switch: the track also runs on east to Z.
+	dir := func(deg, d float64) (float64, float64) {
+		r := deg * math.Pi / 180
+		return d * math.Cos(r), d * math.Sin(r)
+	}
+	yx, yy := dir(-110, 400)
+	bx, by := dir(-110, 150)
+	g := mkGraph([]geo.Point{m(-300, -5), m(-5, -8.66), m(0, 0), m(3, 0), m(3+yx, yy), m(-150, 40), m(-20, 0), m(400, 0)},
+		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {2, 3, KindTram, false}, {3, 4, KindTram, false},
+			{0, 5, KindTram, false}, {5, 6, KindTram, false}, {6, 2, KindTram, false}, {3, 7, KindTram, false}})
+	pts, res := NewRouter(g).Leg(m(-300, -2), m(3+bx, by), KindTram)
+	if res != LegRouted {
+		t.Fatal(res)
+	}
+	if want := geo.Haversine(m(-300, -5), m(-5, -8.66)) + 10 + 3 + 150; math.Abs(pathLen(pts)-want) > 3 {
+		t.Fatal(pathLen(pts), want)
+	}
+}

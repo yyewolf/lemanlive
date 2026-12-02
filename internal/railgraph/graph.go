@@ -178,8 +178,9 @@ type edgeHit struct {
 
 // nearEdges returns up to limit edges within radius metres of p that allow
 // some kind of ks in at least one direction, nearest first. Hits projecting
-// onto the same node count once (see edgeHit.AtNode); hits whose projections
-// merely coincide, like tracks crossing on a bridge, are all kept.
+// onto the same node count once (see edgeHit.AtNode), and hits of one
+// short-edged switch share a slot; hits whose projections merely coincide, like tracks
+// crossing on a bridge, are all kept. Up to limit slots are filled.
 func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []edgeHit {
 	const mPerDeg = 111195.0802
 	dLat := radius / mPerDeg
@@ -200,17 +201,26 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 		}
 		return hits[i].E < hits[j].E
 	})
+	// A hit on an edge sharing a node with a kept hit's edge, projecting within
+	// 2 m of it (the short edges and nodes of one switch), is kept, as it may
+	// offer other headings, but does not take a slot: a parallel track a few
+	// metres away still gets one. Tracks crossing without a shared node do.
 	kept := hits[:0]
+	slots := 0
 	for _, h := range hits {
-		if len(kept) == limit {
-			break
-		}
-		dup := false
+		dup, free := false, false
 		for _, k := range kept {
 			dup = dup || h.AtNode && k.AtNode && h.N == k.N
+			shared := h.From == k.From || h.From == k.To || h.To == k.From || h.To == k.To
+			free = free || shared && geo.Haversine(h.Q, k.Q) <= 2
 		}
-		if !dup {
+		switch {
+		case dup:
+		case free && len(kept) < 2*limit:
 			kept = append(kept, h)
+		case slots < limit:
+			kept = append(kept, h)
+			slots++
 		}
 	}
 	return kept

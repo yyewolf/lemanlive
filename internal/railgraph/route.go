@@ -101,10 +101,21 @@ const noPrev = math.MaxUint32
 
 // maxTurn is the sharpest change of heading, in degrees, a rail search takes
 // at a node. Both headings are measured over at least headingSpan metres where
-// the track allows: back along the path, and forward along the edge taken and
-// its unbranched continuation. A sub-metre edge inside switch geometry, or a
-// curve drawn as many short edges, then gives the heading of the track, not of
-// one tiny segment.
+// the track allows, along the graph and not along the search's path: back
+// along the incoming edge and its unbranched continuation behind it, forward
+// along the outgoing edge and its unbranched continuation. A sub-metre edge
+// inside switch geometry, or a curve drawn as many short edges, then gives the
+// heading of the track, not of one tiny segment. Because the verdict for
+// (incoming edge, outgoing edge) depends on those two edges only, the
+// edge-keyed search stays optimal: a state's cost is all that two histories
+// reaching it can differ in.
+//
+// What remains: the walk stops at a branch, so where the incoming or outgoing
+// edge is short and its far end is a switch, the heading spans only that edge.
+// Inside a switch the alternatives at the branch are then judged on a short,
+// possibly noisy direction; at worst this refuses or allows one move at that
+// switch, and the next node, whose heading again spans the track, catches a
+// real reversal.
 const (
 	maxTurn     = 120
 	headingSpan = 10
@@ -310,7 +321,7 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		if !rail {
 			return true
 		}
-		return turnDeg(g.Point(r.behind(s, st, p)), g.Point(n), g.Point(g.ahead(n, q, l, ks))) <= maxTurn
+		return turnDeg(g.Point(g.ahead(n, p, g.Len[st], ks)), g.Point(n), g.Point(g.ahead(n, q, l, ks))) <= maxTurn
 	}
 
 	bestState, bestDst := uint32(0), -1
@@ -349,7 +360,12 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			_, src := srcOf(st)
 			plain := float64(c) - snapPenalty*(srcs[src].Dist+d.Dist)
 			if plain > maxLen {
-				tooLong = true // the cut-off is on plain length: keep looking for a shorter one
+				// The cut-off is on plain length: keep looking for a shorter one.
+				// Limitation: states are kept by penalised cost, so the same state
+				// reached at a higher penalised cost but a shorter plain length
+				// (from a farther source snap) was dropped; if the kept one fails
+				// here, that one is never tried.
+				tooLong = true
 				continue
 			}
 			if plain < minLeg && a != b {
@@ -387,29 +403,6 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	return dedupePoints(pts), LegRouted
 }
 
-// behind returns a node at least headingSpan metres back along the path that
-// ends in state st (whose source node is from), or the farthest one reachable
-// in 16 edges. Every state on the chain is settled, so the chain is final.
-func (r *Router) behind(s *scratch, st, from uint32) uint32 {
-	g := r.g
-	d := g.Len[st]
-	for k := 0; d < headingSpan && k < 16; k++ {
-		prev := s.prev[st]
-		if prev == noPrev {
-			break
-		}
-		// prev ends at from; its own source is the end of the state before it
-		if pp := s.prev[prev]; pp != noPrev {
-			from = g.To[pp]
-		} else {
-			from = g.edgeFrom(prev)
-		}
-		d += g.Len[prev]
-		st = prev
-	}
-	return from
-}
-
 // ahead returns a node at least headingSpan metres on from n along the edge
 // n -> q (of length l) and its continuation while that does not branch, or the
 // farthest one reached in 16 edges or before a branch or a dead end.
@@ -430,16 +423,6 @@ func (g *Graph) ahead(n, q uint32, l float32, ks Kinds) uint32 {
 		prev, cur, l = cur, next, l+nl
 	}
 	return cur
-}
-
-// deadEnd reports whether n has no edge of kinds ks other than back to p.
-func (g *Graph) deadEnd(n, p uint32, ks Kinds) bool {
-	for e := g.Off[n]; e < g.Off[n+1]; e++ {
-		if g.Kind[e]&ks != 0 && g.To[e] != p {
-			return false
-		}
-	}
-	return true
 }
 
 // turnDeg is the change of heading at b in degrees (0 straight on, 180 back).

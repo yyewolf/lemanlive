@@ -223,3 +223,19 @@ func TestNearEdges_BridgeCrossingKeepsBoth(t *testing.T) {
 		t.Fatalf("%+v", hits)
 	}
 }
+
+func TestNearEdges_ShortSwitchTakesOneSlot(t *testing.T) {
+	// a switch drawn as two nodes 0.8 m apart (J1, J2), with track running off
+	// both, and a parallel track 6 m north. With 2 slots the parallel track
+	// still gets one.
+	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(0.8, 0), m(500, 0), m(500, -40), m(-500, 6), m(500, 6)},
+		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {2, 4, KindRail, false}, {1, 4, KindRail, false}, {5, 6, KindRail, false}})
+	hits := g.nearEdges(m(0.4, -1), 150, KindRail, 2)
+	parallel := false
+	for _, h := range hits {
+		parallel = parallel || math.Abs(h.Dist-7) < 0.1
+	}
+	if !parallel {
+		t.Fatalf("%+v", hits)
+	}
+}
