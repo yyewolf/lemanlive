@@ -276,10 +276,12 @@ func TestStreamSlowSubscriberDropped(t *testing.T) {
 	world := index.Box{MinLon: -180, MinLat: -90, MaxLon: 180, MaxLat: 90}
 	slow := h.add(world, index.ModesForZoom(12))
 	fast := h.add(world, index.ModesForZoom(12))
+	var consumed atomic.Int64
 	go func() { // fast keeps draining
 		for {
 			select {
 			case <-fast.ch:
+				consumed.Add(1)
 			case <-fast.done:
 				return
 			}
@@ -289,26 +291,49 @@ func TestStreamSlowSubscriberDropped(t *testing.T) {
 	st := env.a.st.Load()
 	id := "ch:20261202:t_rail"
 	d := make([][2]int32, len(st.snap.Trips[st.snap.ByID[id]].Stops))
-	changes := make([]realtime.Change, subBuffer+1)
-	for i := range changes {
-		changes[i] = realtime.Change{TripID: id, Delays: d}
+	var sent int64
+	// send queues n events; it returns once the reader consumed all of them,
+	// so the draining subscriber never holds more than n queued events.
+	send := func(n int) {
+		changes := make([]realtime.Change, n)
+		for i := range changes {
+			changes[i] = realtime.Change{TripID: id, Delays: d}
+		}
+		finished := make(chan struct{})
+		go func() { h.OnChanges("ch", changes); close(finished) }()
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+			t.Fatal("OnChanges blocked on a slow subscriber")
+		}
+		sent += int64(n)
+		for deadline := time.Now().Add(3 * time.Second); consumed.Load() != sent; {
+			if time.Now().After(deadline) {
+				t.Fatalf("reader consumed %d of %d", consumed.Load(), sent)
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
-	finished := make(chan struct{})
-	go func() { h.OnChanges("ch", changes); close(finished) }()
-	select {
-	case <-finished:
-	case <-time.After(3 * time.Second):
-		t.Fatal("OnChanges blocked on a slow subscriber")
+	closed := func(s *subscriber) bool {
+		select {
+		case <-s.done:
+			return true
+		default:
+			return false
+		}
 	}
-	select {
-	case <-slow.done:
-	default:
-		t.Fatal("slow subscriber not closed after 257 events")
+
+	send(subBuffer / 2)
+	send(subBuffer / 2) // slow now holds exactly 256: full but not over the limit
+	if closed(slow) || len(slow.ch) != subBuffer {
+		t.Fatalf("slow closed=%v queued=%d after %d events", closed(slow), len(slow.ch), subBuffer)
 	}
-	select {
-	case <-fast.done:
+	send(1) // the 257th queued event
+	if !closed(slow) {
+		t.Fatal("slow subscriber not closed after 257 queued events")
+	}
+	if closed(fast) {
 		t.Fatal("draining subscriber was closed")
-	default:
 	}
 	if len(slow.ch) != subBuffer {
 		t.Errorf("queued = %d, want %d", len(slow.ch), subBuffer)
