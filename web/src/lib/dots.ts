@@ -17,16 +17,28 @@ function rgb(hex: string): [number, number, number] {
 
 type Target = number[];
 
+/** The ring colour is the --color-ink token, resolved once to RGB through a canvas. */
+function inkColor(): [number, number, number] {
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const ink = getComputedStyle(document.documentElement).getPropertyValue('--color-ink').trim();
+  if (!ctx || !ink) return [240, 243, 247];
+  ctx.fillStyle = ink;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return [r, g, b];
+}
+
 /** Draws vehicles as glowing dots on top of the map with deck.gl. */
 export class Dots {
   private overlay = new MapboxOverlay({ interleaved: false, layers: [] });
   private frame = 0;
+  private ink = inkColor();
 
   constructor(map: MapLibreMap) {
     map.addControl(this.overlay);
   }
 
-  update(vehicles: Vehicle[]): void {
+  update(vehicles: Vehicle[], selectedId: string | null = null): void {
     const frame = ++this.frame;
     const position = (v: Vehicle, { target }: { target: Target }) => {
       target[0] = v.lon;
@@ -42,13 +54,14 @@ export class Dots {
       target[3] = alpha * v.alpha;
       return target as unknown as Uint8ClampedArray; // deck types colours as typed arrays; plain arrays work
     };
+    const selected = selectedId === null ? undefined : vehicles.find((v) => v.id === selectedId);
     const common = {
       data: vehicles,
       pickable: false,
       radiusUnits: 'pixels' as const,
       billboard: true, // face the camera: round dots even on a pitched map
       getPosition: position,
-      updateTriggers: { getPosition: frame, getFillColor: frame, getRadius: frame },
+      updateTriggers: { getPosition: frame, getFillColor: frame, getRadius: frame, getLineColor: frame },
     };
     this.overlay.setProps({
       layers: [
@@ -70,6 +83,17 @@ export class Dots {
           id: 'core',
           getRadius: (v: Vehicle) => radiusFor(v.mode),
           getFillColor: colorWith(CORE_ALPHA),
+        }),
+        new ScatterplotLayer<Vehicle>({
+          ...common,
+          id: 'selected',
+          data: selected ? [selected] : [],
+          filled: false,
+          stroked: true,
+          lineWidthUnits: 'pixels',
+          getLineWidth: 2,
+          getRadius: (v: Vehicle) => radiusFor(v.mode) + 3,
+          getLineColor: [...this.ink, 255],
         }),
       ],
     });

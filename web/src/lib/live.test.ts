@@ -459,6 +459,29 @@ describe('Live', () => {
   });
 });
 
+describe('pinned trip', () => {
+  it('survives replaceTrips until unpinned', async () => {
+    await start();
+    expect(live.has('ch:20261202:a')).toBe(true);
+    live.pin('ch:20261202:a');
+    tr.trips = [];
+    live.setView({ ...view, minLon: 5.0 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(live.has('ch:20261202:a')).toBe(true);
+    live.pin(null);
+    live.setView({ ...view, minLon: 4.0 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(live.has('ch:20261202:a')).toBe(false);
+  });
+
+  it('adds a trip outside the view and reports server time', () => {
+    expect(live.has('ch:20261202:z')).toBe(false);
+    live.addPinned(trip({ id: 'ch:20261202:z' }));
+    expect(live.has('ch:20261202:z')).toBe(true);
+    expect(live.serverNowMs(1000)).toBe(1000);
+  });
+});
+
 describe('last contact and status text', () => {
   it('reports the time of the last server contact', async () => {
     const t = Date.now();

@@ -172,3 +172,69 @@ for (const [width, silence] of [576, 640, 768, 1024].flatMap((w) => [75, 7200].m
     expect(apart, `strip ${JSON.stringify(a)} attribution ${JSON.stringify(b)}`).toBe(true);
   });
 }
+
+test('tapping a dot opens the trip panel', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  expect(await page.evaluate(() => (window as any).__lemanlive.zoom() as number)).toBeCloseTo(11.5, 1);
+
+  // a vehicle that is on screen, clear of the status strip and the map controls
+  const point = await page.evaluate(() => {
+    const l = (window as any).__lemanlive;
+    for (const v of l.vehicles()) {
+      const p = l.screenPoint(v.id);
+      if (p && p.x > 60 && p.x < window.innerWidth - 400 && p.y > 60 && p.y < window.innerHeight - 100) return p;
+    }
+    return null;
+  });
+  expect(point).not.toBeNull();
+  await page.mouse.click(point!.x, point!.y);
+
+  const panel = page.getByRole('region', { name: 'Trip details' });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText('estimated position', { exact: false })).toBeVisible();
+  await expect(panel.getByText(/^(Timetable only|On time|\+\d+ min)$/)).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-desktop.png') });
+
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('region', { name: /^Map of/ })).toBeFocused();
+
+  // an empty click closes it as well
+  await page.mouse.click(point!.x, point!.y);
+  await expect(panel).toBeVisible();
+  await page.mouse.click(5, 5);
+  await expect(panel).toHaveCount(0);
+});
+
+test('the trip panel fits a 375 px screen', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const where = () =>
+    page.evaluate(() => {
+      const l = (window as any).__lemanlive;
+      return l.screenPoint(l.vehicles()[0].id) as { x: number; y: number };
+    });
+  // the only fixture vehicle is off screen at this width: drag the map until it is near the middle
+  const off = await where();
+  await page.mouse.move(180, 300);
+  await page.mouse.down();
+  await page.mouse.move(180 - (off.x - 180), 300 - (off.y - 250), { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await where()).x, { timeout: 5_000 }).toBeGreaterThan(10);
+  const point = await where();
+  await page.mouse.click(point.x, point.y);
+  const panel = page.getByRole('region', { name: 'Trip details' });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('list')).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-375.png') });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

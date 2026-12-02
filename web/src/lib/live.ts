@@ -102,6 +102,7 @@ export class Live {
   private feedsStore = new Store<FeedStatus[]>([]);
   private trips = new Map<string, Tracked>();
   private offsetMs = 0;
+  private pinned: string | null = null;
   private lastContact: number;
   private lastFrame: number | null = null;
 
@@ -151,6 +152,25 @@ export class Live {
   /** Time (client clock, ms) of the last server contact: any stream event or trips response. */
   lastContactAt(): number {
     return this.lastContact;
+  }
+
+  /** The pinned trip survives `replaceTrips` when the server's list no longer has it. */
+  pin(id: string | null): void {
+    this.pinned = id;
+  }
+
+  /** Adds a trip that is not in the view (e.g. one opened from a link). */
+  addPinned(dto: TripDTO): void {
+    this.addTrip(dto);
+  }
+
+  has(id: string): boolean {
+    return this.trips.has(id);
+  }
+
+  /** Server time in ms for a client time. */
+  serverNowMs(nowMs: number): number {
+    return nowMs + this.offsetMs;
   }
 
   /** Feeds the status line, e.g. from /api/status. */
@@ -350,8 +370,10 @@ export class Live {
   }
 
   private replaceTrips(list: TripDTO[]): void {
+    const keep = this.pinned === null ? undefined : this.trips.get(this.pinned);
     this.trips.clear();
     for (const dto of list) this.addTrip(dto);
+    if (keep && this.pinned !== null && !this.trips.has(this.pinned)) this.trips.set(this.pinned, keep);
   }
 
   private addTrip(dto: TripDTO): void {

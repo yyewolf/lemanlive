@@ -1,0 +1,227 @@
+<script lang="ts">
+  import type { TripDetail } from './lib/api';
+  import { panelModel } from './lib/detail';
+
+  let {
+    detail,
+    state: phase,
+    nowSec,
+    live,
+    onclose,
+  }: {
+    detail: TripDetail | null;
+    state: 'loading' | 'ready' | 'gone';
+    /** server time, unix seconds */
+    nowSec: number;
+    /** real-time delays are being received */
+    live: boolean;
+    onclose: () => void;
+  } = $props();
+
+  let showEarlier = $state(false);
+  const model = $derived(detail ? panelModel(detail, nowSec, live && detail.delays != null) : null);
+  const earlier = $derived(model ? model.stops.filter((s) => s.passed) : []);
+  const shown = $derived(model ? model.stops.filter((s) => showEarlier || !s.passed) : []);
+  const firstNext = $derived(model ? model.stops.findIndex((s) => !s.passed) : -1);
+  const firstShown = $derived(model && firstNext >= 0 ? model.stops[firstNext] : undefined);
+</script>
+
+<div class="drawer" role="region" aria-label="Trip details">
+  <header>
+    <h2>{model ? model.title : 'Trip'}</h2>
+    <button class="close" onclick={onclose}>Close</button>
+  </header>
+  {#if phase === 'gone'}
+    <p class="text">This trip is no longer in the timetable.</p>
+  {:else if !model}
+    <p class="text">Loading trip…</p>
+  {:else}
+    <div class="body">
+      <p class="what">{model.kind} to {model.destination}</p>
+      <dl>
+        <div><dt>Status</dt><dd>{model.delay}</dd></div>
+        {#if model.operator}<div><dt>Operator</dt><dd>{model.operator}</dd></div>{/if}
+      </dl>
+      <p class="note">Estimated position from the timetable and reported delays.</p>
+      {#if earlier.length}
+        <button class="earlier" onclick={() => (showEarlier = !showEarlier)} aria-expanded={showEarlier}>
+          {showEarlier ? 'Hide earlier stops' : 'Show earlier stops'}
+        </button>
+      {/if}
+      <ol>
+        {#each shown as s, i (i)}
+          <li class:passed={s.passed} class:next={s === firstShown}>
+            <span class="stop">{s.name}</span>
+            <span class="time">{#if s.expected}<s>{s.scheduled}</s> {s.expected}{:else}{s.scheduled}{/if}</span>
+          </li>
+        {/each}
+      </ol>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .drawer {
+    position: fixed;
+    z-index: var(--z-chrome);
+    box-sizing: border-box;
+    right: 0;
+    top: calc(3 * var(--target) + 4 * var(--rule-w)); /* below zoom and compass */
+    max-height: calc(100dvh - 3 * var(--target) - 4 * var(--rule-w) - var(--target)); /* stops above the attribution */
+    width: var(--panel-w);
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-paper);
+    border-top: var(--rule-w) solid var(--color-rule-strong);
+    border-left: var(--rule-w) solid var(--color-rule-strong);
+    border-radius: var(--radius);
+    animation: drawer-in var(--dur-minor) var(--ease-out);
+  }
+  @keyframes drawer-in {
+    from {
+      opacity: 0;
+      transform: translateX(var(--space-2));
+    }
+  }
+  header {
+    flex: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: var(--target);
+    padding-left: var(--space-3);
+    border-bottom: var(--rule-w) solid var(--color-rule);
+  }
+  h2 {
+    margin: 0;
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    line-height: var(--leading-tight);
+    overflow-wrap: anywhere;
+  }
+  button {
+    box-sizing: border-box;
+    height: var(--target);
+    padding: 0 var(--space-3);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius);
+    color: var(--color-ink-2);
+    font: inherit;
+    cursor: pointer;
+  }
+  @media (hover: hover) {
+    button:hover {
+      background: var(--color-paper-2);
+    }
+  }
+  button:active {
+    background: var(--color-rule);
+  }
+  button:focus-visible {
+    outline: var(--ring-w) solid var(--color-focus);
+    outline-offset: calc(-1 * var(--ring-w));
+  }
+  .body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .text,
+  .what,
+  .note {
+    margin: 0;
+    padding: var(--space-3);
+    line-height: var(--leading-body);
+  }
+  .what {
+    padding-bottom: var(--space-2);
+    overflow-wrap: anywhere;
+  }
+  .note {
+    padding-top: var(--space-2);
+    color: var(--color-muted);
+    font-size: var(--text-xs);
+  }
+  dl {
+    margin: 0;
+  }
+  dl div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-top: var(--rule-w) solid var(--color-rule);
+  }
+  dt {
+    color: var(--color-ink-2);
+  }
+  dd {
+    margin: 0;
+    font-weight: var(--weight-medium);
+    text-align: right;
+  }
+  .earlier {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border-top: var(--rule-w) solid var(--color-rule);
+    text-decoration: underline;
+    text-decoration-color: var(--color-rule-strong);
+    text-underline-offset: 3px;
+  }
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  li {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-top: var(--rule-w) solid var(--color-rule);
+  }
+  .stop {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .time {
+    flex: none;
+  }
+  .time s {
+    color: var(--color-muted);
+  }
+  .passed {
+    color: var(--color-muted);
+  }
+  .next {
+    font-weight: var(--weight-strong);
+  }
+
+  @media (max-width: 39.99rem) /* 640 px: bottom sheet */ {
+    .drawer {
+      top: auto;
+      bottom: var(--target); /* above the attribution */
+      left: 0;
+      width: auto;
+      max-width: none;
+      max-height: min(24rem, 55dvh);
+      border-left: 0;
+      animation-name: sheet-in;
+    }
+  }
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--space-2));
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .drawer {
+      animation-duration: var(--dur-micro);
+      animation-name: none;
+    }
+  }
+</style>
