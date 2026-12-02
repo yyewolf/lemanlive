@@ -373,8 +373,8 @@ func logContinuity(t *testing.T, fd *FeedData, legs []recordedLeg) {
 	}
 	type foldEx struct {
 		mode, leg string
-		at   geo.Point
-		turn float64
+		at        geo.Point
+		turn      float64
 	}
 	type stat struct{ interior, gaps, folds, foldsAtStop, paths, foldPaths int }
 	stats := map[gtfs.Mode]*stat{}
