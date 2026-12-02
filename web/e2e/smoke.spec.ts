@@ -30,7 +30,8 @@ test.beforeAll(async () => {
   const feeds = path.join(tmp, 'feeds.yaml');
   writeFileSync(feeds, `feeds:\n  - id: ch\n    name: Fixture\n    static_url: ${zip}\n    attribution: "Fixture data"\n`);
 
-  execFileSync('make', ['build'], { cwd: repo, stdio: 'inherit' });
+  // VITE_DEBUG=1 builds the debug hook (window.__lemanlive) into this build only; a plain `make build` leaves it out
+  execFileSync('make', ['build'], { cwd: repo, stdio: 'inherit', env: { ...process.env, VITE_DEBUG: '1' } });
 
   const port = await freePort();
   baseURL = `http://127.0.0.1:${port}`;
@@ -65,6 +66,36 @@ test.beforeAll(async () => {
 test.afterAll(() => {
   server?.kill('SIGTERM');
 });
+
+// The map style is served locally so the suite runs offline: a background, and one empty source that carries the
+// OpenStreetMap attribution the real style has. No glyphs or sprite are referenced, so none are requested.
+// E2E_REMOTE_STYLE=1 uses the real style (for screenshots with map context).
+const STYLE = {
+  version: 8,
+  name: 'e2e',
+  sources: {
+    osm: {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+      attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
+    },
+  },
+  layers: [
+    { id: 'background', type: 'background', paint: { 'background-color': '#1c2027' } },
+    { id: 'osm', type: 'fill', source: 'osm', paint: { 'fill-color': '#2a2f38' } },
+  ],
+};
+test.beforeEach(async ({ page }) => {
+  if (!process.env.E2E_REMOTE_STYLE) await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+});
+
+/** The trip panel: the region holding the Follow button (its accessible name is the trip's title). */
+const tripPanel = (page: import('@playwright/test').Page) =>
+  page.getByRole('region').filter({ has: page.getByRole('button', { name: 'Follow' }) });
+/** Waits until the map is still with its tiles loaded and two more frames are drawn. */
+const settled = (page: import('@playwright/test').Page) => page.evaluate(() => (window as any).__lemanlive.settled());
+/** Waits until the element's CSS animations (the panel's entrance) have finished. */
+const animated = (loc: import('@playwright/test').Locator) => loc.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
 
 test('shows live vehicles and the timetable-only status line', async ({ page }) => {
   await page.goto(`${baseURL}/?debug=1`);
@@ -193,12 +224,12 @@ test('tapping a dot opens the trip panel', async ({ page }) => {
   expect(point).not.toBeNull();
   await page.mouse.click(point!.x, point!.y);
 
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('heading', { name: 'S10' })).toBeFocused();
   await expect(panel.getByText('estimated position', { exact: false })).toBeVisible();
   await expect(panel.getByText(/^(Timetable only|On time|\+\d+ min)$/)).toBeVisible();
-  await page.waitForTimeout(400);
+  await animated(panel);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-desktop.png') });
 
   await page.keyboard.press('Escape');
@@ -232,10 +263,10 @@ test('the trip panel fits a 375 px screen', async ({ page }) => {
   await expect.poll(async () => (await where()).x, { timeout: 5_000 }).toBeGreaterThan(10);
   const point = await where();
   await page.mouse.click(point.x, point.y);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('list')).toBeVisible();
-  await page.waitForTimeout(400);
+  await animated(panel);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-375.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -267,16 +298,23 @@ test('follow keeps the vehicle in the free part of the map; dragging ends it', a
   expect(target).not.toBeNull();
   const id = target!.id;
   await page.mouse.click(target!.x, target!.y);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   const toggle = panel.getByRole('button', { name: 'Follow' });
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(toggle).toHaveText('Follow');
-  await page.waitForTimeout(1000); // the ease, the panel's entrance
+  // the click selected the vehicle that was aimed at
+  await expect.poll(() => page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('trip'))).toBe(id);
+  await animated(panel);
+  // the ease ends with the vehicle at the middle of the free map
+  await expect.poll(async () => {
+    const f = await uncoveredCentre(page, panel);
+    const q = await FOLLOW_AT(page, id);
+    return Math.hypot(q.x - f.x, q.y - f.y);
+  }).toBeLessThan(4);
   const free = await uncoveredCentre(page, panel);
   const p = await FOLLOW_AT(page, id);
-  expect(Math.hypot(p.x - free.x, p.y - free.y)).toBeLessThan(4);
   expect(p.x < free.box.x || p.x > free.box.x + free.box.width || p.y < free.box.y || p.y > free.box.y + free.box.height).toBe(true);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/follow-desktop.png') });
 
@@ -287,9 +325,9 @@ test('follow keeps the vehicle in the free part of the map; dragging ends it', a
   await page.mouse.move(300 - 120, 300 + 60, { steps: 6 });
   await page.mouse.up();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await page.waitForTimeout(300);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.moving())).toBe(false); // drag inertia over
   const after = await FOLLOW_AT(page, id);
-  expect(Math.hypot(after.x - (before.x - 120), after.y - (before.y + 60))).toBeLessThan(40); // drag inertia is fine; a leftover padding would shift it by ~130 px
+  expect(Math.hypot(after.x - (before.x - 120), after.y - (before.y + 60))).toBeLessThan(60); // the whole drag inertia is fine (measured once it has ended); a leftover padding would shift it by ~130 px
 });
 
 test('an arrow key ends follow', async ({ page }) => {
@@ -299,10 +337,10 @@ test('an arrow key ends follow', async ({ page }) => {
     .toBeGreaterThanOrEqual(1);
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
   await page.evaluate((i) => (window as any).__lemanlive.jumpTo(i, 12.5), id);
-  await page.waitForTimeout(500);
+  await settled(page);
   const p = await FOLLOW_AT(page, id);
   await page.mouse.click(p.x, p.y);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   const toggle = panel.getByRole('button', { name: 'Follow' });
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
@@ -319,15 +357,20 @@ test('the follow toggle fits a 375 px screen and the vehicle clears the sheet', 
     .toBeGreaterThanOrEqual(1);
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
   await page.evaluate((i) => (window as any).__lemanlive.jumpTo(i, 12.5), id);
-  await page.waitForTimeout(500);
+  await settled(page);
   const p = await FOLLOW_AT(page, id);
   await page.mouse.click(p.x, p.y);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   const toggle = panel.getByRole('button', { name: 'Follow' });
   await toggle.focus();
   await page.keyboard.press('Enter');
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await page.waitForTimeout(1000);
+  await animated(panel);
+  await expect.poll(async () => {
+    const f = await uncoveredCentre(page, panel);
+    const q = await FOLLOW_AT(page, id);
+    return Math.hypot(q.x - f.x, q.y - f.y);
+  }).toBeLessThan(4);
   const free = await uncoveredCentre(page, panel);
   const q = await FOLLOW_AT(page, id);
   expect(Math.hypot(q.x - free.x, q.y - free.y)).toBeLessThan(4);
@@ -347,7 +390,7 @@ test('dots below zoom 12, oriented shapes above, with hysteresis', async ({ page
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
   const at = async (zoom: number, name: string) => {
     await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, zoom] as const);
-    await page.waitForTimeout(1500); // tiles and a few frames
+    await settled(page);
     await page.screenshot({ path: path.join(repo, `cache/screenshots/vehicles-${name}.png`) });
     return page.evaluate(() => (window as any).__lemanlive.level() as string);
   };
@@ -367,7 +410,7 @@ test('3D models from zoom 14: the fixture train and a synthetic train on a curve
     .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
     .toBeGreaterThanOrEqual(1);
   const shot = async (name: string) => {
-    await page.waitForTimeout(2000); // tiles and a few frames
+    await settled(page);
     await page.screenshot({ path: path.join(repo, `cache/screenshots/models-${name}.png`) });
   };
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
@@ -415,9 +458,6 @@ test('3D models from zoom 14: the fixture train and a synthetic train on a curve
   await shot('curve-z18');
   await page.evaluate((o) => (window as any).__lemanlive.camera({ ...o, zoom: 17.6, pitch: 55, bearing: 200 }), m);
   await shot('curve-pitched');
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-curve.png') });
-  await shot('curve-pitched');
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-curve.png') });
 });
 
 test('vehicles injected after load get their line label', async ({ page }) => {
@@ -449,7 +489,7 @@ test('vehicles injected after load get their line label', async ({ page }) => {
   await expect
     .poll(() => page.evaluate(() => (window as any).__lemanlive.labels() as string[]))
     .toEqual(['S10', 'IC5', '15', '3']);
-  await page.waitForTimeout(800);
+  await settled(page);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/labels-after-inject.png') });
 });
 
@@ -489,11 +529,11 @@ test('labels follow a re-injected vehicle; noses, curve and fade screenshots', a
   // close, pitched, both ends of a multi-car train
   await inject(at(0));
   await page.evaluate((o) => (window as any).__lemanlive.camera(o), { ...c, lat: c.lat + 80 / 111195.0802, lon: c.lon + 200 / (111195.0802 * Math.cos((c.lat * Math.PI) / 180)), zoom: 17.4, pitch: 55, bearing: 150 });
-  await page.waitForTimeout(2500);
+  await settled(page);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-train-noses.png') });
   // half faded
   await inject(at(0), { alpha: 0.5 });
-  await page.waitForTimeout(1000);
+  await settled(page);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-fade.png') });
 });
 
@@ -519,7 +559,7 @@ test('sun lighting and headlights: day, dusk and night screenshots of a train', 
   );
   const shot = async (iso: string, name: string) => {
     await page.evaluate((t) => (window as any).__lemanlive.setTime(t), iso);
-    await page.waitForTimeout(2500);
+    await settled(page);
     await page.screenshot({ path: path.join(repo, `cache/screenshots/${name}.png`) });
   };
   await shot('2026-12-02T11:30:00+01:00', 'light-day');
@@ -555,7 +595,7 @@ test('night legibility: operator colours side by side after dark', async ({ page
     },
     [c, kx] as const,
   );
-  await page.waitForTimeout(2500);
+  await settled(page);
   await page.screenshot({ path: path.join(repo, 'cache/screenshots/light-night-mixed.png') });
 });
 
@@ -563,7 +603,7 @@ test('stale trip in URL opens nothing', async ({ page }) => {
   await page.goto(`${baseURL}/?debug=1#map=13.00/46.2000/6.1500/0/0&trip=ch%3A19990101%3Agone&follow=1`);
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
   await page.waitForLoadState('networkidle');
-  await expect(page.getByRole('region', { name: 'Trip details' })).toHaveCount(0);
+  await expect(tripPanel(page)).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('trip=');
   expect(await page.evaluate(() => location.hash)).not.toContain('follow=');
   expect(await page.evaluate(() => location.search)).toBe('?debug=1');
@@ -586,7 +626,7 @@ test('a link reopens the selected trip', async ({ page }) => {
   });
   expect(point).not.toBeNull();
   await page.mouse.click(point!.x, point!.y);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   await expect(panel).toBeVisible();
   const title = await panel.getByRole('heading').innerText();
   await expect.poll(() => page.evaluate(() => location.hash)).toContain('trip=');
@@ -622,7 +662,7 @@ test('editing the hash moves the map and opens or closes the trip', async ({ pag
     .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
     .toBeGreaterThanOrEqual(1);
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
 
   await page.evaluate((i) => (location.hash = `#map=15.00/46.2000/6.1900/0/0&trip=${encodeURIComponent(i)}`), id);
   await expect(panel).toBeVisible();
@@ -664,8 +704,9 @@ test('3D scene holds 20 fps in software WebGL', async ({ page }) => {
     l.camera({ lon: v.lon, lat: v.lat, zoom: 15 });
     l.setZoom(15);
   });
-  await page.waitForTimeout(3000);
+  await settled(page);
   expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
+  await page.waitForTimeout(2500); // fixed on purpose: fps() averages the last 2 s of frames, so time is what is measured
   expect(await page.evaluate(() => (window as any).__lemanlive.fps() as number)).toBeGreaterThanOrEqual(20);
 });
 
@@ -692,12 +733,11 @@ test('no vehicle jumps across zoom levels', async ({ page }) => {
     [path, lens] as const,
   );
   const ids = Object.keys(lens);
+  // the camera centre, captured once: the fixture vehicle moves, and the camera must not follow it between probes
+  const centre = where;
   const probe = async (zoom: number) => {
-    await page.evaluate((z) => {
-      const l = (window as any).__lemanlive;
-      l.camera({ lon: l.vehicles()[0].lon, lat: l.vehicles()[0].lat, zoom: z });
-    }, zoom);
-    await page.waitForTimeout(400);
+    await page.evaluate(([c, z]) => (window as any).__lemanlive.camera({ ...c, zoom: z }), [centre, zoom] as const);
+    await settled(page);
     return page.evaluate((list) => {
       const l = (window as any).__lemanlive;
       return { level: l.level() as string, pts: list.map((id) => l.drawnPoint(id) as { lon: number; lat: number }) };
@@ -745,21 +785,25 @@ test('the level switch never drops or doubles a vehicle', async ({ page }) => {
     const zs: number[] = [];
     for (let z = 11; z <= 15; z += 0.05) zs.push(z);
     for (let z = 15; z >= 11; z -= 0.05) zs.push(z);
-    const out: { z: number; level: string; dots: number; shapes: number; models: number }[] = [];
+    const out: { z: number; level: string; dots: number; shapes: number; models: number; vehicles: number; cars: number }[] = [];
     for (const z of zs) {
       l.setZoom(z);
       await frame();
       const d = l.drawn() as Record<string, number>;
-      const models = Object.entries(d).reduce((n, [k, v]) => n + (k.startsWith('body-') ? v : 0), 0);
-      out.push({ z, level: l.level(), dots: d.glow ?? 0, shapes: d.shapes ?? 0, models });
+      const models = Object.entries(d).reduce((n, [k, v]) => n + (k.startsWith('car-') ? v : 0), 0);
+      // what should be on screen: every vehicle once (the fixture's and the injected train), every car once
+      const vs = l.vehicles() as { dims: { cars: number } }[];
+      const vehicles = vs.length + 1;
+      const cars = vs.reduce((n, v) => n + v.dims.cars, 0) + 8;
+      out.push({ z, level: l.level(), dots: d.glow ?? 0, shapes: d.shapes ?? 0, models, vehicles, cars });
     }
     return out;
   });
   const kinds = (s: (typeof samples)[number]) => [s.dots, s.shapes, s.models].filter((n) => n > 0).length;
   expect(samples.filter((s) => kinds(s) !== 1)).toEqual([]);
   expect(new Set(samples.map((s) => s.level))).toEqual(new Set(['dots', 'shapes', 'models']));
-  // the layers match the level the frame reports
-  expect(samples.filter((s) => (s.level === 'dots' ? s.dots : s.level === 'shapes' ? s.shapes : s.models) === 0)).toEqual([]);
+  // the layers match the level the frame reports, with every vehicle (dots, shapes) or every car (models) exactly once
+  expect(samples.filter((s) => (s.level === 'dots' ? s.dots !== s.vehicles : s.level === 'shapes' ? s.shapes !== s.vehicles : s.models !== s.cars))).toEqual([]);
 });
 
 test('a pending follow from a link is cancelled by the user taking the map', async ({ page }) => {
@@ -785,10 +829,10 @@ test('a pending follow from a link is cancelled by the user taking the map', asy
   await page.mouse.up();
   await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('follow=');
 
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   await expect(panel.getByRole('heading')).not.toHaveText('Trip', { timeout: 10_000 });
   const before = await page.evaluate(() => location.hash);
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(2500); // fixed on purpose: asserts that nothing changes over time
   expect(await page.evaluate(() => location.hash)).toBe(before);
   await expect(panel.getByRole('button', { name: /follow/i })).toHaveAttribute('aria-pressed', 'false');
 });
@@ -801,9 +845,9 @@ test('a trip restored on load does not take focus; a click does', async ({ page 
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
   await page.goto('about:blank'); // a hash-only goto would not reload
   await page.goto(`${baseURL}/?debug=1#trip=${encodeURIComponent(id)}`);
-  const panel = page.getByRole('region', { name: 'Trip details' });
+  const panel = tripPanel(page);
   await expect(panel.getByRole('heading')).not.toHaveText('Trip');
-  expect(await page.evaluate(() => !!document.activeElement?.closest('[aria-label="Trip details"]'))).toBe(false);
+  expect(await page.evaluate(() => !!document.activeElement?.closest('.drawer'))).toBe(false);
 
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
@@ -821,4 +865,134 @@ test('a trip restored on load does not take focus; a click does', async ({ page 
   expect(point).not.toBeNull();
   await page.mouse.click(point!.x, point!.y);
   await expect(panel.getByRole('heading')).toBeFocused();
+});
+
+// Measurement only (E2E_PERF=1): 300 moving 3D vehicles at zoom 14.2; prints layer count, fps and JS heap growth.
+test('perf: 300 moving models at zoom 14.2', async ({ page }) => {
+  test.skip(!process.env.E2E_PERF, 'measurement run only');
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => {
+    const l = (window as any).__lemanlive;
+    const c = { lon: 6.14, lat: 46.2 };
+    const mDeg = 111195.0802;
+    const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+    const kinds = [
+      { mode: 'rail', category: 'IC', operator: 'SBB' },
+      { mode: 'rail', category: 'S', operator: 'Léman Express' },
+      { mode: 'tram', category: 'T', operator: 'TPG' },
+      { mode: 'bus', category: 'B', operator: 'TPG' },
+      { mode: 'boat', category: 'BAT', operator: 'CGN' },
+    ];
+    for (let i = 0; i < 300; i++) {
+      const row = Math.floor(i / 10);
+      const col = i % 10;
+      const x = -1500 + col * 320;
+      const y = -1000 + row * 70;
+      const k = kinds[i % kinds.length];
+      l.inject({
+        id: `perf-${i}`, ...k, line: String(i),
+        path: [[c.lon + x / kx, c.lat + y / mDeg], [c.lon + (x + 300) / kx, c.lat + y / mDeg]],
+        mid: 150, speed: 12,
+      });
+    }
+    l.camera({ ...c, zoom: 14.2 });
+  });
+  await page.waitForTimeout(4000); // warm up: shaders, buffers, tiles (time is the thing measured here)
+  // heap sampled every 50 ms for 10 s: the net change, and the sum of the rises (roughly what was allocated between collections)
+  const r = await page.evaluate(async () => {
+    const l = (window as any).__lemanlive;
+    const heap = () => (performance as any).memory.usedJSHeapSize as number;
+    const h0 = heap();
+    let prev = h0;
+    let rises = 0;
+    const t0 = performance.now();
+    while (performance.now() - t0 < 10_000) {
+      await new Promise((res) => setTimeout(res, 50));
+      const h = heap();
+      if (h > prev) rises += h - prev;
+      prev = h;
+    }
+    const secs = (performance.now() - t0) / 1000;
+    const d = l.drawn() as Record<string, number>;
+    return { net: (prev - h0) / secs, rises: rises / secs, fps: l.fps() as number, level: l.level(), layers: Object.keys(d).length, drawn: d };
+  });
+  console.log(`PERF level=${r.level} layers=${r.layers} fps=${r.fps.toFixed(1)} heapNet=${(r.net / 1024).toFixed(1)} KiB/s heapRises=${(r.rises / 1024).toFixed(1)} KiB/s drawn=${JSON.stringify(r.drawn)}`);
+  expect(r.level).toBe('models');
+});
+
+// Screenshots for review only (E2E_SHOTS=1; E2E_SHOT_PREFIX names them, default "final-").
+test('screenshots: trains day and night, mixed liveries, parallel tracks at 14.2, shapes at 13', async ({ page }) => {
+  test.skip(!process.env.E2E_SHOTS, 'screenshot run only');
+  const prefix = process.env.E2E_SHOT_PREFIX ?? 'final-';
+  const shot = async (name: string) => {
+    await settled(page);
+    await page.screenshot({ path: path.join(repo, `cache/screenshots/${prefix}${name}.png`) });
+  };
+  await page.setViewportSize({ width: 1100, height: 750 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const c = { lon: 6.1426, lat: 46.2102 }; // by Genève station
+  const kx = 111195.0802 * Math.cos((c.lat * Math.PI) / 180);
+  const mDeg = 111195.0802;
+  await page.evaluate(([c, kx, mDeg]) => {
+    const l = (window as any).__lemanlive;
+    const row = (n: number, len = 300) => {
+      const y = c.lat + (n * 14) / mDeg;
+      return [[c.lon, y], [c.lon + len / kx, y]];
+    };
+    l.inject({ id: 'f-sbb', mode: 'rail', category: 'IC', line: 'IC1', operator: 'SBB', path: row(0), mid: 150 });
+    l.inject({ id: 'f-tpg', mode: 'tram', category: 'T', line: '12', operator: 'TPG', path: row(1), mid: 150 });
+    l.inject({ id: 'f-lex', mode: 'rail', category: 'S', line: 'L2', operator: 'Léman Express', path: row(2), mid: 150 });
+    l.inject({ id: 'f-sncf', mode: 'rail', category: 'TER', line: 'TER', operator: 'SNCF', path: row(3), mid: 150 });
+    l.inject({ id: 'f-white', mode: 'bus', category: 'B', line: 'Zürich', color: '#f4f4f4', path: row(4), mid: 150 });
+  }, [c, kx, mDeg] as const);
+  const close = { lon: c.lon + 200 / kx, lat: c.lat + 28 / mDeg, zoom: 18, pitch: 55, bearing: 330 };
+  await page.evaluate((o) => (window as any).__lemanlive.camera(o), close);
+  await page.evaluate(() => (window as any).__lemanlive.setTime('2026-12-02T11:30:00+01:00'));
+  await shot('mixed-day');
+  await page.evaluate(() => (window as any).__lemanlive.setTime('2026-12-02T23:00:00+01:00'));
+  await shot('mixed-night');
+  const train = { lon: c.lon + 230 / kx, lat: c.lat, zoom: 18.6, pitch: 55, bearing: 330 };
+  await page.evaluate((o) => (window as any).__lemanlive.camera(o), train);
+  await page.evaluate(() => (window as any).__lemanlive.setTime('2026-12-02T11:30:00+01:00'));
+  await shot('train-day');
+  await page.evaluate(() => (window as any).__lemanlive.setTime('2026-12-02T18:30:00+01:00'));
+  await shot('train-night');
+
+  // two long-distance trains on parallel tracks 5 m apart, at zoom 14.2, pitched, daytime
+  const p0 = { lon: c.lon + 0.01, lat: c.lat - 0.01 };
+  await page.evaluate(([p, kx, mDeg]) => {
+    const l = (window as any).__lemanlive;
+    const track = (dy: number) => [[p.lon, p.lat + dy / mDeg], [p.lon + 600 / kx, p.lat + dy / mDeg]];
+    l.inject({ id: 'f-par-a', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: track(0), mid: 250 });
+    l.inject({ id: 'f-par-b', mode: 'rail', category: 'RE', line: 'RE33', operator: 'SBB', path: track(5), mid: 350 });
+    l.setTime('2026-12-02T11:30:00+01:00');
+    l.camera({ lon: p.lon + 300 / kx, lat: p.lat, zoom: 14.2, pitch: 50, bearing: 20 });
+  }, [p0, kx, mDeg] as const);
+  await shot('z14-parallel');
+
+  // shapes at zoom 13: a dense, slightly noisy curve with a few vehicles on it
+  const p1 = { lon: c.lon - 0.02, lat: c.lat + 0.01 };
+  await page.evaluate(([p, kx, mDeg]) => {
+    const l = (window as any).__lemanlive;
+    const curve: number[][] = [];
+    let seed = 3;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
+    for (let s = 0; s <= 1500; s++) {
+      const a = s / 1000; // radians along a 1 km radius
+      curve.push([p.lon + (1000 * Math.sin(a) + 0.3 * rand()) / kx, p.lat + (1000 - 1000 * Math.cos(a) + 0.3 * rand()) / mDeg]);
+    }
+    l.inject({ id: 'f-s-ic', mode: 'rail', category: 'IC', line: 'IC1', operator: 'SBB', path: curve, mid: 300 });
+    l.inject({ id: 'f-s-re', mode: 'rail', category: 'RE', line: 'RE', operator: 'SBB', path: curve, mid: 800 });
+    l.inject({ id: 'f-s-tram', mode: 'tram', category: 'T', line: '15', operator: 'TPG', path: curve, mid: 1200 });
+    l.camera({ lon: p.lon + 700 / kx, lat: p.lat + 250 / mDeg, zoom: 13, pitch: 0, bearing: 0 });
+  }, [p1, kx, mDeg] as const);
+  await shot('shapes-z13');
 });

@@ -142,13 +142,22 @@
     };
     let debugRaf = 0;
     let debugNowMs: number | null = null; // debug hook: light the scene as of this instant
-    if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
+    // Dev server, or a build made with VITE_DEBUG=1 (the e2e build); a production build leaves the hook out entirely.
+    if (import.meta.env.DEV || import.meta.env.VITE_DEBUG === '1') {
       debugRaf = requestAnimationFrame(stamp);
       (window as unknown as Record<string, unknown>).__lemanlive = {
         // frames per second over the last 2 s of animation frames
         fps: () => (frames.length < 2 ? 0 : ((frames.length - 1) * 1000) / (frames[frames.length - 1] - frames[0])),
         frameTimes: () => frames.slice(),
         setZoom: (z: number) => map.setZoom(z),
+        // resolves once the map has stopped moving with its tiles loaded and two more frames are drawn (e2e waits)
+        settled: () =>
+          new Promise<void>((resolve) => {
+            const frames = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            map.once('idle', frames); // after the next render with no move or tile load pending
+            map.triggerRepaint();
+          }),
+        moving: () => map.isMoving(),
         drawn: () => vehicles.drawn(),
         drawnPoint: (id: string) => vehicles.drawnPoint(id),
         vehicles: () => live.vehicles(Date.now()),

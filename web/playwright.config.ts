@@ -8,7 +8,7 @@ export default defineConfig({
     browserName: 'chromium',
     launchOptions: {
       // headless WebGL without a GPU
-      args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+      args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-precise-memory-info'],
     },
   },
 });
