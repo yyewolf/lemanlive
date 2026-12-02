@@ -119,7 +119,7 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 	fd.Info.Geometry = counts
 
 	for _, so := range seqs {
-		buildPath(fd, so, legs)
+		buildPath(fd, so, legs, false)
 	}
 	for _, d := range distinct {
 		for i := range d.stops {
@@ -168,6 +168,10 @@ func computeLegs(fd *FeedData, seqs map[seqKey]*seqOut, r LegRouter) map[legKey]
 				}
 				a, b := stopPoint(fd, k.from), stopPoint(fd, k.to)
 				vals[i].pts, vals[i].res = r.Leg(a, b, k.ks)
+				if vals[i].res == railgraph.LegRouted && len(vals[i].pts) < 2 {
+					// both stops snap to one point: no path between them, draw it straight
+					vals[i].pts, vals[i].res = nil, railgraph.LegNoPath
+				}
 			}
 		}()
 	}
@@ -189,7 +193,10 @@ func stopPoint(fd *FeedData, i uint32) geo.Point {
 // routed leg, else the snapped start of its departing routed leg, else its own
 // coordinates. If arrival and departure snaps differ both are in the path and
 // the stop sits at the arrival. Unrouted legs are straight between those points.
-func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal) {
+// With straight set every leg is unrouted. A routed path that rounds to a
+// single point is rebuilt straight, so stops at distinct rounded coordinates
+// always give at least two points; stops all at one point give one.
+func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal, straight bool) {
 	pts := make([]geo.Point, 0, 2*len(so.stops))
 	idx := make([]int, len(so.stops))
 	add := func(p geo.Point) {
@@ -200,7 +207,7 @@ func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal) {
 	}
 	// routed returns the points of leg i (stop i to stop i+1), or nil.
 	routed := func(i int) []geo.Point {
-		if i < 0 || i+1 >= len(so.stops) || so.stops[i] == so.stops[i+1] {
+		if straight || i < 0 || i+1 >= len(so.stops) || so.stops[i] == so.stops[i+1] {
 			return nil
 		}
 		l := legs[legKey{so.stops[i], so.stops[i+1], so.ks}]
@@ -236,6 +243,10 @@ func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal) {
 		for k := 1; k < len(dep)-1; k++ {
 			add(dep[k])
 		}
+	}
+	if len(pts) < 2 && !straight {
+		buildPath(fd, so, legs, true)
+		return
 	}
 	pts, idx = geo.Simplify(pts, 5, idx)
 

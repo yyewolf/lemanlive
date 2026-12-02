@@ -334,7 +334,7 @@ func TestApply_ConsecutiveSameStop(t *testing.T) {
 	assertStopsOnPath(t, fd.Trips[0])
 }
 
-// straightRouter routes any leg as a straight line between the snapped stops.
+// routedLeg adds a routed leg from the snap of a through interior to the snap of b.
 func routedLeg(f *fakeRouter, a, b geo.Point, interior ...geo.Point) {
 	pts := append(append([]geo.Point{snap(a)}, interior...), snap(b))
 	f.legs[[2]geo.Point{a, b}] = fakeLeg{pts, railgraph.LegRouted}
@@ -436,8 +436,9 @@ func TestApply_OnePointLeg(t *testing.T) {
 			t.Fatal(d)
 		}
 	}
-	if d[1] != 0 || d[2] <= 0 {
-		t.Fatal(d)
+	// the one-point leg A-B counts as unrouted: straight from A to B's departing snap
+	if want := geo.Haversine(r5(ptA), r5(snap(ptB))); math.Abs(d[1]-want) > 1 || d[2] <= d[1] {
+		t.Fatal(d, want)
 	}
 }
 
@@ -495,5 +496,46 @@ func TestApplyGeometry_CapsWorkers(t *testing.T) {
 				t.Fatalf("trip %d stop %d: Dist %v and %v differ between 16 and 1 procs", i, j, a.Stops[j].Dist, b.Stops[j].Dist)
 			}
 		}
+	}
+}
+
+func TestApply_ZeroLengthLegBetweenDifferentStopsIsStraight(t *testing.T) {
+	// A and B both project to the same track point: the leg is one point.
+	mid := geo.Point{6.1075, 46.2005}
+	fd := feedOf([]geo.Point{ptA, ptB})
+	addTrip(fd, gtfs.ModeRail, "t1", 0, 1)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{{ptA, ptB}: {[]geo.Point{mid}, railgraph.LegRouted}}}
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	if !reflect.DeepEqual(tr.Path, [][2]float64{r5(ptA), r5(ptB)}) {
+		t.Fatal(tr.Path)
+	}
+	if fd.Info.Geometry["routed"] != 0 || fd.Info.Geometry["no_path"] != 1 {
+		t.Fatal(fd.Info.Geometry)
+	}
+}
+
+func TestApply_PathCollapsingOnRoundingFallsBackToStops(t *testing.T) {
+	// a routed leg whose two points round to one 1e-5 degree point
+	p, q := geo.Point{6.107501, 46.200001}, geo.Point{6.107502, 46.200002}
+	fd := feedOf([]geo.Point{ptA, ptB})
+	addTrip(fd, gtfs.ModeRail, "t1", 0, 1)
+	f := &fakeRouter{legs: map[[2]geo.Point]fakeLeg{{ptA, ptB}: {[]geo.Point{p, q}, railgraph.LegRouted}}}
+	ApplyGeometry(fd, f)
+	tr := fd.Trips[0]
+	if !reflect.DeepEqual(tr.Path, [][2]float64{r5(ptA), r5(ptB)}) {
+		t.Fatal(tr.Path)
+	}
+	if tr.Stops[1].Dist <= 0 {
+		t.Fatal(tr.Stops)
+	}
+}
+
+func TestApply_AllStopsAtOnePointGiveOnePoint(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptA})
+	addTrip(fd, gtfs.ModeRail, "t1", 0, 1)
+	ApplyGeometry(fd, &fakeRouter{})
+	if tr := fd.Trips[0]; len(tr.Path) != 1 || tr.Stops[1].Dist != 0 {
+		t.Fatal(tr.Path, tr.Stops)
 	}
 }

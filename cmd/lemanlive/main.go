@@ -70,12 +70,10 @@ func run() error {
 	rt := realtime.NewStore(store, clock)
 	a := api.New(store, rt, clock)
 	rt.Subscribe(a.Hub().OnChanges)
-	router := loadRouter(conf.Graph)
-	graphID := ""
-	if router != nil {
-		graphID = graphFileID(conf.Graph)
-	}
-	store.SetRouter(router, graphID)
+	// The id is read before the graph, so a file replaced during the load gets
+	// an id that does not match the cached snapshot and is re-routed next start.
+	graphID := graphFileID(conf.Graph)
+	store.SetRouter(identifiedRouter(loadRouter(conf.Graph), graphID, conf.Graph))
 	go store.Run(ctx, cfgs)
 	go runHub(ctx, a.Hub())
 	for _, cfg := range cfgs {
@@ -171,6 +169,20 @@ func loadRouter(path string) timetable.LegRouter {
 	}
 	slog.Info("track graph loaded", "path", path)
 	return railgraph.NewRouter(g)
+}
+
+// identifiedRouter returns r with its graph id, or no router and an empty id
+// when there is no router or, after a warning, when the id is empty: a routed
+// snapshot cached without an id could not tell a later graph change.
+func identifiedRouter(r timetable.LegRouter, id, path string) (timetable.LegRouter, string) {
+	if r != nil && id == "" {
+		slog.Warn("track graph loaded but its file cannot be identified, using straight lines", "path", path)
+		r = nil
+	}
+	if r == nil {
+		return nil, ""
+	}
+	return r, id
 }
 
 // graphFileID identifies the graph file by size and modification time; it is ""

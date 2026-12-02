@@ -12,6 +12,8 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
+
+	"lemanlive/internal/railgraph"
 )
 
 func TestDotEnvLoad(t *testing.T) {
@@ -131,5 +133,26 @@ func TestGraphFileID(t *testing.T) {
 	}
 	if b := graphFileID(path); b == a {
 		t.Fatalf("id unchanged after rewrite: %q", b)
+	}
+}
+
+func TestIdentifiedRouter(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r := railgraph.NewRouter(railgraph.NewGraph(nil, nil, nil))
+	if got, id := identifiedRouter(r, "", "g.bin"); got != nil || id != "" {
+		t.Fatal("empty id: want no router", got, id)
+	}
+	if strings.Count(buf.String(), "level=WARN") != 1 {
+		t.Fatal(buf.String())
+	}
+	if got, id := identifiedRouter(nil, "1-2", "g.bin"); got != nil || id != "" {
+		t.Fatal("no router: want empty id", id)
+	}
+	if got, id := identifiedRouter(r, "1-2", "g.bin"); got != r || id != "1-2" {
+		t.Fatal(got, id)
 	}
 }

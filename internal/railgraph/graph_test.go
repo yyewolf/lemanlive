@@ -198,3 +198,15 @@ func TestLoad_HugeHeaderWithoutDataAllocatesLittle(t *testing.T) {
 		t.Fatalf("allocated %d MiB for an empty file", d>>20)
 	}
 }
+
+func TestNearEdges_OneHitPerJoinedTrackPoint(t *testing.T) {
+	// track A in two edges meeting at the origin, track B 30 m north; the stop
+	// is 3 m from the joint. Both A edges project to the joint: keep one, so B
+	// still gets a slot.
+	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(500, 0), m(-500, 30), m(500, 30)},
+		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {3, 4, KindRail, false}})
+	hits := g.nearEdges(m(0, 3), 150, KindRail, 2)
+	if len(hits) != 2 || math.Abs(hits[0].Dist-3) > 0.1 || math.Abs(hits[1].Dist-27) > 0.1 {
+		t.Fatalf("%+v", hits)
+	}
+}

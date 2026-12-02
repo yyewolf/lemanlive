@@ -172,7 +172,8 @@ type edgeHit struct {
 }
 
 // nearEdges returns up to limit edges within radius metres of p that allow
-// some kind of ks in at least one direction, nearest first.
+// some kind of ks in at least one direction, nearest first, at most one
+// two-way edge per projected point (within 1 m).
 func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []edgeHit {
 	const mPerDeg = 111195.0802
 	dLat := radius / mPerDeg
@@ -193,10 +194,24 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 		}
 		return hits[i].E < hits[j].E
 	})
-	if len(hits) > limit {
-		hits = hits[:limit]
+	// Adjacent two-way edges meeting near p project to the same node; either
+	// one reaches every route from there at the same cost, so keep the first
+	// and give the slots to other tracks. One-way edges are always kept: the
+	// one leading out of the node is not interchangeable with the one leading in.
+	kept := hits[:0]
+	for _, h := range hits {
+		if len(kept) == limit {
+			break
+		}
+		dup := false
+		for _, k := range kept {
+			dup = dup || h.Fwd && h.Bwd && k.Fwd && k.Bwd && geo.Haversine(h.Q, k.Q) < 1
+		}
+		if !dup {
+			kept = append(kept, h)
+		}
 	}
-	return hits
+	return kept
 }
 
 func hasHit(hits []edgeHit, e uint32) bool {
