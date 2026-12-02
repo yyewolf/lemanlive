@@ -44,7 +44,7 @@ func build(t *testing.T, srcs []Source) (*Graph, Stats) {
 
 func TestFromOSM_KeepsOnlyWantedWays(t *testing.T) {
 	g, st := build(t, mini())
-	if st.RailWays != 4 || st.BusWays != 3 || st.MissingNodes != 0 {
+	if st.RailWays != 5 || st.BusWays != 10 || st.Nodes != 31 || st.MissingNodes != 0 {
 		t.Fatalf("stats %+v", st)
 	}
 	if st.Nodes != len(g.Lat) || st.Edges != len(g.To) {
@@ -119,6 +119,70 @@ func TestFromOSM_MissingNodeSplitsWay(t *testing.T) {
 	}
 	if g.Comp[0] == g.Comp[3] {
 		t.Fatal("way not split at the missing node")
+	}
+}
+
+func kindOf(g *Graph, from, to uint32) Kinds {
+	for e := g.Off[from]; e < g.Off[from+1]; e++ {
+		if g.To[e] == to {
+			return g.Kind[e]
+		}
+	}
+	return 0
+}
+
+func hasNodeAt(g *Graph, lat, lon float64) bool {
+	la, lo := int32(math.Round(lat*1e7)), int32(math.Round(lon*1e7))
+	for n := range g.Lat {
+		if g.Lat[n] == la && g.Lon[n] == lo {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFromOSM_BusDirections(t *testing.T) {
+	g, _ := build(t, mini())
+	pair := func(lat float64) (uint32, uint32) {
+		return nodeAt(t, g, lat, 6.600), nodeAt(t, g, lat, 6.601)
+	}
+	a, b := pair(46.44) // oneway=-1: reversed
+	if edgeExists(g, a, b) || !edgeExists(g, b, a) {
+		t.Fatal("oneway=-1 must run second node to first only")
+	}
+	a, b = pair(46.43) // roundabout
+	if !edgeExists(g, a, b) || edgeExists(g, b, a) {
+		t.Fatal("roundabout must be one-way forward")
+	}
+	for name, lat := range map[string]float64{
+		"oneway:bus=no": 46.42, "oneway:psv=no": 46.41, "oneway=no roundabout": 46.40, "trolleybus": 46.39,
+	} {
+		a, b = pair(lat)
+		if !edgeExists(g, a, b) || !edgeExists(g, b, a) {
+			t.Fatalf("%s must be two-way", name)
+		}
+		if kindOf(g, a, b) != KindBus {
+			t.Fatalf("%s kind %v", name, kindOf(g, a, b))
+		}
+	}
+}
+
+func TestFromOSM_ExcludesPlatformsAndStopRoles(t *testing.T) {
+	g, _ := build(t, mini())
+	if hasNodeAt(g, 46.38, 6.6) || hasNodeAt(g, 46.37, 6.6) {
+		t.Fatal("platform way or platform-role member became part of the graph")
+	}
+}
+
+func TestFromOSM_Kinds(t *testing.T) {
+	g, _ := build(t, mini())
+	t1, t2 := nodeAt(t, g, 46.52, 6.6), nodeAt(t, g, 46.52, 6.601)
+	if kindOf(g, t1, t2) != KindTram || kindOf(g, t2, t1) != KindTram {
+		t.Fatal("tram way must carry the tram kind both ways")
+	}
+	a, b := nodeAt(t, g, 46.36, 6.6), nodeAt(t, g, 46.36, 6.601)
+	if kindOf(g, a, b) != KindRail|KindBus || kindOf(g, b, a) != KindRail|KindBus {
+		t.Fatalf("rail+bus way kinds %v %v", kindOf(g, a, b), kindOf(g, b, a))
 	}
 }
 

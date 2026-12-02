@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"lemanlive/internal/railgraph"
@@ -40,11 +41,15 @@ func run(out string, inputs []string) error {
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return fmt.Errorf("create output dir: %w", err)
+	}
 	tmp := out + ".tmp"
 	if err := writeGraph(g, tmp); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, out); err != nil {
+		os.Remove(tmp)
 		return fmt.Errorf("rename %s: %w", tmp, err)
 	}
 	slog.Info("graph written", "out", out, "nodes", st.Nodes, "edges", st.Edges,
@@ -59,9 +64,11 @@ func writeGraph(g *railgraph.Graph, path string) error {
 	}
 	if err := g.Write(f); err != nil {
 		f.Close()
+		os.Remove(path)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(path)
 		return fmt.Errorf("close %s: %w", path, err)
 	}
 	return nil

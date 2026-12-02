@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 
 	"github.com/paulmach/osm"
 	"github.com/paulmach/osm/osmpbf"
@@ -51,6 +52,31 @@ var railKinds = map[string]Kinds{
 	"funicular":    KindFunicular,
 }
 
+// notRoad lists highway values that buses cannot use.
+var notRoad = map[string]bool{
+	"platform": true, "footway": true, "pedestrian": true, "steps": true,
+	"path": true, "cycleway": true, "corridor": true, "elevator": true,
+}
+
+// busDirection is 1 for forward only, -1 for reverse only, 0 for two-way.
+// oneway:bus=no and oneway:psv=no make the way two-way for buses.
+func busDirection(tags osm.Tags) int8 {
+	if tags.Find("oneway:bus") == "no" || tags.Find("oneway:psv") == "no" {
+		return 0
+	}
+	switch tags.Find("oneway") {
+	case "yes", "true", "1":
+		return 1
+	case "-1", "reverse":
+		return -1
+	case "":
+		if tags.Find("junction") == "roundabout" {
+			return 1
+		}
+	}
+	return 0
+}
+
 // keptWay is a way worth routing over. Its node refs live in FromOSM's
 // shared refs slice at [start, end).
 type keptWay struct {
@@ -91,11 +117,11 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 	busWays := map[int64]struct{}{}
 	err := scan(ctx, srcs, func(o osm.Object) {
 		r, ok := o.(*osm.Relation)
-		if !ok || r.Tags.Find("type") != "route" || r.Tags.Find("route") != "bus" {
+		if !ok || r.Tags.Find("type") != "route" || (r.Tags.Find("route") != "bus" && r.Tags.Find("route") != "trolleybus") {
 			return
 		}
 		for _, m := range r.Members {
-			if m.Type == osm.TypeWay {
+			if m.Type == osm.TypeWay && !strings.HasPrefix(m.Role, "platform") && !strings.HasPrefix(m.Role, "stop") {
 				busWays[m.Ref] = struct{}{}
 			}
 		}
@@ -117,7 +143,8 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 		}
 		rail := railKinds[w.Tags.Find("railway")]
 		_, inRel := busWays[int64(w.ID)]
-		bus := inRel && w.Tags.Find("highway") != ""
+		hw := w.Tags.Find("highway")
+		bus := inRel && hw != "" && !notRoad[hw]
 		if rail == 0 && !bus {
 			return
 		}
@@ -131,16 +158,7 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 		}
 		kw.end = len(refs)
 		if bus {
-			switch w.Tags.Find("oneway") {
-			case "yes", "true", "1":
-				kw.dir = 1
-			case "-1", "reverse":
-				kw.dir = -1
-			default:
-				if w.Tags.Find("junction") == "roundabout" {
-					kw.dir = 1
-				}
-			}
+			kw.dir = busDirection(w.Tags)
 			st.BusWays++
 		}
 		if rail != 0 {
