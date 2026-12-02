@@ -1,0 +1,73 @@
+import type { components } from './api-types';
+
+type Schemas = components['schemas'];
+
+// The generated trip arrays are loose (`number[] | null`); the server always
+// sends fixed-size tuples, so narrow them here.
+export type TripDTO = Omit<Schemas['TripDTO'], 'stops' | 'delays'> & {
+  /** per stop: arr, dep (s after t0, scheduled), dist (m) */
+  stops: [number, number, number][];
+  /** per stop: arr, dep delay (s) */
+  delays?: [number, number][];
+};
+export type TripsResponse = { now: number; trips: TripDTO[] };
+export type StatusResponse = Schemas['StatusResponse'];
+export type FeedStatus = Schemas['FeedStatus'];
+
+export type DelayEvent = { id: string; delays: [number, number][] };
+export type CancelEvent = Schemas['CancelEvent'];
+export type TripEvent = { trip: TripDTO };
+export type StatusEvent = Schemas['StatusEvent'];
+export type ClockEvent = Schemas['ClockEvent'];
+
+export type Box = { minLon: number; minLat: number; maxLon: number; maxLat: number };
+
+export type StreamHandlers = {
+  delay?: (e: DelayEvent) => void;
+  cancel?: (e: CancelEvent) => void;
+  trip?: (e: TripEvent) => void;
+  status?: (e: StatusEvent) => void;
+  clock?: (e: ClockEvent) => void;
+  open?: () => void;
+  error?: () => void;
+};
+
+const boxParam = (b: Box) => `${b.minLon},${b.minLat},${b.maxLon},${b.maxLat}`;
+
+function query(box: Box, zoom: number): string {
+  return new URLSearchParams({ bbox: boxParam(box), zoom: String(zoom) }).toString();
+}
+
+async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+export async function fetchTrips(box: Box, zoom: number, signal?: AbortSignal): Promise<TripsResponse> {
+  const res = await getJSON<{ now: number; trips: TripDTO[] | null }>(
+    `/api/trips?${query(box, zoom)}`,
+    signal,
+  );
+  return { now: res.now, trips: res.trips ?? [] };
+}
+
+export function fetchStatus(): Promise<StatusResponse> {
+  return getJSON<StatusResponse>('/api/status');
+}
+
+/** Opens the event stream and returns a function that closes it. */
+export function openStream(box: Box, zoom: number, handlers: StreamHandlers): () => void {
+  const es = new EventSource(`/api/stream?${query(box, zoom)}`);
+  const on = <T>(name: string, fn: ((e: T) => void) | undefined) => {
+    if (fn) es.addEventListener(name, (ev) => fn(JSON.parse((ev as MessageEvent<string>).data) as T));
+  };
+  on('delay', handlers.delay);
+  on('cancel', handlers.cancel);
+  on('trip', handlers.trip);
+  on('status', handlers.status);
+  on('clock', handlers.clock);
+  if (handlers.open) es.onopen = handlers.open;
+  if (handlers.error) es.onerror = handlers.error;
+  return () => es.close();
+}
