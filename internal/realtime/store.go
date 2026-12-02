@@ -60,8 +60,8 @@ func NewStore(tt *timetable.Store, clock func() time.Time) *Store {
 func (s *Store) dropGone(snap *timetable.Snapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id := range s.trips {
-		if _, ok := snap.ByID[id]; !ok {
+	for id, st := range s.trips {
+		if i, ok := snap.ByID[id]; !ok || len(snap.Trips[i].Stops) != len(st.delays) {
 			delete(s.trips, id)
 		}
 	}
@@ -73,7 +73,14 @@ func (s *Store) For(tripID string) (delays [][2]int32, cancelled bool, ok bool) 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st, ok := s.trips[tripID]
-	return st.delays, st.cancelled, ok
+	if !ok {
+		return nil, false, false
+	}
+	snap := s.tt.Snapshot() // a swap may not have reached dropGone yet
+	if i, in := snap.ByID[tripID]; !in || len(snap.Trips[i].Stops) != len(st.delays) {
+		return nil, false, false
+	}
+	return st.delays, st.cancelled, true
 }
 
 // FeedStatus returns the time of the last good response and whether polling

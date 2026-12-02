@@ -75,7 +75,7 @@ func (s *Store) Apply(feed string, msg *gtfsrt.FeedMessage) (changes []Change, u
 	s.mu.Lock()
 	cur := s.tt.Snapshot() // a swap may have happened while computing
 	for _, u := range ups {
-		if _, ok := cur.ByID[u.id]; !ok {
+		if i, ok := cur.ByID[u.id]; !ok || len(cur.Trips[i].Stops) != len(u.delays) {
 			continue
 		}
 		old, had := s.trips[u.id]

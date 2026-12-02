@@ -202,3 +202,27 @@ func TestApply_PlatformStopIDFallsBackToSequence(t *testing.T) {
 		t.Errorf("changes = %+v unmatched = %d", ch, unmatched)
 	}
 }
+
+func TestApply_SwapWithDifferentStopCount(t *testing.T) {
+	s, tt := newTestStore(t, map[string]int{"tr5": 5, "tr3": 3})
+	s.Apply("ch", merge(
+		tripMsg("tr5", "20261202", false, stu{seq: 1, dep: d(60)}),
+		tripMsg("tr3", "20261202", false, stu{seq: 1, dep: d(60)})))
+	rebuild(t, tt, map[string]int{"tr5": 4, "tr3": 3}) // tr5 survives with 4 stops
+	if got, _, ok := s.For(tr5); ok {
+		t.Errorf("trip with a new stop count kept its old array: %v", got)
+	}
+	if _, _, ok := s.For("ch:20261202:tr3"); !ok {
+		t.Error("unchanged trip lost its delays")
+	}
+	s.mu.RLock()
+	_, kept := s.trips[tr5]
+	s.mu.RUnlock()
+	if kept {
+		t.Error("stale state not dropped on swap")
+	}
+	ch, _ := s.Apply("ch", tripMsg("tr5", "20261202", false, stu{seq: 1, dep: d(60)}))
+	if got, _, ok := s.For(tr5); !ok || len(got) != 4 || len(ch) != 1 {
+		t.Errorf("new update: %v %v %+v", got, ok, ch)
+	}
+}
