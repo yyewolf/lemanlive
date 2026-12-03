@@ -9,7 +9,8 @@
     feeds,
     lastContact,
     error = '',
-  }: { status: Status; ready: boolean; feeds: FeedStatus[]; lastContact: () => number; error?: string } = $props();
+    formations = false,
+  }: { status: Status; ready: boolean; feeds: FeedStatus[]; lastContact: () => number; error?: string; formations?: boolean } = $props();
 
   let open = $state(false);
   let strip = $state<HTMLButtonElement>();
@@ -96,6 +97,7 @@
       {:else}
         <p class="empty">No feed information yet.</p>
       {/if}
+      {#if formations}<p class="note credit">Train formations: opentransportdata.swiss</p>{/if}
     </div>
   {/if}
 </div>

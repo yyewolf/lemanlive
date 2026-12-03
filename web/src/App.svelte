@@ -1,6 +1,7 @@
 <script lang="ts">
   import { mount, onMount, unmount } from 'svelte';
-  import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
+  import { fetchFormation, fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
+  import { Formations, type Formation } from './lib/formation';
   import { Vehicles } from './lib/vehicles';
   import { Live, type Status, type Vehicle } from './lib/live';
   import { basemapState, moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
@@ -25,6 +26,8 @@
   let selectedId = $state<string | null>(null);
   let detail = $state<TripDetail | null>(null);
   let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
+  let formation = $state<Formation | null>(null); // the selected train's real cars
+  let creditFormations = $state(false); // a formation has been shown: credit its source
   let nowSec = $state(0);
   let followed = $state(false);
   let focusOnOpen = $state(true);
@@ -122,15 +125,44 @@
     vehicles.setOverImagery(basemap === 'aerial');
     const cands: Candidate[] = [];
 
+    // Real train formations: asked for the selected train and for the trains drawn as models in view; a trip's answer
+    // replaces its default size (Live reads it when it adds the trip and on each answer, never per frame).
+    const formations = new Formations(fetchFormation, Date.now);
+    live.useFormations((id) => formations.get(id));
+    formations.onchange = (id) => {
+      live.refreshDims(id);
+      const f = formations.get(id);
+      if (f) creditFormations = true;
+      if (id === selectedId) formation = f ?? null;
+    };
+    const askFormations = () => {
+      if (selectedId !== null && detail?.mode === 'rail') formations.want(selectedId);
+      if (vehicles.level() !== 'models') return;
+      const b = map.getBounds();
+      const c = map.getCenter();
+      const near: { id: string; d: number }[] = [];
+      for (const v of vehicles.drawnVehicles()) {
+        if (v.mode !== 'rail' || v.lon < b.getWest() || v.lon > b.getEast() || v.lat < b.getSouth() || v.lat > b.getNorth()) continue;
+        near.push({ id: v.id, d: Math.hypot(v.lon - c.lng, v.lat - c.lat) });
+      }
+      near.sort((p, q) => p.d - q.d); // the middle of the screen first when more trains are in view than requests may run
+      for (const n of near) formations.want(n.id);
+    };
+    const formationTimer = setInterval(askFormations, 500); // twice a second, not per frame
+
     // The panel's trip is pinned so it survives view changes, and refetched every 30 s.
     const selection = new Selection({
       fetchTrip,
       pin: (id) => live.pin(id),
       onState: (s) => {
         selectedId = s.id;
+        formation = (s.id !== null ? formations.get(s.id) : undefined) ?? null;
         detail = s.detail;
         detailState = s.phase;
-        if (s.phase === 'ready') nowSec = serverSec(); // the panel's next stop follows the server's clock, not a stale reading
+        if (s.phase === 'ready') {
+          nowSec = serverSec();
+          askFormations(); // a rail trip's formation, without waiting for the next tick
+        } // the panel's next stop follows the server's clock, not a stale reading
         if (s.id !== null && s.id === restoring) onRestored(s);
       },
       refreshMs: DETAIL_REFRESH_MS,
@@ -430,6 +462,7 @@
       cancelEaseEnd();
       panelBox.stop();
       clearInterval(clockTimer);
+      clearInterval(formationTimer);
       views.cancel();
       hashes.cancel();
       selection.destroy();
@@ -460,6 +493,7 @@
   {#key selectedId}
   <TripPanel
     {detail}
+    {formation}
     state={detailState}
     {nowSec}
     live={status === 'live'}
@@ -474,7 +508,7 @@
   />
   {/key}
 {/if}
-<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} />
+<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
 
 <style>
   .map {

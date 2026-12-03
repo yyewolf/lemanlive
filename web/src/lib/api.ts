@@ -1,4 +1,5 @@
 import type { components } from './api-types';
+import type { Formation } from './formation';
 
 type Schemas = components['schemas'];
 
@@ -67,6 +68,15 @@ export async function fetchTrip(id: string, signal?: AbortSignal): Promise<TripD
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`trip ${id}: HTTP ${res.status}`);
   return (await res.json()) as TripDetail;
+}
+
+/** A trip's cars on its current leg; null when the server knows none (404: not a Swiss train, no key, or no data). */
+export async function fetchFormation(id: string, signal?: AbortSignal): Promise<Formation | null> {
+  const res = await fetch(`/api/trips/${encodeURIComponent(id)}/formation`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`formation ${id}: HTTP ${res.status}`);
+  const f = (await res.json()) as Schemas['FormationDTO'];
+  return { cars: f.cars ?? [], length: f.length, source: f.source };
 }
 
 export function fetchStatus(): Promise<StatusResponse> {

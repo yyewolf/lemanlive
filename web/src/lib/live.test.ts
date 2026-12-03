@@ -96,6 +96,39 @@ describe('Live and Labels', () => {
   });
 });
 
+describe('Live with real formations', () => {
+  const eight = { cars: Array.from({ length: 8 }, () => ({ length: 25.175, type: 'B', first: 0, second: 80, restaurant: false, closed: false })), length: 201.4, source: '' };
+
+  it('draws a trip with its formation, whenever it was learnt, and keeps the vehicle object', async () => {
+    await start();
+    expect(live.vehicles(Date.now())[0].dims.cars).toBe(4); // the S default
+    const before = live.vehicles(Date.now())[0];
+    live.useFormations((id) => (id === 'ch:20261202:a' ? eight : undefined));
+    live.refreshDims('ch:20261202:a');
+    const v = live.vehicles(Date.now())[0];
+    expect(v).toBe(before);
+    expect(v.dims).toEqual({ cars: 8, carLength: 25.175, gap: 1 });
+    // the midpoint is clamped by the real length now
+    const L = trainLength(v.dims);
+    expect(v.drawDist).toBeGreaterThanOrEqual(L / 2 - 1e-6);
+  });
+
+  it('a trip re-added by a refetch or a stream event comes with the formation', async () => {
+    live.useFormations(() => eight);
+    await start();
+    expect(live.vehicles(Date.now())[0].dims.cars).toBe(8);
+    tr.handlers.trip!({ trip: trip() });
+    expect(live.vehicles(Date.now())[0].dims.cars).toBe(8);
+  });
+
+  it('refreshing an unknown trip or one without a formation is harmless', async () => {
+    await start();
+    live.refreshDims('nope');
+    live.refreshDims('ch:20261202:a');
+    expect(live.vehicles(Date.now())[0].dims).toEqual(dimsFor('rail', 'S'));
+  });
+});
+
 describe('Live with a shared path table', () => {
   const OTHER = '_m~xG_lfd@_pR?'; // north from the same start
   const byRef = (id: string, pathRef: number, over: Partial<TripDTO> = {}) => trip({ id, path: undefined, pathRef, ...over });
