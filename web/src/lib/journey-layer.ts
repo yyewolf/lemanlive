@@ -30,8 +30,8 @@ export class JourneyLayer {
     this.apply();
   }
 
-  /** Puts the "you are here" marker at `pos`, or removes it with null. */
-  here(pos: LatLon | null): void {
+  /** Puts the marker of the journey's start at `pos`, or removes it with null. `label` names it for a screen reader. */
+  here(pos: LatLon | null, label = 'Your position'): void {
     if (!pos) {
       this.marker?.remove();
       this.marker = undefined;
@@ -39,6 +39,17 @@ export class JourneyLayer {
     }
     if (!this.marker) this.marker = new maplibregl.Marker({ element: hereElement() }).setLngLat([pos.lon, pos.lat]).addTo(this.map);
     else this.marker.setLngLat([pos.lon, pos.lat]);
+    this.marker.getElement().setAttribute('aria-label', label);
+  }
+
+  /** Shows that the map waits for a click to set the start: a crosshair in place of the hand. */
+  picking(on: boolean): void {
+    try {
+      this.map.getCanvasContainer().classList.toggle('journey-picking', on);
+      this.map.getCanvasContainer().style.cursor = on ? 'crosshair' : '';
+    } catch {
+      // removed with the map
+    }
   }
 
   /**

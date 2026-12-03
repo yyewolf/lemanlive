@@ -19,6 +19,7 @@
   import StopPanel from './StopPanel.svelte';
   import BasemapToggle from './BasemapToggle.svelte';
   import JourneyPanel from './JourneyPanel.svelte';
+  import { JourneyLayer } from './lib/journey-layer';
   import { Route, type RouteState } from './lib/journey-route';
   import type { FeedStatus } from './lib/api';
 
@@ -94,6 +95,7 @@
     void selectedId;
     void stopId;
     void followed;
+    void route; // an open route is in the URL too
     writeHashRef();
   });
 
@@ -319,6 +321,8 @@
     const doubleTap = new DoubleTap();
     let followedByTap = -Infinity; // when a second press last started a follow (performance.now())
     map.on('click', (e) => {
+      // "Choose on the map" is waiting: this click is the route's start, and nothing else
+      if (routeRef?.takeClick({ lat: e.lngLat.lat, lon: e.lngLat.wrap().lng })) return;
       const now = performance.now();
       // a click is the user acting, even on the trip already selected: a link's pending follow is off
       if (pending.cancel()) writeHashRef();
@@ -435,7 +439,11 @@
     }
 
     // Journey planning: the route's lines and "you are here" marker on the map; JourneyPanel (below) lists the legs.
-    const router = new Route(map, (s) => (route = s), () => reduced.matches);
+    // A route in a link is restored without asking the browser for the position, and its stop's name is fetched.
+    const router = new Route(new JourneyLayer(map), (s) => (route = s), {
+      reducedMotion: () => reduced.matches,
+      nameOf: (id) => fetchStop(id).then((b) => b?.name ?? null),
+    });
     routeRef = router;
     // a ride picked in the journey panel opens like a linked trip: it may not be in the view the server sent
     showTripRef = (id) => {
@@ -486,6 +494,7 @@
         trip: selectedId,
         stop: stopId,
         follow: follow.following() !== null || pending.armed(),
+        route: router.link(),
       };
     };
     const writeHash = () => {
@@ -536,6 +545,8 @@
         restoringStop = sc.stop;
         selectStop(sc.stop);
       }
+      if (sc.route) router.restore(sc.route.to, sc.route.from);
+      else router.close();
       if (want && follow.following() !== sc.trip) pending.arm(sc.trip!, Date.now());
       else pending.cancel();
       writeHash();
@@ -543,7 +554,7 @@
     const onHashChange = () => applyScene(parseHash(location.hash), true);
     window.addEventListener('hashchange', onHashChange);
     applyScene(linked, false); // the map already stands at the linked view
-    if (linked.trip !== null || linked.stop !== null) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
+    if (linked.trip !== null || linked.stop !== null || linked.route) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
 
     let raf = 0;
     let lastDraw = -Infinity;
@@ -636,7 +647,9 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape' && (selectedId !== null || stopId !== null)) {
+    if (e.key === 'Escape' && route?.picking) {
+      routeRef?.cancelPick();
+    } else if (e.key === 'Escape' && (selectedId !== null || stopId !== null)) {
       selectRef(null);
       selectStopRef(null);
       container.focus();
@@ -700,7 +713,12 @@
   <JourneyPanel
     destination={route.destination}
     origin={route.origin}
+    source={route.source}
     geo={route.geo}
+    picking={route.picking}
+    {focusOnOpen}
+    onpick={() => routeRef?.pick()}
+    oncancelpick={() => routeRef?.cancelPick()}
     hidden={selectedId !== null || stopId !== null}
     onjourney={(j) => routeRef?.show(j)}
     onride={(id) => showTripRef(id)}

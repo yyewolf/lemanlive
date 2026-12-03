@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { JourneyError, fetchJourneys, journeySummary, legRows, type GeoState, type Journey, type LatLon } from './lib/journey';
+  import { JourneyError, dayMark, fetchJourneys, journeySummary, legRows, type GeoState, type Journey, type LatLon } from './lib/journey';
 
   let {
     destination,
     origin,
-    geo = 'located',
+    source = null,
+    geo = 'idle',
+    picking = false,
     at,
     hidden = false,
     focusOnOpen = true,
@@ -13,14 +15,20 @@
     onjourney = () => {},
     onride,
     onlocate,
+    onpick,
+    oncancelpick,
     onclose,
   }: {
-    /** The stop to reach; any platform of its station counts. */
+    /** The stop to reach; any platform of its station counts. The name is empty while a linked stop is looked up. */
     destination: { id: string; name: string };
-    /** Where the journey starts; null while the position is not known (see `geo`). */
+    /** Where the journey starts; null while there is no start (see `geo`). */
     origin: LatLon | null;
-    /** Why `origin` is null: what the browser said about the user's position. */
+    /** Where `origin` came from: the browser's position, or a point the user chose. */
+    source?: 'browser' | 'chosen' | null;
+    /** What the browser last said about the user's position; `idle` when it was not asked. */
     geo?: GeoState['status'];
+    /** The map waits for a click that sets the start. */
+    picking?: boolean;
     /** Earliest departure; the server's clock when left out. */
     at?: Date;
     /** Keeps the panel (and its journeys) but shows nothing: a trip panel is open over it. */
@@ -31,8 +39,11 @@
     onjourney?: (j: Journey | null) => void;
     /** The user picked a ride: show that trip. */
     onride: (tripId: string) => void;
-    /** The user asks to look for their position again; without it no such button is shown. */
+    /** The user asks the browser for their position; without it no such button is shown. */
     onlocate?: () => void;
+    /** The user wants to click the start on the map, or gives that up; without `onpick` no such button is shown. */
+    onpick?: () => void;
+    oncancelpick?: () => void;
     onclose: () => void;
   } = $props();
 
@@ -40,6 +51,7 @@
   let phase = $state<Phase>('loading');
   let failure = $state<JourneyError['kind']>('failed');
   let journeys = $state<Journey[]>([]);
+  let asked = $state<number | undefined>(undefined); // the departure time the server planned from, unix seconds
   let chosen = $state(0);
   let attempt = $state(0); // bumped by "Try again"
 
@@ -63,6 +75,7 @@
     fetchJourneys(from, to, { at: when, signal: ctl.signal }).then(
       (r) => {
         journeys = r.journeys;
+        asked = r.at;
         phase = r.journeys.length ? 'ready' : 'none';
       },
       (e) => {
@@ -77,17 +90,35 @@
   const shown = $derived(phase === 'ready' ? (journeys[chosen] ?? null) : null);
   $effect(() => onjourney(shown));
 
-  const rows = $derived(shown ? legRows(shown, destination.name) : []);
-  const summary = $derived(shown ? journeySummary(shown) : null);
-
-  const WAITING: Record<GeoState['status'], string> = {
-    idle: 'Your position is needed to find a route.',
-    locating: 'Finding your position…',
-    denied: 'The browser did not share your position. Allow location for this site to get a route from where you are.',
-    unavailable: 'This browser cannot tell your position.',
-    failed: 'Your position could not be found.',
-    located: 'Finding your position…',
+  const rows = $derived(shown ? legRows(shown, destination.name, asked) : []);
+  const summary = $derived(shown ? journeySummary(shown, asked) : null);
+  /** A time as read out: "00:30 next day". */
+  const spoken = (time: string, day: number) => {
+    const m = dayMark(day);
+    return m ? `${time} ${m.label}` : time;
   };
+
+  // What to say about the start. Every text that reports a problem also names the way that always works: the map.
+  const POSITION: Record<GeoState['status'], string> = {
+    idle: 'Choose where this route starts.',
+    locating: 'Finding your position… If the browser asks, allow it. You can also choose your start on the map.',
+    denied:
+      'The browser did not share your position. Allow location for this site (and for the browser itself in the system settings), or choose your start on the map.',
+    blocked: "Location is blocked for this site in the browser's settings. Allow it there, or choose your start on the map.",
+    insecure: 'Browsers only share your position with pages opened over https or on localhost, and this page is not. Choose your start on the map.',
+    unavailable: 'This browser cannot tell your position. Choose your start on the map.',
+    failed: 'Your position could not be found. Try again, or choose your start on the map.',
+    located: '',
+  };
+  // with a start the route is planned already: only a request under way or gone wrong is worth a line
+  const notice = $derived(origin === null ? POSITION[geo === 'located' ? 'idle' : geo] : geo === 'idle' ? '' : POSITION[geo]);
+  const canLocate = $derived(geo !== 'locating' && geo !== 'unavailable' && geo !== 'insecure' && !(source === 'browser' && geo === 'located'));
+
+  // "Choose on the map" gives way to "Cancel": focus follows, or a keyboard user is left on nothing
+  let cancel = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (picking) cancel?.focus();
+  });
   const FAILED: Record<JourneyError['kind'], string> = {
     'unknown-stop': 'This stop is not in the timetable any more.',
     'no-stop-near': 'There is no stop within 4 km of your position.',
@@ -96,19 +127,35 @@
   };
 </script>
 
+<!-- A time on a later calendar day than the one asked for: "+1" to see, "next day" to hear. -->
+{#snippet later(days: number)}
+  {@const m = dayMark(days)}
+  {#if m}<span class="later"><span aria-hidden="true">{m.text}</span><span class="sr">, {m.label}</span></span>{/if}
+{/snippet}
+
 <div class="drawer" class:hidden bind:this={el} role="region" aria-labelledby={headingId} aria-busy={origin !== null && phase === 'loading'}>
   <header>
-    <h2 id={headingId} bind:this={heading} tabindex="-1">Route to {destination.name}</h2>
+    <h2 id={headingId} bind:this={heading} tabindex="-1">{destination.name ? `Route to ${destination.name}` : 'Route'}</h2>
     <p class="sr" role="status" aria-live="polite">{summary ? `Route found: ${summary.times}, ${summary.duration}, ${summary.changes}` : ''}</p>
     <div class="actions">
       <button class="close" onclick={onclose}>Close</button>
     </div>
   </header>
-  {#if origin === null}
-    <p class="text">{WAITING[geo]}</p>
-    {#if onlocate && geo !== 'locating' && geo !== 'unavailable'}
-      <button class="again" onclick={onlocate}>Find my position</button>
+  <div class="from">
+    {#if picking}
+      <p class="text" role="status">Click or tap the map where the route starts.</p>
+      <button class="again" bind:this={cancel} onclick={oncancelpick}>Cancel</button>
+    {:else}
+      {#if notice}<p class="text" role="status">{notice}</p>{/if}
+      {#if origin !== null}<p class="start">{source === 'browser' ? 'From your position' : 'From the point chosen on the map'}</p>{/if}
+      <div class="choices">
+        {#if onpick}<button class="again" onclick={onpick}>Choose on the map</button>{/if}
+        {#if onlocate && canLocate}<button class="again" onclick={onlocate}>Find my position</button>{/if}
+      </div>
     {/if}
+  </div>
+  {#if origin === null}
+    <!-- nothing to plan yet -->
   {:else if phase === 'loading'}
     <p class="text">Finding a route…</p>
   {:else if phase === 'error'}
@@ -123,15 +170,17 @@
       {#if journeys.length > 1}
         <div class="options" role="group" aria-label="Departures">
           {#each journeys as j, i (i)}
-            {@const s = journeySummary(j)}
+            {@const s = journeySummary(j, asked)}
             <button class="option" aria-pressed={i === chosen} onclick={() => (chosen = i)}>
-              <span class="times">{s.times}</span>
+              <span class="times">{s.dep}{@render later(s.depDay)} – {s.arr}{@render later(s.arrDay)}</span>
               <span class="meta">{s.duration} · {s.changes}</span>
             </button>
           {/each}
         </div>
       {:else}
-        <p class="what"><span class="times">{summary.times}</span> · {summary.duration} · {summary.changes}</p>
+        <p class="what">
+          <span class="times">{summary.dep}{@render later(summary.depDay)} – {summary.arr}{@render later(summary.arrDay)}</span> · {summary.duration} · {summary.changes}
+        </p>
       {/if}
       <ol>
         {#each rows as r, i (i)}
@@ -141,18 +190,18 @@
             <li class="walk"><span class="stop">{r.title}</span></li>
           {:else if r.kind === 'ride'}
             <li class="leg">
-              <button class="ride" onclick={() => onride(r.tripId)} aria-label={`${r.title} to ${r.headsign}, ${r.board.time} from ${r.board.name}: show this trip`}>
+              <button class="ride" onclick={() => onride(r.tripId)} aria-label={`${r.title} to ${r.headsign}, ${spoken(r.board.time, r.board.day)} from ${r.board.name}: show this trip`}>
                 <span class="line">
                   <span class="badge" style:background={r.color} style:color={r.ink}>{r.title}</span>
                   <span class="stop">to {r.headsign}</span>
                 </span>
                 <span class="call">
-                  <span class="time">{r.board.time}</span>
+                  <span class="time">{r.board.time}{@render later(r.board.day)}</span>
                   <span class="stop">{r.board.name}</span>
                   {#if r.board.delay}<span class="delay">{r.board.delay}</span>{/if}
                 </span>
                 <span class="call">
-                  <span class="time">{r.alight.time}</span>
+                  <span class="time">{r.alight.time}{@render later(r.alight.day)}</span>
                   <span class="stop">{r.alight.name}</span>
                   {#if r.alight.delay}<span class="delay">{r.alight.delay}</span>{/if}
                 </span>
@@ -160,7 +209,7 @@
               </button>
             </li>
           {:else}
-            <li class="next"><span class="stop">Arrive {r.name}</span><span class="time">{r.time}</span></li>
+            <li class="next"><span class="stop">Arrive {r.name}</span><span class="time">{r.time}{@render later(r.day)}</span></li>
           {/if}
         {/each}
       </ol>
@@ -271,6 +320,33 @@
     text-decoration: underline;
     text-decoration-color: var(--color-rule-strong);
     text-underline-offset: 3px;
+  }
+  .from {
+    flex: none;
+  }
+  .start {
+    margin: 0;
+    padding: var(--space-2) var(--space-3) 0;
+    color: var(--color-muted);
+    font-size: var(--text-xs);
+  }
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    border-bottom: var(--rule-w) solid var(--color-rule);
+  }
+  .choices .again {
+    flex: 1 1 auto;
+    width: auto;
+    border-top: 0;
+  }
+  .later {
+    margin-left: 0.15em;
+    color: var(--color-muted);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    vertical-align: super;
+    line-height: 1;
   }
   .options {
     display: flex;
