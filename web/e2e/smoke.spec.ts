@@ -553,6 +553,7 @@ test('labels follow a re-injected vehicle; noses, curve and fade screenshots', a
 });
 
 test('sun lighting and headlights: day, dusk and night screenshots of a train', async ({ page }) => {
+  test.skip(!process.env.E2E_SHOTS, 'screenshot run only');
   await page.setViewportSize({ width: 1100, height: 750 });
   await page.goto(`${baseURL}/?debug=1`);
   await expect
@@ -583,6 +584,7 @@ test('sun lighting and headlights: day, dusk and night screenshots of a train', 
 });
 
 test('night legibility: operator colours side by side after dark', async ({ page }) => {
+  test.skip(!process.env.E2E_SHOTS, 'screenshot run only');
   await page.setViewportSize({ width: 1100, height: 750 });
   await page.goto(`${baseURL}/?debug=1`);
   await expect
