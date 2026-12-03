@@ -48,8 +48,19 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 - `GET /api/trips?bbox=minLon,minLat,maxLon,maxLat&zoom=12`: trips active in the next 10 minutes
 - `GET /api/trips/{id}`: stops and estimated position of one trip
 - `GET /api/trips/{id}/formation`: the cars of a Swiss train on its current leg (404 without `OTD_FORMATION_KEY` or data, 503 with `Retry-After: 60` when the service cannot be asked). The cars come in the service's physical order, so the strip may be reversed relative to the direction of travel. `validUntil` says when the set of cars changes at a later stop.
+- `GET /api/stops?bbox=minLon,minLat,maxLon,maxLat&zoom=12`: the stations in the box, busiest first: `{stops: [{id, name, lon, lat, modes}], truncated}`. What is listed depends on the zoom: nothing below 8, rail stations from 8, tram, metro, boat, funicular and cable car stops from 11, bus stops from 13; at most 1,500 (`truncated` says more were left out). The box is taken as given, not widened.
+- `GET /api/stops/{id}`: one station and its next departures: `{id, name, lon, lat, modes, now, departures: [{trip, line, category, mode, color, headsign, operator, platform, time, delay, realtime, cancelled}]}`. At most 20, leaving within 4 hours, ordered by expected departure (`time` is scheduled, `delay` the seconds to add when `realtime` is true). A late trip stays until it leaves (looked for up to an hour back); a cancelled one stays, marked. 404 for an unknown id.
+- `GET /api/stops/search?q=geneve&limit=10`: stations by name, best first: `{stops: [...]}`. Case, accents and punctuation do not matter; every word of `q` must be in the name. A name that starts with `q` comes first, then names where its words start words, then the rest; within each, rail stations, then the busiest. `limit` is 1 to 20.
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
+
+## Stops
+
+GTFS has one stop per platform; the API and the map show stations. Platforms are grouped by their Didok number (the Swiss feed has one, and it stays the same from one timetable version to the next, so links to a stop keep working), else by `parent_station`, else a stop stands alone. A station sits at the middle of its platforms and has the modes of the trips that call there. Ids are not prefixed with the feed: two feeds without Didok numbers that used the same stop id would share a station.
+
+The departures are indexed once per snapshot, by station and time of day. Trips of the same GTFS trip on different days share one stop list, so the index holds one 8-byte entry per stop of a distinct list, not per trip. For the Swiss feed (62,000 platforms, 32,600 stations, 657,000 trips, 4.8 million entries) it is built in 0.8 s and holds 44 MiB (budget in `TestStopsReal`: 64 MiB). A board is read from it in well under a millisecond; a name search walks every station, about 3 ms.
+
+On the map the stops are quiet markers under the vehicles, with names where there is room: rail stations from zoom 8 (names from 10), tram-sized stops from 11 (names from 13.5), bus stops from 13 (names from 15.5). The thresholds for markers are the server's (`StopModesForZoom` in `internal/index/stops.go` and `STOP_ZOOM` in `web/src/lib/stops.ts`: change both together). The selected stop is kept in the URL as `stop=<id>`, in place of `trip=`.
 
 ## Map
 
