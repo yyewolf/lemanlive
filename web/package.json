@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/precache.mjs && node scripts/keep-gitkeep.mjs",
+    "build": "vite build && node scripts/precache.mjs && node scripts/compress.mjs && node scripts/keep-gitkeep.mjs",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.sw.json",
     "test": "vitest run",

@@ -55,3 +55,34 @@ export class ScreenProjector {
     return true;
   }
 }
+
+export type Padding = { top: number; right: number; bottom: number; left: number };
+
+const fitter = new ScreenProjector();
+
+/**
+ * The zoom at which a camera centred on `centre` shows every one of `corners` clear of `padding` on a screen of
+ * `width` by `height`: `zoom` if it does already, else a quarter level lower at a time, at most 16 times and not below
+ * zoom 1. Worked out on paper, so the map itself does not move (and tells nobody that it did) while this is found.
+ */
+export function zoomToHold(
+  corners: readonly (readonly [number, number])[],
+  centre: { lng: number; lat: number },
+  zoom: number,
+  bearing: number,
+  pitch: number,
+  width: number,
+  height: number,
+  padding: Padding,
+): number {
+  const inside = () => {
+    fitter.setView(centre.lng, centre.lat, zoom, bearing, pitch, width, height);
+    for (const [lon, lat] of corners) {
+      if (!fitter.project(lon, lat)) return false;
+      if (fitter.x < padding.left || fitter.x > width - padding.right || fitter.y < padding.top || fitter.y > height - padding.bottom) return false;
+    }
+    return true;
+  };
+  for (let i = 0; i < 16 && zoom > 1 && !inside(); i++) zoom -= 0.25;
+  return zoom;
+}

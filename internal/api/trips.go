@@ -44,7 +44,13 @@ func (a *API) listTrips(_ context.Context, in *tripsIn) (*tripsOut, error) {
 	for _, i := range ids {
 		t := &st.snap.Trips[i]
 		delays, cancelled := a.delaysFor(t)
-		if delays != nil && effectiveEnd(t, delays) < from {
+		// The index keeps a trip for an hour past its scheduled end, in case it
+		// is late. One that is over is not sent: by its delayed end when it has
+		// delays, else by its scheduled end. The client drops such a trip on its
+		// first frame anyway, and ignores delays for a trip it does not hold, so
+		// it sees the same trips; a late trip appears with the first response
+		// after its delays arrived, as before.
+		if delays != nil && effectiveEnd(t, delays) < from || delays == nil && t.End < from {
 			continue
 		}
 		dto := tripBase(t)
