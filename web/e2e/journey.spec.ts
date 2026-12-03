@@ -237,3 +237,32 @@ test('the route panel is a bottom sheet inside a 360 px screen', async ({ page }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await snap(page, 'cache/screenshots/journey-360.png');
 });
+
+test('"Route here" in a stop panel plans from the browser position to that stop', async ({ page, context }) => {
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: NEAR_CORNAVIN.lat, longitude: NEAR_CORNAVIN.lon });
+  await open(page);
+  type Stop = { id: string; lon: number; lat: number };
+  const annemasse = () =>
+    page.evaluate(() => {
+      const l = (window as any).__lemanlive;
+      const s = (l.stops() as Stop[]).find((x) => x.id === '8501010');
+      return s ? (l.project(s.lon, s.lat) as { x: number; y: number }) : null;
+    });
+  await expect.poll(annemasse, { timeout: 30_000 }).not.toBeNull();
+  await page.evaluate(() => (window as any).__lemanlive.freeze(true));
+  await page.evaluate(() => (window as any).__lemanlive.settled());
+  const at = (await annemasse())!;
+  await page.mouse.click(at.x, at.y);
+
+  const stop = page.getByRole('region', { name: 'Annemasse', exact: true });
+  await expect(stop).toHaveAttribute('aria-busy', 'false');
+  await stop.getByRole('button', { name: 'Route here' }).click();
+
+  // the route takes the stop panel's place
+  const panel = journeyPanel(page, 'Annemasse');
+  await expect(panel).toBeVisible();
+  await expect(stop).toHaveCount(0);
+  await expect(panel.getByRole('listitem')).toHaveCount(3);
+  expect((await drawn(page)).rides).toBe(1);
+});

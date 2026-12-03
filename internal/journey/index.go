@@ -199,8 +199,9 @@ func (ix *Index) Trip(t int) *timetable.Trip { return &ix.snap.Trips[t] }
 
 // Resolve turns the id of a destination into the stops that count as
 // "arrived": every platform of the station that stop belongs to, the named
-// stop first. id is a timetable.Stop.ID, or a station (Didok) number. It
-// returns nil for an unknown id.
+// stop first. id is a timetable.Stop.ID, a station (Didok) number, or failing
+// both a parent_station id: the three shapes a station id of the stops API
+// takes. It returns nil for an unknown id.
 //
 // This is the only place that knows how a public stop id maps to stops.
 func (ix *Index) Resolve(id string) []int32 {
@@ -212,12 +213,28 @@ func (ix *Index) Resolve(id string) []int32 {
 		s = ix.byDidok[i]
 	}
 	if s < 0 {
-		return nil
+		return ix.childrenOf(id)
 	}
 	out := []int32{s}
 	for _, m := range ix.stationOf(s) {
 		if m != s {
 			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// childrenOf returns the stops whose parent_station is id: how the stops API
+// names a station that has no station number. A scan, since such ids are rare
+// and one pass over the stops costs far less than a search.
+func (ix *Index) childrenOf(id string) []int32 {
+	if id == "" {
+		return nil
+	}
+	var out []int32
+	for i := range ix.snap.Stops {
+		if ix.snap.Stops[i].Parent == id {
+			out = append(out, int32(i))
 		}
 	}
 	return out

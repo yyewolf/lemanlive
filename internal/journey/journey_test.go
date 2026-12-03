@@ -625,6 +625,20 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// The stops API names a station without a station number by its parent_station.
+func TestResolve_ParentStation(t *testing.T) {
+	w := &world{t: t}
+	w.stop("A", 46.200)
+	w.stops = append(w.stops,
+		timetable.Stop{ID: "P:1", Name: "Quay", Parent: "ParentP", Lat: 46.3000, Lon: 6.1},
+		timetable.Stop{ID: "P:2", Name: "Quay", Parent: "ParentP", Lat: 46.3005, Lon: 6.1})
+	w.trip("bus1", day, "A", hm(8, 0), "P:1", hm(8, 30), "P:2", hm(8, 31))
+	ix := w.index()
+	if got := ix.Resolve("ParentP"); len(got) != 2 {
+		t.Errorf("parent station resolved to %v, want both of its stops", got)
+	}
+}
+
 func TestEmptySnapshot(t *testing.T) {
 	ix := New(&timetable.Snapshot{ByID: map[string]int{}}, zurich)
 	if got := ix.Resolve("A"); got != nil {

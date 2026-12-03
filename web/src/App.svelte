@@ -669,7 +669,6 @@
   {/key}
 {:else if stopId !== null}
   {#key stopId}
-  <!-- A "Route here" button goes in through StopPanel's `actions` snippet (see its props); nothing is passed yet. -->
   <StopPanel
     {board}
     state={boardState}
@@ -682,7 +681,18 @@
       selectStopRef(null);
       container.focus();
     }}
-  />
+  >
+    {#snippet actions(stop)}
+      <!-- the route takes the stop panel's place; this click is what lets the browser be asked for the position -->
+      <button
+        onclick={() => {
+          const to = { id: stop.id, name: stop.name }; // read first: closing the stop empties `stop`
+          selectStopRef(null);
+          routeRef?.open(to);
+        }}>Route here</button
+      >
+    {/snippet}
+  </StopPanel>
   {/key}
 {/if}
 {#if route !== null}
@@ -691,7 +701,7 @@
     destination={route.destination}
     origin={route.origin}
     geo={route.geo}
-    hidden={selectedId !== null}
+    hidden={selectedId !== null || stopId !== null}
     onjourney={(j) => routeRef?.show(j)}
     onride={(id) => showTripRef(id)}
     onlocate={() => routeRef?.locate()}
