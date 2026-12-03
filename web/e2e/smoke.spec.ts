@@ -364,6 +364,96 @@ test('an arrow key ends follow', async ({ page }) => {
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 });
 
+// A vehicle on screen clear of the panel, with the map at rest.
+async function vehicleOnScreen(page: import('@playwright/test').Page) {
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  await page.evaluate((i) => (window as any).__lemanlive.jumpTo(i, 12.5), id);
+  await still(page);
+  return { id, ...(await FOLLOW_AT(page, id)) };
+}
+const camera = (page: import('@playwright/test').Page) =>
+  page.evaluate(() => {
+    const [zoom, , , bearing, pitch] = new URLSearchParams(location.hash.slice(1)).get('map')!.split('/').map(Number);
+    return { zoom, bearing, pitch };
+  });
+
+test('a double click on a vehicle follows it and does not zoom', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  const v = await vehicleOnScreen(page);
+  await page.mouse.dblclick(v.x, v.y);
+  const panel = tripPanel(page);
+  const toggle = panel.getByRole('button', { name: 'Follow' });
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('trip'))).toBe(v.id);
+  // the vehicle comes to the middle of the free map, at the zoom it was clicked at
+  await expect.poll(async () => {
+    const f = await uncoveredCentre(page, panel);
+    const q = await FOLLOW_AT(page, v.id);
+    return Math.hypot(q.x - f.x, q.y - f.y);
+  }).toBeLessThan(4);
+  expect(await page.evaluate(() => (window as any).__lemanlive.zoom())).toBeCloseTo(12.5, 5);
+  // a double click on the bare map still zooms in
+  await page.mouse.dblclick(40, 40);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.zoom())).toBeGreaterThan(13.4);
+});
+
+test('rotating, tilting and zooming keep follow; the vehicle stays put', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  const v = await vehicleOnScreen(page);
+  await page.mouse.dblclick(v.x, v.y);
+  const panel = tripPanel(page);
+  const toggle = panel.getByRole('button', { name: 'Follow' });
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const offCentre = async () => {
+    const f = await uncoveredCentre(page, panel);
+    const q = await FOLLOW_AT(page, v.id);
+    return Math.hypot(q.x - f.x, q.y - f.y);
+  };
+  await expect.poll(offCentre).toBeLessThan(4);
+  const before = await camera(page);
+
+  // the right button turns and tilts the map
+  await page.mouse.move(200, 300);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(360, 240, { steps: 8 });
+  await page.mouse.up({ button: 'right' });
+  await expect.poll(async () => Math.abs((await camera(page)).bearing - before.bearing)).toBeGreaterThan(10);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(offCentre).toBeLessThan(4);
+
+  // the wheel zooms, away from the vehicle
+  await page.mouse.move(120, 120);
+  await page.mouse.wheel(0, -400);
+  await expect.poll(async () => (await camera(page)).zoom).toBeGreaterThan(before.zoom + 0.3);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.moving())).toBe(false);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(offCentre).toBeLessThan(4);
+
+  // shift and an arrow turns the map from the keyboard
+  await page.locator('canvas.maplibregl-canvas').focus();
+  const turned = await camera(page);
+  await page.keyboard.press('Shift+ArrowLeft');
+  await expect.poll(async () => Math.abs((await camera(page)).bearing - turned.bearing)).toBeGreaterThan(5);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+});
+
+test.describe('touch', () => {
+  test.use({ hasTouch: true });
+  test('a double tap on a vehicle follows it and does not zoom', async ({ page }) => {
+    await page.goto(`${baseURL}/?debug=1`);
+    const v = await vehicleOnScreen(page);
+    await page.touchscreen.tap(v.x, v.y);
+    await page.touchscreen.tap(v.x, v.y);
+    const toggle = tripPanel(page).getByRole('button', { name: 'Follow' });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(500); // a double-tap zoom would have run by now
+    expect(await page.evaluate(() => (window as any).__lemanlive.zoom())).toBeCloseTo(12.5, 5);
+  });
+});
+
 test('the follow toggle fits a 375 px screen and the vehicle clears the sheet', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 740 });
   await page.goto(`${baseURL}/?debug=1`);

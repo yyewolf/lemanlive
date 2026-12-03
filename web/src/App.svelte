@@ -10,7 +10,7 @@
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
   import { Selection, type SelectionState } from './lib/selection';
-  import { Follow, PendingFollow, findVehicle, followOffset, viewSender } from './lib/follow';
+  import { CameraEases, DOUBLE_TAP_MS, DoubleTap, Follow, PendingFollow, endsFollow, findVehicle, followOffset, viewSender } from './lib/follow';
   import { formatHash, parseHash, type Scene } from './lib/hash';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
@@ -217,25 +217,56 @@
       followed = follow.following() !== null;
     };
     // Only the user's own gestures carry an originalEvent; our jumpTo/easeTo calls and the zoom buttons do not.
+    // Moving the map away ends follow; rotating, tilting and zooming go on around the followed vehicle.
     for (const type of ['dragstart', 'zoomstart', 'rotatestart', 'pitchstart', 'movestart', 'wheel'] as const) {
       map.on(type, (e) => {
-        if (!(e as { originalEvent?: unknown }).originalEvent) return;
+        const ev = (e as { originalEvent?: unknown }).originalEvent;
+        if (!ev) return;
         if (pending.cancel()) writeHashRef(); // a link's follow is off once the user takes the map
-        if (!follow.following()) return;
+        if (!follow.following() || !endsFollow(type, ev)) return;
         follow.userGesture();
         followed = false;
       });
     }
 
+    // A key, a button or a double click animates the camera: follow waits for it (our move would cut it short).
+    const eases = new CameraEases();
+    let easedAway = false; // follow left the camera alone and has to ease back
+    for (const axis of ['zoom', 'rotate', 'pitch'] as const) {
+      map.on(`${axis}start`, (e) => eases.started(axis, (e as { originalEvent?: unknown }).originalEvent));
+      map.on(`${axis}end`, () => eases.ended(axis));
+    }
+
     const coarse = window.matchMedia('(pointer: coarse)');
+    const pickRadius = () => (coarse.matches ? PICK_RADIUS_COARSE : PICK_RADIUS_FINE);
+    // A double click or double tap on a vehicle follows it. The first press selects it as any click does; the second
+    // starts the follow, and MapLibre's own answer to it (zooming in) is held back.
+    const doubleTap = new DoubleTap();
+    let followedByTap = -Infinity; // when a second press last started a follow (performance.now())
     map.on('click', (e) => {
-      cands.length = vehicles.candidates(map, cands);
-      const radius = coarse.matches ? PICK_RADIUS_COARSE : PICK_RADIUS_FINE;
-      const id = pickNearest(cands, e.point.x, e.point.y, radius, lastTap);
-      lastTap = id ? { id, x: e.point.x, y: e.point.y } : undefined;
+      const now = performance.now();
       // a click is the user acting, even on the trip already selected: a link's pending follow is off
       if (pending.cancel()) writeHashRef();
+      const twice = doubleTap.take(e.point.x, e.point.y, now, pickRadius());
+      if (twice !== null && twice === selectedId) {
+        if (follow.following() !== twice) follow.start(twice);
+        followed = true;
+        followedByTap = now;
+        return;
+      }
+      cands.length = vehicles.candidates(map, cands);
+      const id = pickNearest(cands, e.point.x, e.point.y, pickRadius(), lastTap);
+      lastTap = id ? { id, x: e.point.x, y: e.point.y } : undefined;
+      doubleTap.picked(id, e.point.x, e.point.y, now);
       select(id);
+    });
+    // the mouse: the browser's dblclick comes after the second click
+    map.on('dblclick', (e) => {
+      if (performance.now() - followedByTap <= DOUBLE_TAP_MS) e.preventDefault();
+    });
+    // a finger: MapLibre zooms on the second touch itself and no click would come, so that touch is taken from it
+    map.on('touchstart', (e) => {
+      if (e.points.length === 1 && doubleTap.pending(e.point.x, e.point.y, performance.now(), pickRadius()) !== null) e.preventDefault();
     });
 
     const extra: Vehicle[] = [];
@@ -439,7 +470,11 @@
           else if (!pending.armed()) writeHash(); // expired: follow=1 leaves the URL
         }
         const followId = follow.following();
-        if (followId !== null) {
+        if (followId !== null && eases.running() && map.isMoving()) {
+          easedAway = true;
+        } else if (followId !== null) {
+          if (easedAway) follow.resume();
+          easedAway = false;
           // the vehicle is shown at the middle of the map the open panel leaves free (an offset, so the
           // map keeps no padding once follow ends)
           const off = followOffset({ w: container.clientWidth, h: container.clientHeight }, panelBox.rect);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Follow, PENDING_FOLLOW_MS, PendingFollow, findVehicle, followOffset, viewSender } from './follow';
+import { CameraEases, DOUBLE_TAP_MS, DoubleTap, Follow, PENDING_FOLLOW_MS, PendingFollow, endsFollow, findVehicle, followOffset, viewSender } from './follow';
 
 const here = () => ({ lon: 6, lat: 46 });
 
@@ -166,5 +166,79 @@ describe('PendingFollow', () => {
     expect(p.id()).toBe('a');
     expect(p.cancel()).toBe(true);
     expect(p.id()).toBeNull();
+  });
+});
+
+describe('DoubleTap', () => {
+  it('a second press on the vehicle just picked completes a double tap, once', () => {
+    const d = new DoubleTap();
+    d.picked('a', 100, 100, 1000);
+    expect(d.pending(104, 97, 1200, 16)).toBe('a');
+    expect(d.take(104, 97, 1200, 16)).toBe('a');
+    expect(d.take(104, 97, 1300, 16)).toBeNull(); // a third press starts over
+  });
+  it('is not a double tap when slow, far away, or after a pick of nothing', () => {
+    const d = new DoubleTap();
+    d.picked('a', 100, 100, 1000);
+    expect(d.pending(100, 100, 1000 + DOUBLE_TAP_MS + 1, 16)).toBeNull();
+    expect(d.pending(100, 117, 1100, 16)).toBeNull();
+    d.picked(null, 100, 100, 2000);
+    expect(d.take(100, 100, 2100, 16)).toBeNull();
+    expect(new DoubleTap().take(0, 0, 0, 16)).toBeNull();
+  });
+});
+
+describe('endsFollow', () => {
+  it('a pan with the mouse or one finger ends follow', () => {
+    expect(endsFollow('dragstart', { type: 'mousemove' })).toBe(true);
+    expect(endsFollow('dragstart', { type: 'touchmove', touches: { length: 1 } })).toBe(true);
+  });
+  it('rotating, tilting and zooming keep it', () => {
+    for (const type of ['rotatestart', 'pitchstart', 'zoomstart', 'wheel']) expect(endsFollow(type, { type: 'mousemove' })).toBe(false);
+    expect(endsFollow('movestart', { type: 'mousemove' })).toBe(false); // every gesture starts a move
+    // two fingers twisting or pinching also drag the map a little
+    expect(endsFollow('dragstart', { type: 'touchmove', touches: { length: 2 } })).toBe(false);
+  });
+  it('an arrow key pans and ends follow; with shift it rotates and does not', () => {
+    expect(endsFollow('movestart', { type: 'keydown', key: 'ArrowLeft', shiftKey: false })).toBe(true);
+    expect(endsFollow('movestart', { type: 'keydown', key: 'ArrowUp', shiftKey: true })).toBe(false);
+    expect(endsFollow('movestart', { type: 'keydown', key: '+', shiftKey: false })).toBe(false);
+  });
+});
+
+describe('CameraEases', () => {
+  it('an animation from a key or a button is running until its axis ends', () => {
+    const c = new CameraEases();
+    expect(c.running()).toBe(false);
+    c.started('rotate', { type: 'keydown', key: 'ArrowLeft' });
+    c.started('zoom', undefined); // the zoom button
+    expect(c.running()).toBe(true);
+    c.ended('rotate');
+    expect(c.running()).toBe(true);
+    c.ended('zoom');
+    expect(c.running()).toBe(false);
+  });
+  it('a double click zooms with an animation too', () => {
+    const c = new CameraEases();
+    c.started('zoom', { type: 'dblclick' });
+    expect(c.running()).toBe(true);
+  });
+  it('a drag, a pinch or the wheel moves the camera itself: nothing to wait for', () => {
+    const c = new CameraEases();
+    for (const type of ['mousemove', 'touchmove', 'wheel']) c.started('rotate', { type });
+    expect(c.running()).toBe(false);
+  });
+});
+
+describe('Follow.resume', () => {
+  it('eases back onto the vehicle from where the camera was left', () => {
+    const f = new Follow(() => false);
+    f.start('a');
+    f.frame({ id: 'a', lon: 6.1, lat: 46 }, here, 0);
+    expect(f.frame({ id: 'a', lon: 6.1, lat: 46 }, here, 700)).toEqual({ kind: 'jump', lon: 6.1, lat: 46 });
+    f.resume();
+    const left = () => ({ lon: 6.2, lat: 46 });
+    expect(f.frame({ id: 'a', lon: 6.1, lat: 46 }, left, 1000)).toEqual({ kind: 'jump', lon: 6.2, lat: 46 });
+    expect(f.frame({ id: 'a', lon: 6.1, lat: 46 }, left, 1600)).toEqual({ kind: 'jump', lon: 6.1, lat: 46 });
   });
 });
