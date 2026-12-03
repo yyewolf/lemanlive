@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
+import { snap } from './fixture';
 const repo = path.resolve(import.meta.dirname, '../..');
 
 let server: ChildProcess | undefined;
@@ -242,7 +243,7 @@ test('tapping a dot opens the trip panel', async ({ page }) => {
   await expect(panel.getByText('estimated position', { exact: false })).toBeVisible();
   await expect(panel.getByText(/^(Timetable only|On time|\+\d+ min)$/)).toBeVisible();
   await animated(panel);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-desktop.png') });
+  await snap(page, 'cache/screenshots/trip-panel-desktop.png');
 
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
@@ -280,7 +281,7 @@ test('the trip panel fits a 375 px screen', async ({ page }) => {
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('list')).toBeVisible();
   await animated(panel);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/trip-panel-375.png') });
+  await snap(page, 'cache/screenshots/trip-panel-375.png');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
@@ -330,7 +331,7 @@ test('follow keeps the vehicle in the free part of the map; dragging ends it', a
   const free = await uncoveredCentre(page, panel);
   const p = await FOLLOW_AT(page, id);
   expect(p.x < free.box.x || p.x > free.box.x + free.box.width || p.y < free.box.y || p.y > free.box.y + free.box.height).toBe(true);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/follow-desktop.png') });
+  await snap(page, 'cache/screenshots/follow-desktop.png');
 
   // dragging ends it, and the map does not shift when it does (no leftover padding)
   const before = await FOLLOW_AT(page, id);
@@ -389,7 +390,7 @@ test('the follow toggle fits a 375 px screen and the vehicle clears the sheet', 
   const q = await FOLLOW_AT(page, id);
   expect(Math.hypot(q.x - free.x, q.y - free.y)).toBeLessThan(4);
   expect(q.y).toBeLessThan(free.box.y);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/follow-375.png') });
+  await snap(page, 'cache/screenshots/follow-375.png');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
@@ -405,7 +406,7 @@ test('dots below zoom 12, oriented shapes above, with hysteresis', async ({ page
   const at = async (zoom: number, name: string) => {
     await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, zoom] as const);
     await settled(page);
-    await page.screenshot({ path: path.join(repo, `cache/screenshots/vehicles-${name}.png`) });
+    await snap(page, `cache/screenshots/vehicles-${name}.png`);
     return page.evaluate(() => (window as any).__lemanlive.level() as string);
   };
   expect(await at(11, 'z11')).toBe('dots');
@@ -425,7 +426,7 @@ test('3D models from zoom 16: the fixture train and a synthetic train on a curve
     .toBeGreaterThanOrEqual(1);
   const shot = async (name: string) => {
     await settled(page);
-    await page.screenshot({ path: path.join(repo, `cache/screenshots/models-${name}.png`) });
+    await snap(page, `cache/screenshots/models-${name}.png`);
   };
   const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
   const at = async (zoom: number, pitch: number, name: string) => {
@@ -504,7 +505,7 @@ test('vehicles injected after load get their line label', async ({ page }) => {
     .poll(() => page.evaluate(() => (window as any).__lemanlive.labels() as string[]))
     .toEqual(['S10', 'IC5', '15', '3']);
   await settled(page);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/labels-after-inject.png') });
+  await snap(page, 'cache/screenshots/labels-after-inject.png');
 });
 
 test('labels follow a re-injected vehicle; noses, curve and fade screenshots', async ({ page }) => {
@@ -544,11 +545,11 @@ test('labels follow a re-injected vehicle; noses, curve and fade screenshots', a
   await inject(at(0));
   await page.evaluate((o) => (window as any).__lemanlive.camera(o), { ...c, lat: c.lat + 80 / 111195.0802, lon: c.lon + 200 / (111195.0802 * Math.cos((c.lat * Math.PI) / 180)), zoom: 17.4, pitch: 55, bearing: 150 });
   await settled(page);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-train-noses.png') });
+  await snap(page, 'cache/screenshots/models-fix-train-noses.png');
   // half faded
   await inject(at(0), { alpha: 0.5 });
   await settled(page);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/models-fix-fade.png') });
+  await snap(page, 'cache/screenshots/models-fix-fade.png');
 });
 
 test('sun lighting and headlights: day, dusk and night screenshots of a train', async ({ page }) => {
@@ -574,7 +575,7 @@ test('sun lighting and headlights: day, dusk and night screenshots of a train', 
   const shot = async (iso: string, name: string) => {
     await page.evaluate((t) => (window as any).__lemanlive.setTime(t), iso);
     await settled(page);
-    await page.screenshot({ path: path.join(repo, `cache/screenshots/${name}.png`) });
+    await snap(page, `cache/screenshots/${name}.png`);
   };
   await shot('2026-12-02T11:30:00+01:00', 'light-day');
   await shot('2026-12-02T16:40:00+01:00', 'light-dusk');
@@ -610,7 +611,7 @@ test('night legibility: operator colours side by side after dark', async ({ page
     [c, kx] as const,
   );
   await settled(page);
-  await page.screenshot({ path: path.join(repo, 'cache/screenshots/light-night-mixed.png') });
+  await snap(page, 'cache/screenshots/light-night-mixed.png');
 });
 
 test('stale trip in URL opens nothing', async ({ page }) => {
@@ -973,7 +974,7 @@ test('screenshots: trains day and night, mixed liveries, parallel tracks at 16.2
   const prefix = process.env.E2E_SHOT_PREFIX ?? 'final-';
   const shot = async (name: string) => {
     await settled(page);
-    await page.screenshot({ path: path.join(repo, `cache/screenshots/${prefix}${name}.png`) });
+    await snap(page, `cache/screenshots/${prefix}${name}.png`);
   };
   await page.setViewportSize({ width: 1100, height: 750 });
   await page.goto(`${baseURL}/?debug=1`);

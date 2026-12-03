@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makePath } from './path';
-import { hiddenFarRim, labelOffset, Outline, outlineWidthMetres, outlineWidthPx, RIM_PX } from './outline';
+import { hiddenFarRim, labelOffset, Outline, outlineWidthMetres, outlineWidthPx, RIM_PX, rimPx } from './outline';
 
 const M = 111195.0802;
 const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
@@ -12,17 +12,31 @@ const body = (dims = { cars: 8, carLength: 26, gap: 1 }, mid = 500) => {
 const mpp = (z: number) => (78271.517 * Math.cos((46.4 * Math.PI) / 180)) / 2 ** z;
 
 describe('outline width', () => {
-  it('is the drawn width plus a 3 px rim each side, at any zoom', () => {
-    // railcar 2.9 m: at 16.2 boosted to exactly 6 px, so 12 px in all
+  it('the rim is 0.3 of the drawn body width, between 1.5 and 3 px', () => {
     expect(RIM_PX).toBe(3);
-    expect(outlineWidthPx('railcar', 16.2, mpp(16.2))).toBeCloseTo(6 + 6, 9);
+    // at 16.2 every body is boosted to 6 px: rim 1.8
+    for (const kind of ['railcar', 'tramcar', 'bus'] as const) expect(rimPx(kind, 16.2, mpp(16.2)), kind).toBeCloseTo(1.8, 9);
+    // at 17 (mpp 0.41182): bus 2.55 m is 6.1922 px -> 1.8577; tram 6 px (boost 1.0295) -> 1.8; railcar 2.9 m is 7.0416 px -> 2.1126
+    expect(rimPx('bus', 17, mpp(17))).toBeCloseTo(1.8576, 4);
+    expect(rimPx('tramcar', 17, mpp(17))).toBeCloseTo(1.8, 9);
+    expect(rimPx('railcar', 17, mpp(17))).toBeCloseTo(2.1126, 4);
+    // at 18 (mpp 0.20591): bus 12.38 px, tram 11.66 px, railcar 14.08 px: all past 10 px, so the full 3
+    for (const kind of ['railcar', 'tramcar', 'bus'] as const) expect(rimPx(kind, 18, mpp(18)), kind).toBe(3);
+    expect(rimPx('railcar', 14, mpp(14))).toBe(1.5); // zoomed far out the boost is capped: a 2 px body, the floor
+    expect(rimPx('boat', 18, mpp(18))).toBe(3); // 9 m is wide
+  });
+
+  it('is the drawn width plus a rim each side, at any zoom', () => {
+    // railcar 2.9 m: at 16.2 boosted to exactly 6 px, so 6 + 2 x 1.8 = 9.6 px in all
+    expect(outlineWidthPx('railcar', 16.2, mpp(16.2))).toBeCloseTo(9.6, 9);
     // at 18 the body is true scale: 2.9 / 0.205908 = 14.084 px, plus 6
     expect(outlineWidthPx('railcar', 18, mpp(18))).toBeCloseTo(2.9 / mpp(18) + 6, 9);
     expect(outlineWidthPx('railcar', 18, mpp(18))).toBeCloseTo(20.0840, 3);
-    // a tram (2.4 m) at 16.2 is boosted to 6 px as well; a boat (9 m) at 18 is 43.71 px
-    expect(outlineWidthPx('tramcar', 16.2, mpp(16.2))).toBeCloseTo(12, 9);
+    expect(outlineWidthPx('tramcar', 16.2, mpp(16.2))).toBeCloseTo(9.6, 9);
+    // a bus at 17: 6.1922 + 2 x 1.8577 = 9.9076 px, of which 62.5 % is body (it was 41 %)
+    expect(outlineWidthPx('bus', 17, mpp(17))).toBeCloseTo(9.9076, 3);
     expect(outlineWidthPx('boat', 18, mpp(18))).toBeCloseTo(9 / mpp(18) + 6, 9);
-    expect(outlineWidthMetres('railcar', 18, 0.5)).toBeCloseTo(2.9 + 3, 9);
+    expect(outlineWidthMetres('railcar', 18, 0.5)).toBeCloseTo(2.9 + 2 * 1.74 * 0.5, 9); // 5.8 px of body: rim 1.74 px
   });
 });
 
@@ -70,7 +84,7 @@ describe('the far rim on a tilted map', () => {
     expect(hiddenFarRim(4.2, 45)).toBeCloseTo(4.2, 9);
     expect(hiddenFarRim(4.2, 50)).toBeCloseTo(4.2 * 1.19175359, 6);
     expect(hiddenFarRim(4.2, 80)).toBeCloseTo(4.2 * Math.sqrt(3), 9);
-    expect(outlineWidthMetres('railcar', 18, 0.5, 5)).toBeCloseTo(2.9 + 3 + 5, 9);
+    expect(outlineWidthMetres('railcar', 18, 0.5, 5)).toBeCloseTo(2.9 + 1.74 + 5, 9);
   });
 
   const east: [number, number][] = [[6, 46], [6 + 1000 / (M * Math.cos((46 * Math.PI) / 180)), 46]];
@@ -88,11 +102,61 @@ describe('the far rim on a tilted map', () => {
     }
     o.fill(along(east), 1, 5, 180); // looking south: the other side
     for (let i = 0; i < 4; i++) expect(o.points[i * 2 + 1] - flat[i * 2 + 1]).toBeCloseTo(-2.5 / M, 9);
-    o.fill(along(east), 1, 5, 90); // looking along the train: nothing hides sideways
+    o.fill(along(east), 1, 5, 90); // looking east, along the train: nothing hides sideways
     expect(o.far).toBeCloseTo(0, 3);
-    for (let i = 0; i < 8; i++) expect(o.points[i]).toBeCloseTo(flat[i], 6);
+    for (let i = 0; i < 4; i++) expect(o.points[i * 2 + 1]).toBeCloseTo(flat[i * 2 + 1], 6);
     o.fill(along(east), 1, 0, 0);
     expect(o.far).toBe(0);
+  });
+});
+
+describe('the far end of the band on a tilted map', () => {
+  const east: [number, number][] = [[6, 46], [6 + 1000 / (M * Math.cos((46 * Math.PI) / 180)), 46]];
+  const mk = (b: [number, number][]) => ({ geom: makePath(b), drawDist: 500, dims: { cars: 2, carLength: 20, gap: 0 } });
+  // two cars of 20 m with their middle at 500 m: the body runs 480..520 m; rim 3 px of 1 m
+  const lat = (m: number) => 46 + m / M;
+
+  it('heading north, camera looking north: the north end goes out by the hidden length plus the rim, the south end by the rim', () => {
+    const o = new Outline();
+    o.fill(mk(north), 1, 5, 0);
+    expect(o.far).toBeCloseTo(0, 3); // along the view: no lateral widening
+    expect(o.points[1]).toBeCloseTo(lat(520 + 3 + 5), 8); // front end, far
+    expect(o.points[(o.count - 1) * 2 + 1]).toBeCloseTo(lat(480 - 3), 8); // rear end, near: the rim only
+    for (let i = 0; i < o.count; i++) expect(o.points[i * 2]).toBeCloseTo(6, 6);
+  });
+
+  it('bearing 180 swaps the ends: the camera looks south, the rear end is the far one', () => {
+    const o = new Outline();
+    o.fill(mk(north), 1, 5, 180);
+    expect(o.points[1]).toBeCloseTo(lat(520 + 3), 8);
+    expect(o.points[(o.count - 1) * 2 + 1]).toBeCloseTo(lat(480 - 3 - 5), 8);
+  });
+
+  it('heading east with the camera looking north: both ends keep just the rim (and the band widens sideways instead)', () => {
+    const o = new Outline();
+    o.fill(mk(east), 1, 5, 0);
+    const kx = M * Math.cos((46 * Math.PI) / 180);
+    expect(o.far).toBeCloseTo(5, 3);
+    expect((o.points[0] - 6) * kx).toBeCloseTo(520 + 3, 2);
+    expect((o.points[(o.count - 1) * 2] - 6) * kx).toBeCloseTo(480 - 3, 2);
+  });
+
+  it('bearing 90 swaps the cases: looking east, the eastbound train\'s front end is the far one', () => {
+    const o = new Outline();
+    o.fill(mk(east), 1, 5, 90);
+    const kx = M * Math.cos((46 * Math.PI) / 180);
+    expect((o.points[0] - 6) * kx).toBeCloseTo(520 + 3 + 5, 2);
+    expect((o.points[(o.count - 1) * 2] - 6) * kx).toBeCloseTo(480 - 3, 2);
+    expect(o.far).toBeCloseTo(0, 2);
+    o.fill(mk(north), 1, 5, 90); // heading north, looking east: crossing the view
+    expect(o.far).toBeCloseTo(5, 3);
+    expect(o.points[1]).toBeCloseTo(lat(520 + 3), 8);
+  });
+
+  it('the push scales with the share of the axis along the view', () => {
+    const o = new Outline();
+    o.fill(mk(north), 1, 5, 60); // cos 60 = 0.5
+    expect(o.points[1]).toBeCloseTo(lat(520 + 3 + 2.5), 6);
   });
 });
 

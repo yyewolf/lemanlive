@@ -73,3 +73,12 @@ export const STYLE = {
     { id: 'osm', type: 'fill', source: 'osm', paint: { 'fill-color': '#2a2f38' } },
   ],
 };
+
+/** Screenshots for a look at the result are written only when E2E_SHOTS=1 (they go under cache/screenshots, outside the repo). */
+export const SHOTS = !!process.env.E2E_SHOTS;
+
+/** Saves a screenshot of `page` at `rel` (relative to the repo root) when E2E_SHOTS is set; otherwise does nothing. */
+export async function snap(page: import('@playwright/test').Page, rel: string, clip?: { x: number; y: number; width: number; height: number }): Promise<void> {
+  if (!SHOTS) return;
+  await page.screenshot({ path: path.join(repo, rel), clip });
+}

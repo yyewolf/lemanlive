@@ -12,6 +12,13 @@ make build    # frontend build, then bin/lemanlive
 
 The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2.2 GB of RAM during a rebuild with the track graph (measured peak resident size of the whole server); set `GOMEMLIMIT` on smaller hosts. `/healthz` returns 200 once that start-up load is done.
 
+## Development
+
+Frontend checks run from `web/`: `pnpm -C web test` (unit), `pnpm -C web check` (types), `pnpm -C web e2e` (Playwright, offline, against a fixture feed). A plain `e2e` run writes nothing outside Playwright's own output directory. Two environment variables switch on extra runs:
+
+- `E2E_SHOTS=1` also saves screenshots for review under `cache/screenshots/` (`E2E_SHOT_PREFIX` names the set in `smoke.spec.ts`).
+- `E2E_PERF=1` runs the 300-vehicle performance measurement.
+
 ## Configuration
 
 | Variable | Default | Meaning |

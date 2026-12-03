@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { repo, startFixtureServer, STYLE } from './fixture';
+import { repo, SHOTS, snap, startFixtureServer, STYLE } from './fixture';
 
 let baseURL = '';
 let stop = () => {};
@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
 
 const M = 111195.0802;
 const settled = (page: Page) => page.evaluate(() => (window as any).__lemanlive.settled());
-const shot = (page: Page, name: string) => page.screenshot({ path: path.join(repo, 'cache/screenshots/real2', name) });
+const shot = (page: Page, name: string) => snap(page, `cache/screenshots/real2/${name}`);
 
 /** The pixels of a screenshot, decoded in the page. */
 async function pixels(page: Page) {
@@ -86,7 +86,7 @@ async function column(page: Page, x: number, y: number, body: (r: number, g: num
         let n = 0;
         for (let yy = from; yy <= to; yy++) {
           const [r, g, b] = px(yy);
-          if (r > 200 && g > 200 && b > 200) n++;
+          if (r > 120 && g > 120 && b > 120) n++; // ink, also where a foreshortened rim is only partly covering the pixel
         }
         return n;
       };
@@ -125,18 +125,18 @@ test('zoom 17: the selected train keeps its colour, with the ink band showing on
   const xAt = async (dy: number) => (await page.evaluate(([lon, lat]) => (window as any).__lemanlive.project(lon, lat) as { x: number; y: number }, [c.lon + 313.5 / kx, c.lat + dy / M] as const));
   const sel = await column(page, (await xAt(0)).x, (await xAt(0)).y, red);
   const twin = await column(page, (await xAt(60)).x, (await xAt(60)).y, red);
-  // 2.9 m at 0.4 m per pixel: 7 px of body; the band shows 3 px of ink either side
+  // 2.9 m at 0.4 m per pixel: 7 px of body; the band shows a rim of 0.3 of that, 2.1 px, of ink either side
   expect(sel.width, JSON.stringify(sel)).toBeGreaterThanOrEqual(6);
   expect(sel.width, JSON.stringify(sel)).toBeLessThanOrEqual(9);
-  expect(sel.inkAbove, JSON.stringify(sel)).toBeGreaterThanOrEqual(2);
-  expect(sel.inkBelow, JSON.stringify(sel)).toBeGreaterThanOrEqual(2);
+  expect(sel.inkAbove, JSON.stringify(sel)).toBeGreaterThanOrEqual(1);
+  expect(sel.inkBelow, JSON.stringify(sel)).toBeGreaterThanOrEqual(1);
   expect(twin.inkAbove + twin.inkBelow, JSON.stringify(twin)).toBe(0); // the neighbour has no band
   // the same colour on the selected train and its twin, to the channel
   for (let k = 0; k < 3; k++) expect(Math.abs(sel.mid[k] - twin.mid[k])).toBeLessThanOrEqual(2);
   const band = await page.evaluate(() => (window as any).__lemanlive.outline() as { id: string; points: number[][]; widthPx: number });
   expect(band.id).toBe('p-sel');
   expect(band.points).toHaveLength(10);
-  expect(band.widthPx).toBeCloseTo(2.9 / ((78271.517 * Math.cos((c.lat * Math.PI) / 180)) / 2 ** 17) + 6, 1);
+  expect(band.widthPx).toBeCloseTo((2.9 / ((78271.517 * Math.cos((c.lat * Math.PI) / 180)) / 2 ** 17)) * 1.6, 1);
   await shot(page, 'p3-e2e-selected-z17.png');
 });
 
@@ -183,12 +183,13 @@ for (const [iso, when] of [
 }
 
 // Screenshots for a look at the result (into cache/screenshots/real2) and the measured on-screen sizes of the same bodies.
-test.describe('screenshots', () => {
+test.describe('screenshots (E2E_SHOTS=1)', () => {
+  test.skip(!SHOTS, 'screenshot run only');
   test.use({ deviceScaleFactor: 2 });
   const day = '2026-12-02T11:30:00+01:00';
   const night = '2026-12-02T23:00:00+01:00';
   const clip = async (page: Page, name: string, cx: number, cy: number, w: number, h: number) =>
-    page.screenshot({ path: path.join(repo, 'cache/screenshots/real2', name), clip: { x: Math.max(0, cx - w / 2), y: Math.max(0, cy - h / 2), width: w, height: h } });
+    snap(page, `cache/screenshots/real2/${name}`, { x: Math.max(0, cx - w / 2), y: Math.max(0, cy - h / 2), width: w, height: h });
   const centreOf = (page: Page) => page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 2 }));
 
   const trio: Spec[] = [
@@ -266,8 +267,13 @@ test.describe('screenshots', () => {
     },
     [c, kx] as const,
   );
-  for (const [id, bearing, name] of [['n-ic', 0, 'p3-selected-north-z17.png'], ['n-bus', 0, 'p3-selected-north-bus-z17.png'], ['n-ic', 35, 'p3-selected-turned-z17.png']] as const) {
-    await page.evaluate(([c, bearing]) => (window as any).__lemanlive.camera({ lon: c.lon + 20 / 111195.0802 / 0.69, lat: c.lat + 300 / 111195.0802, zoom: 17, pitch: 0, bearing }), [c, bearing] as const);
+  for (const [id, bearing, pitch, name] of [
+    ['n-ic', 0, 0, 'p3-selected-north-z17.png'],
+    ['n-ic', 0, 50, 'p3-selected-north-p50.png'],
+    ['n-bus', 0, 0, 'p3-selected-north-bus-z17.png'],
+    ['n-ic', 35, 0, 'p3-selected-turned-z17.png'],
+  ] as const) {
+    await page.evaluate(([c, bearing, pitch]) => (window as any).__lemanlive.camera({ lon: c.lon + 20 / 111195.0802 / 0.69, lat: c.lat + 300 / 111195.0802, zoom: 17, pitch, bearing }), [c, bearing, pitch] as const);
     await page.evaluate((i) => (window as any).__lemanlive.markSelected(i), id);
     await settled(page);
     const centre = await centreOf(page);

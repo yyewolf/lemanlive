@@ -13,7 +13,7 @@ import { levelFor, type Level } from './zoom';
 import { Declutter } from './declutter';
 import { ScreenProjector } from './screen';
 import { offset } from './geo';
-import { hiddenFarRim, labelOffset, Outline, outlineWidthMetres, outlineWidthPx } from './outline';
+import { hiddenFarRim, labelOffset, rimPx, Outline, outlineWidthMetres, outlineWidthPx } from './outline';
 import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_SCALE = 2.5;
@@ -637,7 +637,7 @@ export class Vehicles {
     if (this.outlineFor) {
       const kind = kindFor(this.outlineFor.mode);
       this.pitch = this.map.getPitch();
-      this.outline.fill(this.outlineFor, this.mpp, hiddenFarRim(heightOf(kind) * heightBoost(kind, zoom), this.pitch), this.map.getBearing());
+      this.outline.fill(this.outlineFor, this.mpp, hiddenFarRim(heightOf(kind) * heightBoost(kind, zoom), this.pitch), this.map.getBearing(), rimPx(kind, zoom, this.mpp));
     }
     const inkRing = this.inkRing;
     const ring = new ScatterplotLayer<Vehicle>({
@@ -703,7 +703,7 @@ export class Vehicles {
           getPixelOffset: (v: Vehicle) => (v.id === this.selectedLabel ? this.selectedRise : this.labelRise),
           getTextAnchor: 'middle',
           getAlignmentBaseline: 'center',
-          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: models ? frame : selected },
+          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: models && selected ? frame : selected },
         }),
         ...(models ? [] : [ring]),
     ]);
@@ -843,8 +843,9 @@ export class Vehicles {
   }
 
   /** The selected vehicle's band: a flat path on the ground along the body centreline, in ink, `outlineWidthMetres` wide
-   *  (the body's drawn width and a 3 px rim each side), drawn first so the car meshes cover it. The points are binary
-   *  and reused; the data object is new only when their count changes or the array was grown. */
+   *  (the body's drawn width and a rim of up to 3 px each side), drawn first so the car meshes cover it. The points are
+   *  binary, written into one reused array. The data object is new every frame on purpose: deck re-reads the points of a
+   *  path only when `data` changes, and a train that moves (or a map that turns) rewrites them in place each frame. */
   private outlineLayers(frame: number, zoom: number): PathLayer[] {
     const v = this.outlineFor;
     if (!v) return [];

@@ -1,6 +1,5 @@
-import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { repo, startFixtureServer, STYLE } from './fixture';
+import { snap, startFixtureServer, STYLE } from './fixture';
 
 let baseURL = '';
 let stop = () => {};
@@ -12,7 +11,7 @@ test.beforeEach(async ({ page }) => {
 
 type Rgb = [number, number, number];
 const settled = (page: Page) => page.evaluate(() => (window as any).__lemanlive.settled());
-const shot = (page: Page, name: string) => page.screenshot({ path: path.join(repo, 'cache/screenshots/real', name) });
+const shot = (page: Page, name: string) => snap(page, `cache/screenshots/real/${name}`);
 
 /** The pixels of a screenshot, decoded in the page: `at(x, y)` and a count of pixels in a box satisfying a test on [r, g, b]. */
 async function pixels(page: Page) {

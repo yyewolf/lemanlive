@@ -207,13 +207,15 @@ export function carMesh(kind: Kind, variant: Variant = 'single'): ColoredMesh {
 /** A body is drawn at least this many pixels wide (legibility over strict scale where the 3D level begins). */
 export const MIN_WIDTH_PX = 6;
 const MAP_LATITUDE = 46.4; // metres per pixel only needs the region's latitude
-/** At most this many times the real width (2.9 m x 2 = 5.8 m: bodies on tracks about 4.5 m apart may touch only when zoomed out). */
-export const MAX_WIDTH_BOOST = 2;
+/** At most this many times the real width: enough for the narrowest kind (tram, 2.4 m) to be 6 px wide from zoom 15.85, the
+ *  bottom of the models band (needs 2.28). */
+export const MAX_WIDTH_BOOST = 2.4;
 /** The height follows the widening by this share of it. */
 export const HEIGHT_FOLLOWS = 0.6;
 
-/** How much to widen a kind's body so it is never under `MIN_WIDTH_PX` wide on screen: 1 at true scale, never over 2.
- *  Lengths are never exaggerated. */
+/** How much to widen a kind's body so it is never under `MIN_WIDTH_PX` wide on screen: 1 at true scale, never over 2.4, which holds the 6 px
+ *  across the whole models band for every kind. Lengths are never exaggerated. Uses a fixed latitude (46.4); picking and the
+ *  band's rim use the map centre's, a difference of well under 1 %. */
 export function widthBoost(kind: Kind, zoom: number): number {
   const metresPerPixel = (78271.517 * Math.cos((MAP_LATITUDE * Math.PI) / 180)) / 2 ** zoom; // 512 px tiles
   return Math.min(MAX_WIDTH_BOOST, Math.max(1, (MIN_WIDTH_PX * metresPerPixel) / SIZE[kind].w));

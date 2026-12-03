@@ -76,11 +76,11 @@ describe('meshes', () => {
     }
   });
 
-  it('widens bodies to at least 6 px on screen, at most 2x; heightens by 60 % of the widening', () => {
+  it('widens bodies to at least 6 px on screen, at most 2.4x; heightens by 60 % of the widening', () => {
     const mpp = (z: number) => (78271.517 * Math.cos((46.4 * Math.PI) / 180)) / 2 ** z;
-    const want = (w: number, z: number) => Math.min(2, Math.max(1, (6 * mpp(z)) / w));
-    expect(widthBoost('railcar', 14)).toBe(2);
-    expect(heightBoost('railcar', 14)).toBeCloseTo(1.6, 12);
+    const want = (w: number, z: number) => Math.min(2.4, Math.max(1, (6 * mpp(z)) / w));
+    expect(widthBoost('railcar', 14)).toBe(2.4);
+    expect(heightBoost('railcar', 14)).toBeCloseTo(1.84, 12);
     // railcar 2.9 m wide
     expect(widthBoost('railcar', 16)).toBeCloseTo(want(2.9, 16), 12); // 0.8236 m/px: 6 px is 4.94 m
     expect(widthBoost('railcar', 16)).toBeCloseTo(1.7041, 4);
@@ -99,12 +99,22 @@ describe('meshes', () => {
         expect(heightBoost(kind, z)).toBeCloseTo(1 + (want(w, z) - 1) * 0.6, 12);
       }
     }
-    expect(widthBoost('tramcar', 16)).toBe(2); // 4.94 / 2.4 = 2.06, capped
+    expect(widthBoost('tramcar', 16)).toBeCloseTo(2.0591, 4); // 4.94 / 2.4: under the cap now
     expect(widthBoost('tramcar', 16.4)).toBeCloseTo(1.5605, 4);
     expect(widthBoost('bus', 16)).toBeCloseTo(1.938, 4);
     expect(widthBoost('boat', 16)).toBe(1); // 9 m is wider than 6 px
     // the drawn body is never under 6 px wide up to the cap
     for (const z of [16, 16.2, 16.4, 16.6]) expect(2.9 * widthBoost('railcar', z)).toBeGreaterThanOrEqual(6 * mpp(z) - 1e-9);
+  });
+
+  it('every kind is at least 6 px wide across the whole models band (zoom 15.85 up), the narrowest at 2.28x', () => {
+    const mpp = (z: number) => (78271.517 * Math.cos((46.4 * Math.PI) / 180)) / 2 ** z;
+    expect(widthBoost('tramcar', 15.85)).toBeCloseTo((6 * mpp(15.85)) / 2.4, 12); // 2.2847
+    expect(widthBoost('tramcar', 15.85)).toBeCloseTo(2.2847, 4);
+    expect(heightBoost('tramcar', 15.85)).toBeCloseTo(1 + 1.2847 * 0.6, 4);
+    for (const [kind, w] of [['railcar', 2.9], ['tramcar', 2.4], ['bus', 2.55], ['boat', 9], ['small', 2.4]] as const) {
+      for (let z = 15.85; z <= 16.8; z += 0.05) expect(w * widthBoost(kind, z) / mpp(z), `${kind} at ${z}`).toBeGreaterThanOrEqual(6 - 1e-9);
+    }
   });
 
   it('one mesh per car: body vertices white, window vertices dark, same normals and positions as the parts', () => {

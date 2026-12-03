@@ -381,7 +381,7 @@ describe('the drawn body width', () => {
     expect(bodyHalfWidthPx('rail', 16, 46.4)).toBeCloseTo(3.0, 6); // 2.9 x 1.7041 / 0.82363 / 2
     expect(bodyHalfWidthPx('rail', 16.4, 46.4)).toBeCloseTo(3.0, 6);
     expect(bodyHalfWidthPx('rail', 18, 46.4)).toBeCloseTo(2.9 / 2 / 0.20590808, 4); // 7.04 px
-    expect(bodyHalfWidthPx('tram', 16, 46.4)).toBeCloseTo((2.4 * 2) / 0.82363232 / 2, 4); // capped at 2x: 2.91 px
+    expect(bodyHalfWidthPx('tram', 16, 46.4)).toBeCloseTo(3, 6); // 6 px across: under the cap
     expect(bodyHalfWidthPx('boat', 18, 46.4)).toBeCloseTo(9 / 2 / 0.20590808, 4);
   });
 
@@ -707,14 +707,14 @@ describe('selection band at the models level', () => {
     const band = layer('outline')!.props as { widthUnits: string; getWidth: number; getColor: number[]; data: { length: number; attributes: { getPath: { value: Float64Array; size: number } } } };
     const mpp = metresPerPixel(17, 46.4);
     expect(band.widthUnits).toBe('meters');
-    expect(band.getWidth).toBeCloseTo(2.9 + 6 * mpp, 9); // true scale at zoom 17
+    expect(band.getWidth).toBeCloseTo(2.9 + 2 * 0.3 * 2.9, 9); // true scale at zoom 17: the rim is 0.3 of the body (2.1126 px), not 3
     expect(band.getColor.slice(0, 3)).toEqual([240, 243, 247]); // the ink token's fallback
     expect(vehicles.outlineBand()!.points).toHaveLength(10); // 8 cars: front end, 8 centres, rear end
     expect(band.data.attributes.getPath.size).toBe(2);
     const w = vehicles.outlineBand()!.widthPx;
-    expect(w).toBeCloseTo(2.9 / mpp + 6, 6);
+    expect(w).toBeCloseTo(2.9 / mpp + 2 * 0.3 * (2.9 / mpp), 6);
     vehicles.update([t], 16.2, 'ic');
-    expect(vehicles.outlineBand()!.widthPx).toBeCloseTo(12, 6); // 6 px of body (boosted) plus the rim
+    expect(vehicles.outlineBand()!.widthPx).toBeCloseTo(9.6, 6); // 6 px of body (boosted) plus a rim of 1.8 each side
     vehicles.update([t], 18, 'ic');
     expect(vehicles.outlineBand()!.widthPx).toBeCloseTo(2.9 / metresPerPixel(18, 46.4) + 6, 6);
     expect(layer('outline')).toBeTruthy();
