@@ -21,6 +21,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/stops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stations in a box, fewer kinds when zoomed out */
+        get: operations["list-stops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/stops/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stations by name */
+        get: operations["search-stops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/stops/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One station with its next departures */
+        get: operations["get-stop"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/stream": {
         parameters: {
             query?: never;
@@ -133,6 +184,22 @@ export interface components {
             delays: (number[] | null)[] | null;
             id: string;
         };
+        Departure: {
+            cancelled?: boolean;
+            category: string;
+            color?: string;
+            /** Format: int32 */
+            delay: number;
+            headsign: string;
+            line: string;
+            mode: string;
+            operator: string;
+            platform?: string;
+            realtime: boolean;
+            /** Format: int64 */
+            time: number;
+            trip: string;
+        };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
             location?: string;
@@ -211,6 +278,27 @@ export interface components {
             /** Format: double */
             now: number;
         };
+        StopBoard: {
+            departures: components["schemas"]["Departure"][] | null;
+            id: string;
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            modes: string[] | null;
+            name: string;
+            /** Format: double */
+            now: number;
+        };
+        StopDTO: {
+            id: string;
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            modes: string[] | null;
+            name: string;
+        };
         StopDetail: {
             /** Format: int64 */
             arr: number;
@@ -220,7 +308,15 @@ export interface components {
             dep: number;
             /** Format: int32 */
             depDelay: number;
+            id: string;
             name: string;
+        };
+        StopSearchResponse: {
+            stops: components["schemas"]["StopDTO"][] | null;
+        };
+        StopsResponse: {
+            stops: components["schemas"]["StopDTO"][] | null;
+            truncated: boolean;
         };
         TripDTO: {
             cancelled?: boolean;
@@ -293,6 +389,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-stops": {
+        parameters: {
+            query: {
+                /** @description minLon,minLat,maxLon,maxLat */
+                bbox: string;
+                /** @description map zoom: rail stations from 8, tram, metro, boat and cable stops from 11, bus stops from 13 */
+                zoom?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "search-stops": {
+        parameters: {
+            query: {
+                /** @description part of a stop name; case and accents do not matter */
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopSearchResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopBoard"];
                 };
             };
             /** @description Error */

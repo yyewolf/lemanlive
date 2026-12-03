@@ -20,6 +20,12 @@ export type TripDetail = Omit<Schemas['TripDetail'], 'stops' | 'delays'> & {
   /** per stop: arr, dep delay (s) */
   delays?: [number, number][];
 };
+/** A station: the platforms of one place under one name. */
+export type Stop = Omit<Schemas['StopDTO'], 'modes'> & { modes: string[] };
+export type StopsResponse = { stops: Stop[]; truncated: boolean };
+export type Departure = Schemas['Departure'];
+/** A stop with what leaves it next, ordered by expected departure. */
+export type StopBoard = Omit<Schemas['StopBoard'], 'modes' | 'departures'> & { modes: string[]; departures: Departure[] };
 export type StatusResponse = Schemas['StatusResponse'];
 export type FeedStatus = Schemas['FeedStatus'];
 
@@ -77,6 +83,30 @@ export async function fetchFormation(id: string, signal?: AbortSignal): Promise<
   if (!res.ok) throw new Error(`formation ${id}: HTTP ${res.status}`);
   const f = (await res.json()) as Schemas['FormationDTO'];
   return { cars: f.cars ?? [], length: f.length, source: f.source, validUntil: f.validUntil };
+}
+
+type RawStop = Schemas['StopDTO'];
+const toStop = (s: RawStop): Stop => ({ ...s, modes: s.modes ?? [] });
+
+/** The stations in a box that the zoom shows (see lib/stops.ts for the thresholds, which the server shares). */
+export async function fetchStops(box: Box, zoom: number, signal?: AbortSignal): Promise<StopsResponse> {
+  const res = await getJSON<Schemas['StopsResponse']>(`/api/stops?${query(box, zoom)}`, signal);
+  return { stops: (res.stops ?? []).map(toStop), truncated: res.truncated };
+}
+
+/** One stop with its next departures; null when the server does not know it (404). */
+export async function fetchStop(id: string, signal?: AbortSignal): Promise<StopBoard | null> {
+  const res = await fetch(`/api/stops/${encodeURIComponent(id)}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`stop ${id}: HTTP ${res.status}`);
+  const b = (await res.json()) as Schemas['StopBoard'];
+  return { ...b, modes: b.modes ?? [], departures: b.departures ?? [] };
+}
+
+/** Stations by name, best match first (at most `limit`, 10 by default). Case and accents do not matter. */
+export async function searchStops(q: string, signal?: AbortSignal, limit = 10): Promise<Stop[]> {
+  const res = await getJSON<Schemas['StopSearchResponse']>(`/api/stops/search?${new URLSearchParams({ q, limit: String(limit) })}`, signal);
+  return (res.stops ?? []).map(toStop);
 }
 
 export function fetchStatus(): Promise<StatusResponse> {
