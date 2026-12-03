@@ -2,6 +2,7 @@ package journey
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -632,4 +633,32 @@ func TestEmptySnapshot(t *testing.T) {
 	if _, err := ix.Plan(46.2, 6.1, []int32{0}, clock(8, 0), Options{}); err == nil {
 		t.Error("planned a journey in an empty snapshot")
 	}
+}
+
+func TestConcurrentPlans(t *testing.T) {
+	w := &world{t: t}
+	w.stop("A", 46.200).stop("B", 46.300).stop("C", 46.400)
+	w.trip("bus1", day, "A", hm(8, 0), "B", hm(8, 30))
+	w.trip("bus2", day, "B", hm(8, 35), "C", hm(9, 0))
+	w.trip("bus3", day, "A", hm(8, 10), "B", hm(8, 40))
+	ix := w.index()
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			to, want := "C", clock(9, 0)
+			if g%2 == 1 {
+				to, want = "B", clock(8, 30)
+			}
+			for range 200 {
+				js, err := tryPlan(ix, 46.200, to, clock(7, 50), Options{Alternatives: 1})
+				if err != nil || js[0].Arr != want.Unix() {
+					t.Errorf("to %s: %v %+v", to, err, js)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
