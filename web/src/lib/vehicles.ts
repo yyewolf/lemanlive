@@ -1,19 +1,20 @@
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { AmbientLight, DirectionalLight, LayerExtension, LightingEffect } from '@deck.gl/core';
-import { IconLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
+import { IconLayer, PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
 import { chordBearing, type PathGeom, type Pose } from './path';
 import { carDistances, carLengthOn, carScale } from './chain';
-import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
-import { lighten, radiusFor } from './palette';
+import { carMesh, heightBoost, heightOf, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, widthOf, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
+import { radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
 import { Declutter } from './declutter';
 import { ScreenProjector } from './screen';
 import { offset } from './geo';
-import { FILL_DIRECTION, lightFor, MATERIAL, sunPosition } from './sun';
+import { hiddenFarRim, labelOffset, rimPx, Outline, outlineWidthMetres, outlineWidthPx } from './outline';
+import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_SCALE = 2.5;
 const GLOW_ALPHA = 0.18 * 255;
@@ -24,7 +25,8 @@ const LABEL_FONT = "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif";
 const LABEL_PAD_X = 3; // px, the chip's horizontal padding (backgroundPadding)
 const LABEL_BOX_H = 18; // px: the chip, 12 px text with 1 px padding, plus a margin
 const LABEL_RISE = LABEL_OFFSET + 4; // px from the vehicle to the middle of its label
-const SELECTED_LABEL_RISE = 28; // px: the selected vehicle's label clears its ring (16 px at models level)
+const SELECTED_LABEL_RISE = 28; // px: the selected vehicle's label clears its ring (dots and shapes)
+const SELECTED_LABEL_GAP = 4; // px between the selection band and the label's box (models level)
 
 /** The width of a label chip in px for a text: measured once per text on a canvas, else about 7.2 px per character. */
 const widthCache = new Map<string, number>();
@@ -93,14 +95,11 @@ const CONSTANT_PIXELS = [new ConstantPixelSize()];
 const LENGTH: Record<Mode, number> = { rail: 28, tram: 22, boat: 24, bus: 16, metro: 16, funicular: 16, cablecar: 16 };
 const lengthFor = (mode: Mode) => LENGTH[mode] ?? LENGTH.bus;
 
-/** Selection ring radius in pixels at the models level: it marks the vehicle's midpoint and does not grow with the train
- *  (a 200 m train at zoom 17 is 500 px long). */
-export const RING_MODELS_PX = 16;
 const RING_GAP_PX = 4; // the stroke's inner edge then clears the glyph by 3 px
 
-/** The selection ring's radius in screen pixels: just outside the dot or the whole glyph, a fixed size at models level. */
-export function ringRadiusPx(level: Level, mode: Mode): number {
-  if (level === 'models') return RING_MODELS_PX;
+/** The selection ring's radius in screen pixels: just outside the dot or the whole glyph. At the models level the
+ *  selection is a band under the body instead (see `Outline`). */
+export function ringRadiusPx(level: Exclude<Level, 'models'>, mode: Mode): number {
   return (level === 'dots' ? radiusFor(mode) : lengthFor(mode) / 2) + RING_GAP_PX;
 }
 
@@ -188,8 +187,6 @@ export class VehicleBuffers {
   }
 }
 
-const SELECTED_LIGHTEN = 0.25;
-
 /** A car's place in its train: boats and single units are `single`; otherwise the first car is the head. */
 function variantOf(kind: Kind, index: number, cars: number): Variant {
   if (cars === 1 || kind === 'boat') return 'single';
@@ -244,8 +241,8 @@ export class CarScene {
     return this.buffers[slotOf(kind, variant)];
   }
 
-  /** Writes the cars of all vehicles, front car first; `selected` lightens that vehicle's body. */
-  fill(vs: Vehicle[], selected: string | null = null): void {
+  /** Writes the cars of all vehicles, front car first, each in its vehicle's own colour. */
+  fill(vs: Vehicle[]): void {
     const need = this.need;
     need.fill(0);
     for (let vi = 0; vi < vs.length; vi++) {
@@ -270,8 +267,7 @@ export class CarScene {
       if (this.dist.length < dims.cars) this.dist = new Float64Array(dims.cars);
       const cars = carDistances(v.drawDist, v.geom.length, dims, this.dist);
       const length = carLengthOn(v.geom.length, dims);
-      let c = v.rgb;
-      if (v.id === selected) c = lighten(c, SELECTED_LIGHTEN);
+      const c = v.rgb;
       const alpha = Math.round(v.alpha * 255);
       for (let i = 0; i < cars; i++) {
         const b = this.buffers[slotOf(kind, variantOf(kind, i, cars))];
@@ -306,7 +302,6 @@ const LAMP_SPACING = 0.8; // metres either side of the centre line
 const LAMP_HEIGHT = 1; // metres above the rails
 const LAMP_RADIUS = 0.35; // metres
 const LAMP_MIN_PIXELS = 1.5;
-const SUN_COLOR: [number, number, number] = [255, 247, 235];
 
 /** The two headlamps of every leading car (night only): reused typed arrays, grown by doubling. */
 export class Headlights {
@@ -404,6 +399,12 @@ export class Labels {
   }
 }
 
+/** Half the drawn body width of a mode's vehicle in screen pixels at the models level (real width times the boost). */
+export function bodyHalfWidthPx(mode: Mode, zoom: number, lat: number): number {
+  const kind = kindFor(mode);
+  return (widthOf(kind) * widthBoost(kind, zoom)) / metresPerPixel(zoom, lat) / 2;
+}
+
 type PickVehicle = Pick<Vehicle, 'id' | 'lon' | 'lat' | 'mode' | 'alpha'> &
   Partial<Pick<Vehicle, 'dims' | 'geom' | 'drawDist' | 'legLo' | 'legHi'>>;
 
@@ -422,15 +423,17 @@ function pointAlong(geom: PathGeom, dist: number, project: (lon: number, lat: nu
  * body is the polyline from the front end (half a car ahead of the first car centre) through every car centre to the
  * rear end (half a car behind the last), one segment candidate per stretch, so a click anywhere on the train, between
  * its cars too, is at the distance to the body's centreline. `pickNearest` counts a vehicle once however many of its
- * stretches are near.
+ * stretches are near. `reachOf` (models level) gives a mode's half drawn width in pixels, stored as the candidate's `reach`.
  */
 export function fillCandidates(
   vs: PickVehicle[],
   project: (lon: number, lat: number) => { x: number; y: number },
   out: Candidate[],
   cars = false,
+  reachOf?: (mode: Mode) => number,
 ): number {
   let n = 0;
+  let reach: number | undefined;
   const put = (id: string, rank: number, x: number, y: number, x2?: number, y2?: number) => {
     const c = out[n];
     if (c) {
@@ -440,14 +443,16 @@ export function fillCandidates(
       c.x2 = x2;
       c.y2 = y2;
       c.rank = rank;
+      c.reach = reach;
     } else {
-      out[n] = { id, x, y, x2, y2, rank };
+      out[n] = { id, x, y, x2, y2, rank, reach };
     }
     n++;
   };
   for (const v of vs) {
     if (v.alpha < 0.05) continue;
     const rank = MODE_RANK[v.mode];
+    reach = cars && reachOf ? reachOf(v.mode) : undefined;
     if (cars && v.dims && v.geom && v.dims.cars > 1) {
       if (carDist.d.length < v.dims.cars) carDist.d = new Float64Array(v.dims.cars);
       const k = carDistances(v.drawDist ?? 0, v.geom.length, v.dims, carDist.d);
@@ -524,6 +529,9 @@ export class Vehicles {
   private lists: [Vehicle[], Vehicle[]] = [[], []];
   private current: Vehicle[] = this.lists[0];
   private mpp = 1; // metres per pixel at the map centre, shapes level
+  private zoom = 0; // the last update's zoom and the map centre's latitude, for the body widths
+  private mpLat = 46.4;
+  private pitch = 0;
   private labels = new Labels();
   private declutter = new Declutter();
   private projector = new ScreenProjector();
@@ -542,12 +550,18 @@ export class Vehicles {
   // boats are always single units: no head, middle or tail meshes for them
   private sets = this.scene.buffers.filter((b) => b.kind !== 'boat' || b.variant === 'single').map((b) => new MeshSet(b));
   private inkRing: [number, number, number, number] = [0, 0, 0, 255];
+  // the selected vehicle's band at the models level: one path, its points in a reused array (see Outline)
+  private outline = new Outline();
+  private outlineFor: Vehicle | undefined;
+  private outlineStarts = new Uint32Array(2); // [0, point count]
+  private outlineData: { length: number; startIndices: Uint32Array; attributes: { getPath: { value: Float64Array; size: number } } } | undefined;
+  private outlineColor: [number, number, number, number] = [0, 0, 0, 255];
   // created once; setSun changes their fields in place (DirectionalLight keeps its direction as a plain field and the
   // effect hands the same objects to every layer each draw)
   private ambientLight = new AmbientLight({ color: [255, 255, 255], intensity: 1 });
-  private sunLight = new DirectionalLight({ color: SUN_COLOR, intensity: 1, direction: [0, 0, -1] });
+  private sunLight = new DirectionalLight({ color: LIGHT_COLOR, intensity: 1, direction: [0, 0, -1] });
   // a fixed fill light from above that takes over as the sun goes down
-  private fillLight = new DirectionalLight({ color: SUN_COLOR, intensity: 0, direction: FILL_DIRECTION });
+  private fillLight = new DirectionalLight({ color: LIGHT_COLOR, intensity: 0, direction: FILL_DIRECTION });
   private lighting = new LightingEffect({ ambient: this.ambientLight, sun: this.sunLight, fill: this.fillLight });
   private sunMinute = NaN;
   private sunLon = NaN;
@@ -559,6 +573,7 @@ export class Vehicles {
     map.addControl(this.overlay);
     this.overlay.setProps({ effects: [this.lighting] });
     this.inkRing = [...this.ink, 255];
+    this.outlineColor = [...this.ink, 255];
   }
 
   /** Lights the 3D models from the sun over the map centre (`lng`, `lat`, which the caller already has) at `utcMs`;
@@ -600,6 +615,8 @@ export class Vehicles {
 
   update(vs: Vehicle[], zoom: number, selected: string | null): void {
     this.lvl = levelFor(zoom, this.seen ? this.lvl : null);
+    this.zoom = zoom;
+    this.mpLat = this.map.getCenter().lat;
     this.seen = true;
     const frame = ++this.frame;
     const list = this.lists[frame & 1];
@@ -614,6 +631,14 @@ export class Vehicles {
       this.ringData = sel ? [sel] : []; // Vehicle objects are reused, so the array only changes with the selection
     }
     const models = this.lvl === 'models';
+    this.mpp = metresPerPixel(zoom, this.mpLat);
+    // at the models level the selection is a band under the body, not a ring
+    this.outlineFor = models && sel && sel.alpha >= 0.05 ? sel : undefined;
+    if (this.outlineFor) {
+      const kind = kindFor(this.outlineFor.mode);
+      this.pitch = this.map.getPitch();
+      this.outline.fill(this.outlineFor, this.mpp, hiddenFarRim(heightOf(kind) * heightBoost(kind, zoom), this.pitch), this.map.getBearing(), rimPx(kind, zoom, this.mpp));
+    }
     const inkRing = this.inkRing;
     const ring = new ScatterplotLayer<Vehicle>({
       id: 'selected',
@@ -642,9 +667,8 @@ export class Vehicles {
     this.labels.update(vs, zoom);
     this.selectedLabel = selected;
     this.placeLabels(zoom);
-    if (this.lvl === 'shapes' || this.night) this.mpp = metresPerPixel(zoom, this.map.getCenter().lat);
     this.setLayers([
-        ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
+        ...(this.lvl === 'models' ? [...this.outlineLayers(frame, zoom), ...this.meshLayers(vs, frame, zoom)] : [this.shapeLayer(vs, frame)]),
         ...this.headlights(vs, frame, zoom),
         new TextLayer<Vehicle>({
           id: 'labels',
@@ -679,9 +703,9 @@ export class Vehicles {
           getPixelOffset: (v: Vehicle) => (v.id === this.selectedLabel ? this.selectedRise : this.labelRise),
           getTextAnchor: 'middle',
           getAlignmentBaseline: 'center',
-          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: selected },
+          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: models && selected ? frame : selected },
         }),
-        ring,
+        ...(models ? [] : [ring]),
     ]);
   }
 
@@ -712,9 +736,17 @@ export class Vehicles {
       d.h[i] = LABEL_BOX_H;
       d.rank[i] = v.id === sel ? -1 : (LABEL_RANK[v.mode] ?? 3);
       if (this.projector.project(v.lon, v.lat)) {
-        d.x[i] = this.projector.x;
-        d.y[i] = this.projector.y - (v.id === sel ? SELECTED_LABEL_RISE : LABEL_RISE);
-        d.dist[i] = Math.hypot(this.projector.x - w / 2, this.projector.y - h / 2);
+        const px = this.projector.x;
+        const py = this.projector.y;
+        if (v.id === sel) {
+          this.placeSelectedLabel(v, this.labelWidths[i], zoom);
+          d.x[i] = px + this.selectedRise[0];
+          d.y[i] = py + this.selectedRise[1];
+        } else {
+          d.x[i] = px;
+          d.y[i] = py - LABEL_RISE;
+        }
+        d.dist[i] = Math.hypot(px - w / 2, py - h / 2);
       } else {
         d.x[i] = -1e6; // behind the camera
         d.y[i] = -1e6;
@@ -723,6 +755,23 @@ export class Vehicles {
     }
     d.ids.length = n;
     d.run(performance.now(), w, h);
+  }
+
+  /** Sets `selectedRise`: above the vehicle, clear of the selection ring; at the models level clear of the band, above it
+   *  where the band runs sideways and beside it where it runs up and down on screen. Leaves the projector's point as it found it. */
+  private placeSelectedLabel(v: Vehicle, boxW: number, zoom: number): void {
+    const r = this.selectedRise;
+    r[0] = 0;
+    r[1] = -SELECTED_LABEL_RISE;
+    const o = this.outline;
+    if (this.outlineFor !== v || o.count < 2) return;
+    const p = this.projector;
+    if (!p.project(o.points[0], o.points[1])) return;
+    const ax = p.x;
+    const ay = p.y;
+    if (!p.project(o.points[(o.count - 1) * 2], o.points[(o.count - 1) * 2 + 1])) return;
+    const half = outlineWidthPx(kindFor(v.mode), zoom, this.mpp, o.far) / 2;
+    labelOffset(ax - p.x, ay - p.y, half, boxW, LABEL_BOX_H, SELECTED_LABEL_GAP, SELECTED_LABEL_RISE, r);
   }
 
   /** The label boxes drawn in the last frame, in screen pixels (debug hook). */
@@ -793,9 +842,54 @@ export class Vehicles {
     });
   }
 
+  /** The selected vehicle's band: a flat path on the ground along the body centreline, in ink, `outlineWidthMetres` wide
+   *  (the body's drawn width and a rim of up to 3 px each side), drawn first so the car meshes cover it. The points are
+   *  binary, written into one reused array. The data object is new every frame on purpose: deck re-reads the points of a
+   *  path only when `data` changes, and a train that moves (or a map that turns) rewrites them in place each frame. */
+  private outlineLayers(frame: number, zoom: number): PathLayer[] {
+    const v = this.outlineFor;
+    if (!v) return [];
+    const o = this.outline;
+    // a new data object each frame (deck re-reads the points of a changed `data`); the array behind it is the reused one
+    this.outlineData = {
+      length: 1,
+      startIndices: this.outlineStarts,
+      attributes: { getPath: { value: o.points, size: 2 } },
+    };
+    this.outlineStarts[1] = o.count;
+    this.outlineColor[3] = Math.round(v.alpha * 255);
+    const width = outlineWidthMetres(kindFor(v.mode), zoom, this.mpp, o.far);
+    return [
+      new PathLayer({
+        id: 'outline',
+        data: this.outlineData as never,
+        _pathType: 'open',
+        pickable: false,
+        positionFormat: 'XY',
+        widthUnits: 'meters',
+        getWidth: width,
+        getColor: this.outlineColor,
+        capRounded: false,
+        jointRounded: false,
+        parameters: { depthCompare: 'always' as const, depthWriteEnabled: false },
+        updateTriggers: { getPath: frame, getColor: frame, getWidth: width },
+      }),
+    ];
+  }
+
+  /** The band under the selected vehicle at the models level, as last drawn: its points (lon, lat) and its width in
+   *  pixels at the centre of the view (debug hook). */
+  outlineBand(): { id: string; points: [number, number][]; widthPx: number } | null {
+    const v = this.outlineFor;
+    if (!v) return null;
+    const pts: [number, number][] = [];
+    for (let i = 0; i < this.outline.count; i++) pts.push([this.outline.points[i * 2], this.outline.points[i * 2 + 1]]);
+    return { id: v.id, points: pts, widthPx: outlineWidthPx(kindFor(v.mode), this.zoom, this.mpp, this.outline.far) };
+  }
+
   /** One mesh layer (body and windows in one mesh) per kind and variant, from one walk over the vehicles. */
-  private meshLayers(vs: Vehicle[], frame: number, selected: string | null, zoom: number) {
-    this.scene.fill(vs, selected);
+  private meshLayers(vs: Vehicle[], frame: number, zoom: number) {
+    this.scene.fill(vs);
     const layers: SimpleMeshLayer[] = [];
     for (const set of this.sets) {
       const count = set.cars.count;
@@ -866,19 +960,21 @@ export class Vehicles {
 
   /** Screen points of the vehicles drawn last, for picking. Returns how many were written to `out`. */
   candidates(map: MapLibreMap, out: Candidate[]): number {
-    return fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out, this.lvl === 'models');
+    return fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out, this.lvl === 'models', this.reachOf);
   }
 
   destroy(map: MapLibreMap): void {
     map.removeControl(this.overlay);
   }
 
-  private ringRadius = (v: Vehicle) => ringRadiusPx(this.lvl, v.mode);
+  private reachOf = (mode: Mode) => bodyHalfWidthPx(mode, this.zoom, this.mpLat);
+
+  private ringRadius = (v: Vehicle) => ringRadiusPx(this.lvl === 'dots' ? 'dots' : 'shapes', v.mode);
 
   /** The selection ring as last drawn: its radius in screen pixels and where it is centred (debug hook). */
   ring(): { id: string; radiusPx: number; lon: number; lat: number } | null {
     const v = this.ringFor;
-    return v ? { id: v.id, radiusPx: ringRadiusPx(this.lvl, v.mode), lon: v.lon, lat: v.lat } : null;
+    return v && this.lvl !== 'models' ? { id: v.id, radiusPx: ringRadiusPx(this.lvl as 'dots' | 'shapes', v.mode), lon: v.lon, lat: v.lat } : null;
   }
 
   private positionOf = (v: Vehicle, { target }: { target: Target }) => {

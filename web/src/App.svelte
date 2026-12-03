@@ -174,6 +174,7 @@
     let debugRaf = 0;
     let debugNowMs: number | null = null; // debug hook: light the scene as of this instant
     let frozenMs: number | null = null; // debug hook: the vehicles' clock, stopped
+    let debugSelected: string | null = null; // debug hook: selected for the layers only
     // Dev server, or a build made with VITE_DEBUG=1 (the e2e build); a production build leaves the hook out entirely.
     if (import.meta.env.DEV || import.meta.env.VITE_DEBUG === '1') {
       debugRaf = requestAnimationFrame(stamp);
@@ -193,6 +194,9 @@
         drawn: () => vehicles.drawn(),
         drawnPoint: (id: string) => vehicles.drawnPoint(id),
         ring: () => vehicles.ring(),
+        outline: () => vehicles.outlineBand(),
+        // mark a vehicle selected for the layers only (an injected one has no trip to open); null to stop
+        markSelected: (id: string | null) => (debugSelected = id),
         project: (lon: number, lat: number) => {
           const p = map.project([lon, lat]);
           return { x: p.x, y: p.y };
@@ -372,7 +376,7 @@
           if (cmd) map.easeTo({ center: [cmd.lon, cmd.lat], offset: [off.x, off.y], duration: 0, animate: false });
           followed = follow.following() !== null;
         }
-        vehicles.update(all, map.getZoom(), selectedId);
+        vehicles.update(all, map.getZoom(), debugSelected ?? selectedId);
       }
       raf = requestAnimationFrame(tick);
     };

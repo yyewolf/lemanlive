@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { brightness, FILL_DIRECTION, faceMultiplier, lightFor, sunPosition } from './sun';
+import { brightness, FILL_DIRECTION, faceMultiplier, lightFor, MATERIAL, sunPosition, WALL_FLOOR, WALL_MAX } from './sun';
 
 describe('sun', () => {
   it('sun over Geneva', () => {
@@ -24,7 +24,7 @@ describe('sun', () => {
     expect(day.sunIntensity).toBeGreaterThan(dusk.sunIntensity);
     expect(dusk.sunIntensity).toBeGreaterThan(night.sunIntensity);
     expect(night.sunIntensity).toBe(0);
-    expect(day.fillIntensity).toBe(0);
+    expect(day.fillIntensity).toBeLessThan(dusk.fillIntensity); // the fill finishes the roof where the sun cannot
     expect(night.fillIntensity).toBeGreaterThan(dusk.fillIntensity);
     expect(night.ambient).toBeGreaterThan(0);
   });
@@ -48,47 +48,71 @@ describe('sun', () => {
 
 describe('face brightness', () => {
   const up: [number, number, number] = [0, 0, 1];
-  const towardFill: [number, number, number] = [1, 0, 0]; // fill travels west, so an east-facing wall is lit
-  const awayFromFill: [number, number, number] = [-1, 0, 0];
-  const sun45 = lightFor({ azimuth: 180, altitude: 45 }).direction;
-  const below = lightFor({ azimuth: 0, altitude: -20 }).direction;
+  const south: [number, number, number] = [0, -1, 0]; // the wall facing a sun due south
+  const north: [number, number, number] = [0, 1, 0]; // its shade side
+  const east: [number, number, number] = [1, 0, 0]; // the wall the fill light (travelling west) lights
+  const west: [number, number, number] = [-1, 0, 0];
+  const mult = (alt: number, n: [number, number, number]) => faceMultiplier(alt, n, lightFor({ azimuth: 180, altitude: alt }).direction);
 
-  it('keeps every face between 0.60 and 0.85 of the base colour at night, and the faces differ', () => {
-    const m = [up, towardFill, awayFromFill].map((n) => faceMultiplier(-20, n, below));
-    for (const x of m) {
-      expect(x).toBeGreaterThanOrEqual(0.6);
-      expect(x).toBeLessThanOrEqual(0.85);
-    }
-    expect(new Set(m.map((x) => x.toFixed(3))).size).toBe(3);
-    expect(FILL_DIRECTION[0]).toBeLessThan(0);
+  it('a roof is exactly 1.00 of the body colour at every sun altitude, day, twilight and night', () => {
+    for (let alt = -90; alt <= 90; alt += 0.5) expect(Math.abs(mult(alt, up) - 1), `altitude ${alt}`).toBeLessThan(1e-9);
+    expect(MATERIAL.specularColor).toEqual([0, 0, 0]); // nothing is added on top: the colour is the palette's
   });
 
-  it('leaves the daytime look as it was', () => {
-    expect(brightness(45)).toEqual({ ambient: 1, sun: 1.25, fill: 0 });
-    expect(faceMultiplier(45, up, sun45)).toBeCloseTo(0.55 + 0.6 * 1.25 * Math.SQRT1_2, 6);
-    expect(faceMultiplier(45, [0, -1, 0], sun45)).toBeCloseTo(0.55 + 0.6 * 1.25 * Math.SQRT1_2, 6); // wall facing the sun
-    expect(faceMultiplier(45, [0, 1, 0], sun45)).toBeCloseTo(0.55, 6); // shaded wall
+  it('exact multipliers of the roof, the wall facing the sun, the wall facing the fill and the shade wall', () => {
+    // [altitude, roof, wall toward the sun (south), wall toward the fill (east), shade (north)]; below 0 degrees there is no sun
+    const table: [number, number, number, number, number][] = [
+      [-20, 1, 0.66, 0.7866, 0.66],
+      [-6, 1, 0.66, 0.7866, 0.66],
+      [0, 1, 0.66, 0.7866, 0.66],
+      [6, 1, 0.7086, 0.7847, 0.66],
+      [12, 1, 0.7614, 0.7786, 0.66],
+      [45, 1, 0.8088, 0.7312, 0.66],
+    ];
+    for (const [alt, roof, toSun, toFill, shade] of table) {
+      expect(mult(alt, up), `roof at ${alt}`).toBeCloseTo(roof, 4);
+      expect(mult(alt, south), `sun wall at ${alt}`).toBeCloseTo(toSun, 4);
+      expect(mult(alt, east), `fill wall at ${alt}`).toBeCloseTo(toFill, 4);
+      expect(mult(alt, north), `shade wall at ${alt}`).toBeCloseTo(shade, 4);
+    }
+    expect(brightness(0)).toEqual({ ambient: 1.2, sun: 0, fill: expect.closeTo(0.6047, 4) }); // night: the fill alone lifts the roof
+    expect(brightness(45).sun).toBeCloseTo(0.3508, 4);
+    expect(brightness(45).fill).toBeCloseTo(0.34, 4);
+    for (const alt of [6, 12, 45]) expect(mult(alt, south) - mult(alt, north), `alt ${alt}`).toBeGreaterThan(0.04); // the sun's own wall against the shade
+    expect(brightness(67).fill).toBe(0); // high sun carries the roof
   });
 
-  it('is continuous and never negative', () => {
-    for (const edge of [-6, 0, 12]) {
-      const a = brightness(edge - 1e-4);
-      const b = brightness(edge + 1e-4);
-      expect(Math.abs(a.ambient - b.ambient)).toBeLessThan(0.01);
-      expect(Math.abs(a.sun - b.sun)).toBeLessThan(0.01);
-      expect(Math.abs(a.fill - b.fill)).toBeLessThan(0.01);
+  it('every wall stays between 0.60 and 0.90 of the body colour, below the roof, and the walls differ from one another', () => {
+    expect(WALL_FLOOR).toBeGreaterThanOrEqual(0.6);
+    expect(WALL_MAX).toBeLessThanOrEqual(0.9);
+    for (let alt = -90; alt <= 70; alt += 0.5) {
+      for (const az of [0, 45, 90, 135, 180, 225, 270, 315]) {
+        const d = lightFor({ azimuth: az, altitude: alt }).direction;
+        for (let a = 0; a < 360; a += 15) {
+          const n: [number, number, number] = [Math.sin((a * Math.PI) / 180), Math.cos((a * Math.PI) / 180), 0];
+          const m = faceMultiplier(alt, n, d);
+          expect(m, `wall ${a} under sun ${az}/${alt}`).toBeGreaterThanOrEqual(0.6);
+          expect(m, `wall ${a} under sun ${az}/${alt}`).toBeLessThanOrEqual(0.9);
+        }
+      }
+      // the walls are not one flat tone: the brightest and the darkest differ by over 0.1 at any altitude up to 70 degrees
+      const walls = Array.from({ length: 24 }, (_, k) => {
+        const n: [number, number, number] = [Math.sin((k * 15 * Math.PI) / 180), Math.cos((k * 15 * Math.PI) / 180), 0];
+        return mult(alt, n);
+      });
+      expect(Math.max(...walls) - Math.min(...walls), `alt ${alt}`).toBeGreaterThan(0.1);
     }
-    for (let alt = -90; alt <= 90; alt += 0.5) {
+  });
+
+  it('is continuous: roof, walls and the lights themselves move by under 0.01 per 0.1 degree of sun altitude', () => {
+    let prev = [mult(-30, up), mult(-30, south), mult(-30, east), brightness(-30).sun, brightness(-30).fill];
+    for (let alt = -29.9; alt <= 90; alt += 0.1) {
       const b = brightness(alt);
-      expect(Math.min(b.ambient, b.sun, b.fill)).toBeGreaterThanOrEqual(0);
-      for (const n of [up, towardFill, awayFromFill]) expect(faceMultiplier(alt, n, below)).toBeGreaterThanOrEqual(0);
-    }
-    // body brightness steps by under 0.01 per 0.1 degree of sun altitude
-    let prev = faceMultiplier(-30, up, lightFor({ azimuth: 180, altitude: -30 }).direction);
-    for (let alt = -29.9; alt <= 40; alt += 0.1) {
-      const now = faceMultiplier(alt, up, lightFor({ azimuth: 180, altitude: alt }).direction);
-      expect(Math.abs(now - prev)).toBeLessThan(0.01);
+      const now = [mult(alt, up), mult(alt, south), mult(alt, east), b.sun, b.fill];
+      now.forEach((x, i) => expect(Math.abs(x - prev[i]), `quantity ${i} at ${alt}`).toBeLessThan(0.01));
       prev = now;
+      expect(Math.min(b.ambient, b.sun, b.fill)).toBeGreaterThanOrEqual(0);
     }
+    expect(FILL_DIRECTION[0]).toBeLessThan(0);
   });
 });

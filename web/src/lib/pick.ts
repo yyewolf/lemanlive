@@ -2,9 +2,10 @@ import type { Mode, Vehicle } from './live';
 
 /**
  * A pickable spot of a vehicle in screen pixels: the point (x, y), or the segment from (x, y) to (x2, y2) when `x2`
- * and `y2` are set (one stretch of a long train's body). `rank` breaks ties between overlapping vehicles.
+ * and `y2` are set (one stretch of a long train's body). `rank` breaks ties between overlapping vehicles. `reach` is
+ * half the drawn body width in pixels (3D level): the hit radius is never smaller than it.
  */
-export type Candidate = { id: string; x: number; y: number; x2?: number; y2?: number; rank: number };
+export type Candidate = { id: string; x: number; y: number; x2?: number; y2?: number; rank: number; reach?: number };
 
 /** Distance in pixels from (px, py) to the candidate: to its point, or to the nearest point of its segment. */
 export function distanceTo(c: Candidate, px: number, py: number): number {
@@ -30,7 +31,7 @@ export const MODE_RANK: Record<Mode, number> = {
   bus: 6,
 };
 
-/** Candidates within radius; nearest first, within TIE_PX ordered by rank then id. If `last` is in the
+/** Candidates within radius (or their own `reach`, when larger); nearest first, within TIE_PX ordered by rank then id. If `last` is in the
  *  list and the tap is within TIE_PX of `lastTap`, returns the one after `last` (wrapping). null if none. */
 export function pickNearest(
   cands: Candidate[],
@@ -41,7 +42,7 @@ export function pickNearest(
 ): string | null {
   const near = cands
     .map((c) => ({ c, d: distanceTo(c, x, y) }))
-    .filter((e) => e.d <= radius)
+    .filter((e) => e.d <= Math.max(radius, e.c.reach ?? 0))
     .sort((a, b) => a.d - b.d);
   if (!near.length) return null;
   const limit = near[0].d + TIE_PX;

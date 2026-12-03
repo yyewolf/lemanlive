@@ -6,7 +6,7 @@ import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
-import { CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
+import { bodyHalfWidthPx, CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
@@ -82,9 +82,9 @@ function carsOf(scene: CarScene, kind: Kind): Car[] {
   }
   return out;
 }
-const fill = (vs: Vehicle[], selected: string | null = null) => {
+const fill = (vs: Vehicle[]) => {
   const scene = new CarScene();
-  scene.fill(vs, selected);
+  scene.fill(vs);
   return scene;
 };
 
@@ -110,13 +110,14 @@ describe('CarScene', () => {
     expect(cars.map((c) => c.owner)).toEqual(Array(8).fill(0));
   });
 
-  it('sorts cars by kind in one pass, and lightens the selected one', () => {
-    const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), id: 'b', mode: 'bus', rgb: [0, 0, 0] } as Vehicle;
-    const scene = fill([train(north, 500), bus], 'b');
+  it('sorts cars by kind in one pass, every car in its vehicle\'s own colour', () => {
+    const bus = { ...train(north, 500, { cars: 1, carLength: 12, gap: 1 }), id: 'b', mode: 'bus', rgb: [10, 20, 30] } as Vehicle;
+    const scene = fill([train(north, 500), bus]);
     const buses = carsOf(scene, 'bus');
     expect(buses).toHaveLength(1);
     expect(buses[0].owner).toBe(1);
-    expect(buses[0].color).toEqual([64, 64, 64, 255]);
+    expect(buses[0].color).toEqual([10, 20, 30, 255]);
+    for (const c of carsOf(scene, 'railcar')) expect(c.color).toEqual([235, 0, 0, 255]);
     expect(carsOf(scene, 'railcar')).toHaveLength(8);
     expect(scene.buffers.reduce((n, b) => n + b.count, 0)).toBe(9);
   });
@@ -374,6 +375,27 @@ describe('fillCandidates at the models level', () => {
   });
 });
 
+describe('the drawn body width', () => {
+  it('half the drawn width in pixels: at least 3 px up to zoom 16.8, then the real width', () => {
+    // railcar 2.9 m: at zoom 16 boosted to 6 px (the 2x cap is not reached), at 18 true scale
+    expect(bodyHalfWidthPx('rail', 16, 46.4)).toBeCloseTo(3.0, 6); // 2.9 x 1.7041 / 0.82363 / 2
+    expect(bodyHalfWidthPx('rail', 16.4, 46.4)).toBeCloseTo(3.0, 6);
+    expect(bodyHalfWidthPx('rail', 18, 46.4)).toBeCloseTo(2.9 / 2 / 0.20590808, 4); // 7.04 px
+    expect(bodyHalfWidthPx('tram', 16, 46.4)).toBeCloseTo(3, 6); // 6 px across: under the cap
+    expect(bodyHalfWidthPx('boat', 18, 46.4)).toBeCloseTo(9 / 2 / 0.20590808, 4);
+  });
+
+  it('candidates at the models level carry that reach, and none otherwise', () => {
+    const project = (lon: number, lat: number) => ({ x: lon, y: lat });
+    const out: { id: string; reach?: number }[] = [];
+    const reach = (mode: string) => (mode === 'boat' ? 45 : 3);
+    fillCandidates([{ id: 'b', lon: 1, lat: 2, mode: 'boat', alpha: 1 }], project, out as never, true, reach);
+    expect(out[0].reach).toBe(45);
+    fillCandidates([{ id: 'b', lon: 1, lat: 2, mode: 'boat', alpha: 1 }], project, out as never, false);
+    expect(out[0].reach).toBeUndefined();
+  });
+});
+
 describe('picking a long train anywhere on its body (zoom 17)', () => {
   const M = 111195.0802;
   const mpp = metresPerPixel(17, 46); // 0.4148 m per px: two IC car centres are 27.5 m = 66 px apart
@@ -580,14 +602,14 @@ describe('Vehicles.setSun', () => {
     vehicles.setSun(noon, centre.lng, centre.lat);
     const first = [...direction];
     expect(first[2]).toBeLessThan(-0.9); // sun high: light travels down
-    expect(sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(sunLight.intensity).toBeCloseTo(brightness(67.2).sun, 2);
     vehicles.setSun(noon + 20_000, centre.lng, centre.lat); // same minute: untouched even if the light were changed
     sunLight.intensity = 0.123;
     vehicles.setSun(noon + 40_000, centre.lng, centre.lat);
     expect(sunLight.intensity).toBe(0.123);
     vehicles.setSun(noon + 60_000 * 600, centre.lng, centre.lat); // ten hours later: night
     expect(sunLight.intensity).toBe(0);
-    expect(ambientLight.intensity).toBeCloseTo(1.12, 6);
+    expect(ambientLight.intensity).toBeCloseTo(1.2, 6);
     expect(lights.sunLight).toBe(sunLight);
     expect(lights.sunLight.direction).toBe(direction);
     expect(lights.ambientLight).toBe(ambientLight);
@@ -599,14 +621,14 @@ describe('Vehicles.setSun', () => {
     vehicles.setSun(noon, centre.lng, centre.lat); // summer midday, sun above 12 degrees
     const day = brightness(60);
     expect(lights.fillLight.intensity).toBe(0);
-    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.sunLight.intensity).toBeCloseTo(brightness(67.2).sun, 2);
     expect(lights.ambientLight.intensity).toBeCloseTo(day.ambient, 6);
     vehicles.setSun(noon + 60_000 * 600, centre.lng, centre.lat); // deep night, sun below -6
     const night = brightness(-30);
-    expect(night.fill).toBeCloseTo(0.35, 6);
+    expect(night.fill).toBeCloseTo(0.6047, 3);
     expect(lights.fillLight.intensity).toBeCloseTo(night.fill, 6);
     expect(lights.sunLight.intensity).toBe(0);
-    expect(lights.ambientLight.intensity).toBeCloseTo(1.12, 6);
+    expect(lights.ambientLight.intensity).toBeCloseTo(1.2, 6);
   });
 
   it('recomputes within the same minute when the map centre moves by more than a degree', () => {
@@ -618,34 +640,33 @@ describe('Vehicles.setSun', () => {
     expect(lights.sunLight.intensity).toBe(0.123);
     centre.lng += 1;
     vehicles.setSun(noon, centre.lng, centre.lat);
-    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.sunLight.intensity).toBeCloseTo(brightness(67.2).sun, 2);
     lights.sunLight.intensity = 0.123;
     centre.lat -= 1.5;
     vehicles.setSun(noon, centre.lng, centre.lat);
-    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.sunLight.intensity).toBeGreaterThan(0.55);
+    expect(lights.sunLight.intensity).not.toBe(0.123);
   });
 });
 
 describe('selection ring: a constant size on screen', () => {
   it('has a pixel radius per level and mode', () => {
-    // dots: the dot's radius + 4; shapes: half the glyph's length + 4; models: 16 px whatever the train's length
+    // dots: the dot's radius + 4; shapes: half the glyph's length + 4
     expect(ringRadiusPx('dots', 'rail')).toBe(11);
     expect(ringRadiusPx('dots', 'bus')).toBe(7.5);
     expect(ringRadiusPx('shapes', 'rail')).toBe(18);
     expect(ringRadiusPx('shapes', 'tram')).toBe(15);
     expect(ringRadiusPx('shapes', 'bus')).toBe(12);
-    expect(ringRadiusPx('models', 'rail')).toBe(16);
-    expect(ringRadiusPx('models', 'bus')).toBe(16);
   });
 
-  it('is drawn in pixels at every level, never in metres, and a 200 m train does not enlarge it', () => {
+  it('is drawn in pixels at the dots and shapes levels, never in metres', () => {
     vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const M = 111195.0802;
     const long = { ...train([[6, 46], [6, 46 + 1000 / M]], 500), id: 'ic' } as Vehicle;
     const vehicles = new Vehicles(fakeMap() as never);
     vi.unstubAllGlobals();
-    for (const [zoom, px] of [[11, 11], [14, 18], [17, 16]] as const) {
+    for (const [zoom, px] of [[11, 11], [14, 18]] as const) {
       vehicles.update([long], zoom, 'ic');
       const ring = given[given.length - 1].layers.find((l) => l.id === 'selected')!.props as {
         radiusUnits: string;
@@ -657,10 +678,87 @@ describe('selection ring: a constant size on screen', () => {
       expect(ring.getRadius(long)).toBe(px);
       expect(vehicles.ring()).toEqual({ id: 'ic', radiusPx: px, lon: long.lon, lat: long.lat });
     }
-    vehicles.update([long], 17, null);
+    vehicles.update([long], 14, null);
     expect(vehicles.ring()).toBeNull();
   });
 });
+
+describe('selection band at the models level', () => {
+  const M = 111195.0802;
+  const make = () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap({ getCenter: () => ({ lng: 6, lat: 46.4 }) }) as never);
+    vi.unstubAllGlobals();
+    return vehicles;
+  };
+  const long = () => ({ ...train([[6, 46], [6, 46 + 1000 / M]], 500), id: 'ic', lon: 6, lat: 46 + 500 / M }) as Vehicle;
+  const layer = (id: string) => given[given.length - 1].layers.find((l) => l.id === id);
+
+  it('replaces the ring with a ground band under the cars, in ink, as wide as the body plus a 3 px rim each side', () => {
+    const vehicles = make();
+    const t = long();
+    vehicles.update([t], 17, 'ic');
+    expect(layer('selected')).toBeUndefined();
+    expect(vehicles.ring()).toBeNull();
+    const ids = given[given.length - 1].layers.map((l) => l.id);
+    expect(ids.indexOf('outline')).toBe(0); // first: the car meshes are drawn over it
+    expect(ids.indexOf('outline')).toBeLessThan(ids.indexOf('car-railcar-head'));
+    const band = layer('outline')!.props as { widthUnits: string; getWidth: number; getColor: number[]; data: { length: number; attributes: { getPath: { value: Float64Array; size: number } } } };
+    const mpp = metresPerPixel(17, 46.4);
+    expect(band.widthUnits).toBe('meters');
+    expect(band.getWidth).toBeCloseTo(2.9 + 2 * 0.3 * 2.9, 9); // true scale at zoom 17: the rim is 0.3 of the body (2.1126 px), not 3
+    expect(band.getColor.slice(0, 3)).toEqual([240, 243, 247]); // the ink token's fallback
+    expect(vehicles.outlineBand()!.points).toHaveLength(10); // 8 cars: front end, 8 centres, rear end
+    expect(band.data.attributes.getPath.size).toBe(2);
+    const w = vehicles.outlineBand()!.widthPx;
+    expect(w).toBeCloseTo(2.9 / mpp + 2 * 0.3 * (2.9 / mpp), 6);
+    vehicles.update([t], 16.2, 'ic');
+    expect(vehicles.outlineBand()!.widthPx).toBeCloseTo(9.6, 6); // 6 px of body (boosted) plus a rim of 1.8 each side
+    vehicles.update([t], 18, 'ic');
+    expect(vehicles.outlineBand()!.widthPx).toBeCloseTo(2.9 / metresPerPixel(18, 46.4) + 6, 6);
+    expect(layer('outline')).toBeTruthy();
+  });
+
+  it('keeps the selected train\'s colour, and reuses its path array between frames', () => {
+    const vehicles = make();
+    const t = long();
+    vehicles.update([t], 17, null);
+    expect(layer('outline')).toBeUndefined();
+    const plain = Array.from((layer('car-railcar-head')!.props.data as { attributes: { getColor: { value: Uint8Array } } }).attributes.getColor.value.slice(0, 4));
+    vehicles.update([t], 17, 'ic');
+    const sel = Array.from((layer('car-railcar-head')!.props.data as { attributes: { getColor: { value: Uint8Array } } }).attributes.getColor.value.slice(0, 4));
+    expect(sel).toEqual(plain);
+    expect(sel).toEqual([235, 0, 0, 255]);
+    type Data = { attributes: { getPath: { value: Float64Array } }; startIndices: Uint32Array };
+    const first = (layer('outline')!.props as { data: Data }).data;
+    vehicles.update([t], 17, 'ic');
+    const again = (layer('outline')!.props as { data: Data }).data;
+    expect(again).not.toBe(first); // deck re-reads the points of a new data object
+    expect(again.attributes.getPath.value).toBe(first.attributes.getPath.value); // from the same array
+    expect(again.startIndices).toBe(first.startIndices);
+    vehicles.update([t], 14, 'ic'); // back to a ring
+    expect(layer('outline')).toBeUndefined();
+    expect(layer('selected')).toBeTruthy();
+  });
+
+  it('a bus gets a short band, and the selected label clears the band', () => {
+    const vehicles = make();
+    const bus = { ...train([[6, 46], [6, 46 + 1000 / M]], 500, { cars: 1, carLength: 12, gap: 1 }), id: 'b', mode: 'bus', line: '3', lon: 6, lat: 46 + 500 / M } as Vehicle;
+    vehicles.update([bus], 18, 'b');
+    expect(vehicles.outlineBand()!.points).toHaveLength(3);
+    const text = layer('labels')!.props as { getPixelOffset: (v: Vehicle) => [number, number] };
+    const [dx, dy] = text.getPixelOffset(bus);
+    // the bus runs up the screen (north): the label sits beside it, past half the band's width
+    expect(dy).toBe(0);
+    expect(dx).toBeGreaterThan(outlineHalf(bus));
+  });
+});
+
+/** Half the band's width in pixels for a bus at zoom 18 (test helper). */
+function outlineHalf(_: Vehicle): number {
+  return (2.55 / metresPerPixel(18, 46.4) + 6) / 2;
+}
 
 describe('one colour at every level', () => {
   const M = 111195.0802;
