@@ -136,6 +136,7 @@
     // A link's view is where the map starts, before any vehicles are asked for.
     const linked = parseHash(location.hash);
     const map = createMap(container, linked.view ?? undefined);
+    if (new URLSearchParams(location.search).has('timing')) void import('./lib/timing').then((m) => m.attachTiming(map));
     const vehicles = new Vehicles(map);
     // The stops: quiet markers and names under the vehicles, asked for as the view moves (they do not change otherwise).
     const stopLayers = new StopLayers(map);
@@ -632,10 +633,20 @@
 
     let raf = 0;
     let lastDraw = -Infinity;
+    // How long frames take, smoothed: on a slow device (a phone, a browser with its JIT off) updating the vehicles
+    // every frame fills the main thread, and the basemap, which needs it to show each tile it has loaded, crawls. The
+    // vehicles then give way: much while tiles are loading, a little when frames are very long anyway.
+    let lastFrame = 0;
+    let frameMs = 16;
+    const vehiclePeriod = (loading: boolean) => (loading ? (frameMs > 24 ? Math.min(600, frameMs * 4) : 0) : frameMs > 50 ? Math.min(250, frameMs * 1.5) : 0);
     const tick = () => {
       const wall = Date.now();
       const now = frozenMs ?? wall;
-      if (!reduced.matches || wall - lastDraw >= 1000) {
+      if (lastFrame) frameMs += 0.3 * (Math.min(1000, wall - lastFrame) - frameMs);
+      lastFrame = wall;
+      // a followed vehicle carries the camera: it is never held back
+      const due = frozenMs !== null || follow.following() !== null || wall - lastDraw >= vehiclePeriod(!map.areTilesLoaded());
+      if (due && (!reduced.matches || wall - lastDraw >= 1000)) {
         lastDraw = wall;
         vehicles.setSun(debugNowMs ?? live.serverNowMs(now), centre.lng, centre.lat);
         // Live reuses the array it returns; Vehicles.update copies what it keeps

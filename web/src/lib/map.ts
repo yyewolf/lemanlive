@@ -6,6 +6,10 @@ import { MAX_PITCH, MAX_ZOOM, type View } from './hash';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 
 maplibregl.setWorkerUrl(workerUrl);
+// MapLibre decodes tiles in one worker everywhere but Safari, so a view's tiles are decoded one after the other. Where
+// JavaScript is slow (a phone, a browser with its JIT off) that is most of the wait for the map: use the cores there are,
+// leaving one for the page.
+maplibregl.setWorkerCount(Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)));
 // IGN orthophotos arrive through here, so that the white IGN sends where it has no photograph becomes transparent (see keyWhite).
 maplibregl.addProtocol('ign', async (params, abort) => ({ data: await loadIgnTile(params.url, abort.signal) }));
 
