@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,10 +105,19 @@ func (a *API) registerJourneys(api huma.API) {
 }
 
 // destinationStops turns the public id of a destination into the planner's
-// stops. It is the one place to adapt when stop ids change shape (for example
-// to station ids): today it takes a timetable stop id or a Didok number and
-// answers every platform of that station, the named stop first.
-func destinationStops(ix *journey.Index, id string) []int32 {
+// stops. A station id of the stops API (also the id of a stop merged into a
+// rail station) answers every stop of that station, the rail platforms and
+// the stops in front of them, the station's own platforms first: arriving at
+// "Genève, gare Cornavin" is arriving at "Genève". Any other id, a single
+// platform's for one, goes to the planner's own Resolve.
+func destinationStops(ix *journey.Index, st *state, id string) []int32 {
+	// The two indexes follow the store by separate hooks; station members are
+	// stop numbers and only mean something in the snapshot they were built on.
+	if n := len(st.snap.Stops); n > 0 && ix.Stop(0) == &st.snap.Stops[0] {
+		if i, ok := st.stops.ByID(id); ok {
+			return slices.Clone(st.stops.Members(i))
+		}
+	}
 	return ix.Resolve(id)
 }
 
@@ -137,7 +147,7 @@ func (a *API) planJourneys(_ context.Context, in *journeysIn) (*journeysOut, err
 		}
 	}
 	ix := a.jny.Load()
-	dest := destinationStops(ix, in.To)
+	dest := destinationStops(ix, a.st.Load(), in.To)
 	if dest == nil {
 		return nil, huma.Error404NotFound("unknown stop")
 	}
