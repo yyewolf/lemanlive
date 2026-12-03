@@ -332,25 +332,31 @@ describe('fillCandidates at the models level', () => {
   const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
   const project = (lon: number, lat: number) => ({ x: (lon - 6) * 1e6, y: -(lat - 46) * M });
   const ic = (id: string, lon: number) => ({ ...train(north.map(([x, y]) => [x + lon, y] as [number, number]), 500), id, lon, lat: 46 + 500 / M }) as Vehicle;
+  type Cand = { id: string; x: number; y: number; x2?: number; y2?: number; rank: number };
 
-  it('every car of a long train picks the train; shapes level only its midpoint', () => {
+  it('a long train is one body of one segment per car boundary plus its two half-car ends; shapes level only its midpoint', () => {
     const t = ic('ic', 0);
-    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const out: Cand[] = [];
     const n = fillCandidates([t], project, out, true);
-    expect(n).toBe(8);
-    const last = out[7]; // the rear car, about 190 m (and 190 px here) behind the midpoint
-    expect(pickNearest(out.slice(0, n), last.x + 3, last.y, 16)).toBe('ic');
+    expect(n).toBe(9); // front end | 8 car centres | rear end: 9 segments
+    // 8 cars of 26 m, gap 1: car centres 94.5 - 27 i m ahead of the midpoint (500 m); the ends lie half a car beyond
+    expect(out[0].y).toBeCloseTo(-(500 + 94.5 + 13) * 1, 6); // front end, in the 1 px per metre test projection
+    expect(out[0].y2).toBeCloseTo(-(500 + 94.5), 6); // front car centre
+    expect(out[8].y).toBeCloseTo(-(500 + 94.5 - 7 * 27), 6); // rear car centre
+    expect(out[8].y2).toBeCloseTo(-(500 + 94.5 - 7 * 27 - 13), 6); // rear end
+    for (let i = 1; i < n; i++) expect(out[i].y).toBe(out[i - 1].y2); // a continuous polyline
     const m = fillCandidates([t], project, out, false);
     expect(m).toBe(1);
-    expect(pickNearest(out.slice(0, m), last.x + 3, last.y, 16)).toBeNull();
+    expect(out[0].x2).toBeUndefined(); // a point again, though the object was reused
+    expect(pickNearest(out.slice(0, m), out[0].x, out[0].y + 190, 16)).toBeNull();
   });
 
-  it('counts a train once however many cars are near; overlapping trains still cycle between vehicles', () => {
+  it('counts a train once however many segments are near; overlapping trains still cycle between vehicles', () => {
     const a = ic('a', 0);
     const b = ic('b', 0.0000001);
-    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const out: Cand[] = [];
     const n = fillCandidates([a, b], project, out, true);
-    expect(n).toBe(16);
+    expect(n).toBe(18);
     const at = out[2];
     const first = pickNearest(out.slice(0, n), at.x, at.y, 16);
     const second = pickNearest(out.slice(0, n), at.x, at.y, 16, { id: first!, x: at.x, y: at.y });
@@ -360,8 +366,79 @@ describe('fillCandidates at the models level', () => {
   });
 
   it('still skips faded trains', () => {
-    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const out: Cand[] = [];
     expect(fillCandidates([{ ...ic('x', 0), alpha: 0.04 }], project, out, true)).toBe(0);
+    expect(fillCandidates([{ ...ic('x', 0), alpha: 0.05 }], project, out, true)).toBe(9);
+  });
+});
+
+describe('picking a long train anywhere on its body (zoom 17)', () => {
+  const M = 111195.0802;
+  const mpp = metresPerPixel(17, 46); // 0.4148 m per px: two IC car centres are 27.5 m = 66 px apart
+  const KX = M * Math.cos((46 * Math.PI) / 180);
+  const project = (lon: number, lat: number) => ({ x: ((lon - 6) * KX) / mpp, y: (-(lat - 46) * M) / mpp });
+  const dims = dimsFor('rail', 'IC'); // 8 cars of 26.5 m, 1 m gaps: 219 m, front car centre 596.25 m for a midpoint of 500 m
+  const ic = (id: string, east = 0, dimsOf = dims) =>
+    ({ ...train([[6 + east / KX, 46], [6 + east / KX, 46 + 1000 / M]], 500, dimsOf), id, lon: 6 + east / KX, lat: 46 + 500 / M }) as Vehicle;
+  const pick = (vs: Vehicle[], x: number, y: number, radius: number) => {
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const n = fillCandidates(vs, project, out, true);
+    return pickNearest(out.slice(0, n), x, y, radius);
+  };
+  const along = (m: number, eastPx = 0) => {
+    const p = project(6, 46 + m / M);
+    return { x: p.x + eastPx, y: p.y };
+  };
+
+  it('the old rule misses the junction between cars 3 and 4: it is 33 px from both centres', () => {
+    const out: { id: string; x: number; y: number; rank: number }[] = [];
+    const j = along(596.25 - 2 * 27.5 - 13.75);
+    const centre = along(596.25 - 2 * 27.5);
+    expect(Math.hypot(j.x - centre.x, j.y - centre.y)).toBeCloseTo(13.75 / mpp, 6);
+    const pts = [2, 3].map((i) => ({ id: 'ic', ...along(596.25 - i * 27.5), rank: 0 }));
+    expect(pickNearest(pts, j.x, j.y, 28)).toBeNull(); // even the touch radius
+    expect(fillCandidates([ic('ic')], project, out, true)).toBe(9);
+  });
+
+  it('selects the train on the junction between cars 3 and 4; 20 px to the side only for touch', () => {
+    const j = along(596.25 - 2 * 27.5 - 13.75);
+    expect(pick([ic('ic')], j.x, j.y, 16)).toBe('ic');
+    expect(pick([ic('ic')], j.x + 20, j.y, 16)).toBeNull(); // mouse: 16 px
+    expect(pick([ic('ic')], j.x - 20, j.y, 16)).toBeNull();
+    expect(pick([ic('ic')], j.x + 20, j.y, 28)).toBe('ic'); // touch: 28 px
+    expect(pick([ic('ic')], j.x + 28, j.y, 28)).toBe('ic');
+    expect(pick([ic('ic')], j.x + 29, j.y, 28)).toBeNull();
+  });
+
+  it('reaches half a car beyond the end cars, and no further than the radius', () => {
+    const front = along(596.25 + 13.25); // the front end of the body
+    const ahead = along(596.25 + 13.25 + 15 * mpp); // 15 px past it
+    expect(pick([ic('ic')], front.x, front.y, 16)).toBe('ic');
+    expect(pick([ic('ic')], ahead.x, ahead.y, 16)).toBe('ic');
+    const far = along(596.25 + 13.25 + 17 * mpp);
+    expect(pick([ic('ic')], far.x, far.y, 16)).toBeNull();
+    const rear = along(596.25 - 7 * 27.5 - 13.25 - 15 * mpp);
+    expect(pick([ic('ic')], rear.x, rear.y, 16)).toBe('ic');
+  });
+
+  it('two parallel trains 12 px apart: the nearer body wins', () => {
+    const a = ic('a');
+    const b = ic('b', 12 * mpp);
+    const j = along(596.25 - 2 * 27.5 - 13.75);
+    expect(pick([a, b], j.x + 3, j.y, 16)).toBe('a'); // 3 px from a, 9 px from b
+    expect(pick([a, b], j.x + 9, j.y, 16)).toBe('b');
+    expect(pick([b, a], j.x + 9, j.y, 16)).toBe('b'); // not the order of the list
+  });
+
+  it('single-car vehicles stay points: only their own spot picks them', () => {
+    const bus = { id: 'bus', mode: 'bus', alpha: 1, lon: 6, lat: 46.004, dims: dimsFor('bus', ''), geom: makePath([[6, 46], [6, 46.01]]), drawDist: 400 } as Vehicle;
+    const out: { id: string; x: number; y: number; x2?: number; rank: number }[] = [];
+    expect(fillCandidates([bus], project, out, true)).toBe(1);
+    expect(out[0].x2).toBeUndefined();
+    const p = project(6, 46.004);
+    expect(pickNearest(out.slice(0, 1), p.x + 16, p.y, 16)).toBe('bus');
+    expect(pickNearest(out.slice(0, 1), p.x + 17, p.y, 16)).toBeNull();
+    expect(pickNearest(out.slice(0, 1), p.x, p.y + 6 / mpp * 2, 16)).toBeNull(); // not along its 12 m length
   });
 });
 

@@ -5,7 +5,7 @@ import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
-import { chordBearing, type Pose } from './path';
+import { chordBearing, type PathGeom, type Pose } from './path';
 import { carDistances, carLengthOn, carScale } from './chain';
 import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
 import { lighten, radiusFor } from './palette';
@@ -385,10 +385,19 @@ type PickVehicle = Pick<Vehicle, 'id' | 'lon' | 'lat' | 'mode' | 'alpha'> &
 const carDist = { d: new Float64Array(16) };
 const carPose: Pose = { lon: 0, lat: 0, bearing: 0 };
 
+/** The screen point `dist` metres along the geometry (clamped to its ends). */
+function pointAlong(geom: PathGeom, dist: number, project: (lon: number, lat: number) => { x: number; y: number }) {
+  geom.poseAt(dist, carPose);
+  return project(carPose.lon, carPose.lat);
+}
+
 /**
- * Pickable vehicles as screen points, written into `out` (objects reused). Faded-out vehicles are skipped. Returns the count.
- * With `cars` (the models level) every car centre is a candidate, so any car of a train picks the train; `pickNearest`
- * counts a vehicle once however many of its cars are near.
+ * Pickable vehicles as screen candidates, written into `out` (objects reused). Faded-out vehicles are skipped. Returns the count.
+ * A vehicle is one point (its drawn position), except at the models level (`cars`) for one of several cars: then its
+ * body is the polyline from the front end (half a car ahead of the first car centre) through every car centre to the
+ * rear end (half a car behind the last), one segment candidate per stretch, so a click anywhere on the train, between
+ * its cars too, is at the distance to the body's centreline. `pickNearest` counts a vehicle once however many of its
+ * stretches are near.
  */
 export function fillCandidates(
   vs: PickVehicle[],
@@ -397,16 +406,17 @@ export function fillCandidates(
   cars = false,
 ): number {
   let n = 0;
-  const put = (id: string, lon: number, lat: number, rank: number) => {
-    const p = project(lon, lat);
+  const put = (id: string, rank: number, x: number, y: number, x2?: number, y2?: number) => {
     const c = out[n];
     if (c) {
       c.id = id;
-      c.x = p.x;
-      c.y = p.y;
+      c.x = x;
+      c.y = y;
+      c.x2 = x2;
+      c.y2 = y2;
       c.rank = rank;
     } else {
-      out[n] = { id, x: p.x, y: p.y, rank };
+      out[n] = { id, x, y, x2, y2, rank };
     }
     n++;
   };
@@ -416,12 +426,20 @@ export function fillCandidates(
     if (cars && v.dims && v.geom && v.dims.cars > 1) {
       if (carDist.d.length < v.dims.cars) carDist.d = new Float64Array(v.dims.cars);
       const k = carDistances(v.drawDist ?? 0, v.geom.length, v.dims, carDist.d);
-      for (let i = 0; i < k; i++) {
-        v.geom.poseAt(carDist.d[i], carPose);
-        put(v.id, carPose.lon, carPose.lat, rank);
+      const half = carLengthOn(v.geom.length, v.dims) / 2;
+      // the body from the front end to the rear end, as k + 1 stretches between k + 2 points along the path
+      const first = pointAlong(v.geom, carDist.d[0] + half, project);
+      let px = first.x;
+      let py = first.y;
+      for (let i = 0; i <= k; i++) {
+        const next = pointAlong(v.geom, i < k ? carDist.d[i] : carDist.d[k - 1] - half, project);
+        put(v.id, rank, px, py, next.x, next.y);
+        px = next.x;
+        py = next.y;
       }
     } else {
-      put(v.id, v.lon, v.lat, rank);
+      const p = project(v.lon, v.lat);
+      put(v.id, rank, p.x, p.y);
     }
   }
   return n;
