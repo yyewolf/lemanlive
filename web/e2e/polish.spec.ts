@@ -284,3 +284,50 @@ test('labels keep their size on a pitched map: near the bottom the same as near 
   expect(Math.max(...ws) - Math.min(...ws), JSON.stringify(sizes)).toBeLessThanOrEqual(1);
   expect(Math.max(...hs) - Math.min(...hs), JSON.stringify(sizes)).toBeLessThanOrEqual(1);
 });
+
+test('mobile stop list: mid-route, the first row is the next stop, earlier stops are folded, scrolling stays in the panel', async ({ page }) => {
+  // the fixture trip, given eight stops ten minutes apart that put the fake clock (08:10) between the fifth and the sixth
+  await page.route('**/api/trips/*', async (route) => {
+    const res = await route.fetch();
+    const d = await res.json();
+    const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'];
+    d.stops = names.map((_, k) => {
+      const t = 7 * 3600 + 25 * 60 + k * 600;
+      return [t, t, k * 1000];
+    });
+    d.stopList = names.map((name) => ({ name }));
+    d.delays = null;
+    await route.fulfill({ response: res, json: d });
+  });
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, 14] as const);
+  await page.evaluate(() => (window as any).__lemanlive.freeze(true));
+  await settled(page);
+  const p = await page.evaluate((i) => (window as any).__lemanlive.screenPoint(i), id);
+  await page.mouse.click(p.x, p.y);
+  const panel = page.getByRole('region').filter({ has: page.getByRole('button', { name: 'Follow' }) });
+  await expect(panel.getByRole('listitem')).toHaveCount(3); // Foxtrot, Golf, Hotel
+  const rows = panel.getByRole('listitem');
+  await expect(rows.first()).toContainText('Foxtrot');
+  await expect(rows.first()).toHaveClass(/next/);
+  // the control that unfolds the earlier stops sits above the first row
+  const control = panel.getByRole('button', { name: 'Show earlier stops' });
+  expect((await control.boundingBox())!.y).toBeLessThan((await rows.first().boundingBox())!.y);
+  await shot(page, 'fix-panel-mobile-fixture.png');
+
+  await control.click();
+  await expect(rows).toHaveCount(8);
+  const camera = () => page.evaluate((i) => (window as any).__lemanlive.screenPoint(i) as { x: number; y: number }, id);
+  const before = await camera();
+  const body = panel.locator('.body');
+  const box = (await body.boundingBox())!;
+  await page.mouse.move(box.x + 100, box.y + 100);
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => body.evaluate((e) => e.scrollTop)).toBeGreaterThan(0);
+  const after = await camera();
+  expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(0.5); // the map did not move
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

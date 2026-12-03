@@ -98,12 +98,13 @@
         selectedId = s.id;
         detail = s.detail;
         detailState = s.phase;
+        if (s.phase === 'ready') nowSec = serverSec(); // the panel's next stop follows the server's clock, not a stale reading
         if (s.id !== null && s.id === restoring) onRestored(s);
       },
       refreshMs: DETAIL_REFRESH_MS,
     });
     const serverSec = () => live.serverNowMs(Date.now()) / 1000;
-    const clockTimer = setInterval(() => (nowSec = serverSec()), 5000);
+    const clockTimer = setInterval(() => (nowSec = serverSec()), 1000); // also catches the server clock offset arriving after the panel opened
     nowSec = serverSec();
     let lastTap: { id: string; x: number; y: number } | undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
