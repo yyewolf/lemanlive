@@ -41,7 +41,7 @@ func (a *API) feedStatuses(now time.Time) []FeedStatus {
 	for _, f := range st.snap.Feeds {
 		fs := FeedStatus{
 			ID: f.ID, Name: f.Name, Attribution: f.Attribution, Version: f.Version,
-			Built: st.snap.Built, Trips: f.Trips, Skipped: f.Skipped, Error: sanitizeError(errMsg),
+			Built: st.snap.Built, Trips: f.Trips, Skipped: f.Skipped, Geometry: f.Geometry, Error: sanitizeError(errMsg),
 			Realtime: "off",
 		}
 		if lastOK, enabled := a.delays.FeedStatus(f.ID); enabled {

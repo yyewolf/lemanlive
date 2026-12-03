@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pickNearest } from './pick';
+import { distanceTo, pickNearest } from './pick';
 
 describe('pickNearest', () => {
   it('cycles overlapping candidates', () => {
@@ -70,5 +70,49 @@ describe('pickNearest with several points per vehicle', () => {
     expect(pickNearest(c, 100, 100, 16)).toBe('a');
     expect(pickNearest(c, 100, 100, 16, { id: 'a', x: 100, y: 100 })).toBe('b');
     expect(pickNearest(c, 100, 100, 16, { id: 'b', x: 100, y: 100 })).toBe('a');
+  });
+});
+
+describe('segment candidates (the body of a train)', () => {
+  const body = (id: string, y: number, rank = 0) => ({ id, x: 0, y, x2: 100, y2: y, rank });
+
+  it('measures the distance to the nearest point of the segment', () => {
+    const c = body('a', 0);
+    expect(distanceTo(c, 50, 10)).toBe(10); // beside it
+    expect(distanceTo(c, 50, 0)).toBe(0); // on it
+    expect(distanceTo(c, -6, 8)).toBe(10); // beyond the start: to the end point
+    expect(distanceTo(c, 103, 4)).toBe(5); // beyond the other end
+    expect(distanceTo({ id: 'p', x: 3, y: 4, rank: 0 }, 0, 0)).toBe(5); // a point candidate
+    expect(distanceTo({ id: 'z', x: 3, y: 4, x2: 3, y2: 4, rank: 0 }, 0, 0)).toBe(5); // a zero-length segment
+    expect(distanceTo({ id: 'd', x: 0, y: 0, x2: 30, y2: 40, rank: 0 }, 40, 30)).toBeCloseTo(14, 9); // (40,30) projects to (28.8,38.4) on the 3-4-5 line
+  });
+
+  it('picks anywhere along the body, not only near its ends', () => {
+    const c = [body('a', 0)];
+    expect(pickNearest(c, 50, 0, 16)).toBe('a'); // 50 px from either end
+    expect(pickNearest(c, 50, 16, 16)).toBe('a');
+    expect(pickNearest(c, 50, 17, 16)).toBeNull();
+    expect(pickNearest(c, 50, 17, 28)).toBe('a'); // touch
+    expect(pickNearest(c, 50, 28, 28)).toBe('a');
+    expect(pickNearest(c, 50, 28.5, 28)).toBeNull();
+  });
+
+  it('two parallel bodies 12 px apart: the nearer wins', () => {
+    const c = [body('a', 0), body('b', 12)];
+    expect(pickNearest(c, 50, 3, 16)).toBe('a'); // 3 and 9 px
+    expect(pickNearest(c, 50, 9, 16)).toBe('b'); // 9 and 3 px
+    expect(pickNearest(c, 50, 6, 16, undefined)).toBe('a'); // within the 4 px tie, equal rank: the id
+  });
+
+  it('a body counts once however many of its segments are near, and cycles with a neighbour', () => {
+    const c = [
+      { id: 'a', x: 0, y: 0, x2: 50, y2: 0, rank: 0 },
+      { id: 'a', x: 50, y: 0, x2: 100, y2: 0, rank: 0 },
+      body('b', 5),
+    ];
+    const tap = { id: 'a', x: 50, y: 0 };
+    expect(pickNearest(c, 50, 0, 16)).toBe('a');
+    expect(pickNearest(c, 50, 0, 16, tap)).toBe('b');
+    expect(pickNearest(c, 50, 0, 16, { id: 'b', x: 50, y: 0 })).toBe('a');
   });
 });

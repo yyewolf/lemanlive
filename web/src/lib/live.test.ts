@@ -35,11 +35,12 @@ function trip(over: Partial<TripDTO> = {}): TripDTO {
 class FakeTransport implements Transport {
   now = T0 + 100;
   trips: TripDTO[] = [trip()];
+  paths: string[] | undefined;
   fetches: { box: Box; zoom: number }[] = [];
   streams: { box: Box; zoom: number; handlers: StreamHandlers; closed: boolean }[] = [];
   fetchTrips = vi.fn(async (box: Box, zoom: number): Promise<TripsResponse> => {
     this.fetches.push({ box, zoom });
-    return { now: this.now, trips: this.trips };
+    return { now: this.now, trips: this.trips, paths: this.paths };
   });
   openStream = (box: Box, zoom: number, handlers: StreamHandlers) => {
     const s = { box, zoom, handlers, closed: false };
@@ -95,6 +96,56 @@ describe('Live and Labels', () => {
   });
 });
 
+describe('Live with a shared path table', () => {
+  const OTHER = '_m~xG_lfd@_pR?'; // north from the same start
+  const byRef = (id: string, pathRef: number, over: Partial<TripDTO> = {}) => trip({ id, path: undefined, pathRef, ...over });
+
+  it('a pathRef trip is placed exactly like the same trip with an inline path', async () => {
+    tr.paths = [OTHER, PATH];
+    tr.trips = [trip({ id: 'inline', pathRef: 0 }), byRef('ref', 1)];
+    await start();
+    for (const sec of [-50, 0, 50, 100, 199, 250, 399, 500]) {
+      const vs = live.vehicles(T0 * 1000 + sec * 1000 + 100_000);
+      const inline = vs.find((v) => v.id === 'inline');
+      const ref = vs.find((v) => v.id === 'ref');
+      expect(inline === undefined, `at ${sec}`).toBe(ref === undefined);
+      if (!inline || !ref) continue;
+      expect(ref.lon).toBe(inline.lon);
+      expect(ref.lat).toBe(inline.lat);
+      expect(ref.bearing).toBe(inline.bearing);
+      expect(ref.drawDist).toBe(inline.drawDist);
+    }
+  });
+
+  it('trips sharing a path share the geometry object, others do not', async () => {
+    tr.paths = [PATH, OTHER];
+    tr.trips = [byRef('a', 0), byRef('b', 0, { t0: T0 + 60 }), byRef('c', 1)];
+    await start();
+    const g = (id: string) => live.vehicles(Date.now()).find((v) => v.id === id)!.geom;
+    expect(g('b')).toBe(g('a'));
+    expect(g('c')).not.toBe(g('a'));
+    expect(g('c').length).toBeGreaterThan(0);
+  });
+
+  it('keeps per-trip state apart on a shared geometry: two times, two positions', async () => {
+    tr.paths = [PATH];
+    tr.trips = [byRef('a', 0), byRef('b', 0, { t0: T0 + 100 })];
+    await start();
+    const vs = live.vehicles(Date.now()); // trip time 100 s for a, 0 s for b
+    const a = vs.find((v) => v.id === 'a')!;
+    const b = vs.find((v) => v.id === 'b')!;
+    expect(a.geom).toBe(b.geom);
+    expect(a.lon).toBeGreaterThan(b.lon);
+  });
+
+  it('a stream trip event keeps its inline path', async () => {
+    await start();
+    tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:s', pathRef: 0 }) });
+    const v = live.vehicles(Date.now()).find((x) => x.id === 'ch:20261202:s')!;
+    expect(v.geom.length).toBeGreaterThan(7000);
+  });
+});
+
 describe('Live', () => {
   it('reuses its result: the same array and the same Vehicle objects on consecutive frames', async () => {
     tr.trips = [trip(), trip({ id: 'ch:20261202:b' })];
@@ -127,7 +178,7 @@ describe('Live', () => {
     expect(vs[0].lon).toBeCloseTo(want.lon, 9);
     expect(vs[0].lat).toBeCloseTo(want.lat, 9);
     expect(vs[0].bearing).toBeCloseTo(want.bearing, 6);
-    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, color: '#ff8c42' });
+    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, rgb: [245, 0, 0] });
   });
 
   it('drawDist is the same for a trip at its terminus whatever the zoom', async () => {
@@ -325,7 +376,7 @@ describe('Live', () => {
     tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:b', mode: 'bus', category: 'B' }) });
     const vs = live.vehicles(Date.now());
     expect(vs.map((v) => v.id).sort()).toEqual(['ch:20261202:a', 'ch:20261202:b']);
-    expect(vs.find((v) => v.id.endsWith(':b'))!.color).toBe('#4cc9f0');
+    expect(vs.find((v) => v.id.endsWith(':b'))!.rgb).toEqual([128, 216, 240]);
   });
 
   it('removes a cancelled trip and never draws one fetched as cancelled', async () => {

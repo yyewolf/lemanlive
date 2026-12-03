@@ -150,6 +150,9 @@ export interface components {
             /** Format: date-time */
             built: string;
             error: string;
+            geometry?: {
+                [key: string]: number;
+            };
             id: string;
             name: string;
             realtime: string;
@@ -192,7 +195,9 @@ export interface components {
             line: string;
             mode: string;
             operator: string;
-            path: string;
+            path?: string;
+            /** Format: int64 */
+            pathRef: number;
             stops: (number[] | null)[] | null;
             /** Format: int64 */
             t0: number;
@@ -207,7 +212,9 @@ export interface components {
             line: string;
             mode: string;
             operator: string;
-            path: string;
+            path?: string;
+            /** Format: int64 */
+            pathRef: number;
             position?: number[];
             positionNote: string;
             stopList: components["schemas"]["StopDetail"][] | null;
@@ -221,6 +228,7 @@ export interface components {
         TripsResponse: {
             /** Format: double */
             now: number;
+            paths: string[] | null;
             trips: components["schemas"]["TripDTO"][] | null;
         };
     };

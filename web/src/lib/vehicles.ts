@@ -1,15 +1,17 @@
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import { AmbientLight, DirectionalLight, LightingEffect } from '@deck.gl/core';
+import { AmbientLight, DirectionalLight, LayerExtension, LightingEffect } from '@deck.gl/core';
 import { IconLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
-import { chordBearing, type Pose } from './path';
-import { carDistances, carLengthOn, carScale, trainLength } from './chain';
+import { chordBearing, type PathGeom, type Pose } from './path';
+import { carDistances, carLengthOn, carScale } from './chain';
 import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
-import { lighten, parseHex, radiusFor } from './palette';
+import { lighten, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
+import { Declutter } from './declutter';
+import { ScreenProjector } from './screen';
 import { offset } from './geo';
 import { FILL_DIRECTION, lightFor, MATERIAL, sunPosition } from './sun';
 
@@ -18,16 +20,88 @@ const GLOW_ALPHA = 0.18 * 255;
 const CORE_ALPHA = 0.95 * 255;
 const BUS_LABEL_ZOOM = 13;
 const LABEL_OFFSET = 14; // px above the shape's centre
+const LABEL_FONT = "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif";
+const LABEL_PAD_X = 3; // px, the chip's horizontal padding (backgroundPadding)
+const LABEL_BOX_H = 18; // px: the chip, 12 px text with 1 px padding, plus a margin
+const LABEL_RISE = LABEL_OFFSET + 4; // px from the vehicle to the middle of its label
+const SELECTED_LABEL_RISE = 28; // px: the selected vehicle's label clears its ring (16 px at models level)
+
+/** The width of a label chip in px for a text: measured once per text on a canvas, else about 7.2 px per character. */
+const widthCache = new Map<string, number>();
+let measure: CanvasRenderingContext2D | null | undefined;
+/** Rises when the cache is cleared, so Vehicles measures its labels again. */
+let widthEpoch = 0;
+/** Forgets the measured widths: those taken with the fallback font are wrong once the real font has loaded. */
+export function forgetLabelWidths(): void {
+  widthCache.clear();
+  widthEpoch++;
+}
+/** Back to a fresh canvas and fonts listener (tests). */
+export function resetLabelMeasure(): void {
+  measure = undefined;
+  forgetLabelWidths();
+}
+function labelWidth(text: string): number {
+  let w = widthCache.get(text);
+  if (w === undefined) {
+    if (measure === undefined) {
+      measure = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+      if (measure) measure.font = `600 12px ${LABEL_FONT}`;
+      const fonts = typeof document === 'undefined' ? undefined : document.fonts;
+      fonts?.addEventListener?.('loadingdone', forgetLabelWidths);
+      fonts?.ready?.then(forgetLabelWidths);
+    }
+    w = (measure ? measure.measureText(text).width : text.length * 7.2) + 2 * LABEL_PAD_X;
+    widthCache.set(text, w);
+  }
+  return w;
+}
+
+/** Priority of a label: selected first, then rail, tram and metro, bus, the rest. */
+const LABEL_RANK: Record<Mode, number> = { rail: 0, tram: 1, metro: 1, bus: 2, boat: 3, funicular: 3, cablecar: 3 };
+
+/** The GLSL injected by `ConstantPixelSize` (exported for the test that checks the installed deck still has its hooks). */
+export const CONSTANT_PIXEL_INJECT = {
+  'vs:DECKGL_FILTER_SIZE':
+    'size.xy *= project_position_to_clipspace(geometry.worldPosition, vec3(0.0), vec3(0.0)).w / project.focalDistance;',
+};
+
+/**
+ * Keeps the pixel size of text, circles and flat glyphs constant on a pitched map. deck scales every pixel offset by
+ * focalDistance / w, where w is the clip-space depth of the anchor point: 1 at the centre of the view, so nearer points
+ * came out larger and farther ones smaller. The offsets are scaled back by w / focalDistance. Both branches of the
+ * vertex shaders (billboard: clip-space offset; flat: common-space offset) call DECKGL_FILTER_SIZE with the offset
+ * and apply the perspective afterwards, but in opposite order relative to DECKGL_FILTER_GL_POSITION, so w is computed
+ * inside the one hook used, from the anchor, and never taken from another hook.
+ *
+ * The hook is a function defined above the shader's attributes, so it reads the anchor from `geometry.worldPosition`,
+ * which every one of these shaders sets first thing in main().
+ *
+ * Written against deck.gl 9.4.2 (GLSL, WebGL) for ScatterplotLayer, IconLayer, TextLayer. It breaks, silently, if a
+ * later deck renames DECKGL_FILTER_SIZE, `geometry.worldPosition` or `project_position_to_clipspace`, uses WGSL (WebGPU) shaders, or stops passing the offset through that hook;
+ * vehicles.test.ts reads the installed shader sources and fails when the names are gone.
+ */
+export class ConstantPixelSize extends LayerExtension {
+  static override extensionName = 'ConstantPixelSize';
+  override getShaders() {
+    return { inject: CONSTANT_PIXEL_INJECT };
+  }
+}
+const CONSTANT_PIXELS = [new ConstantPixelSize()];
 
 /** Shape length in pixels by mode. */
 const LENGTH: Record<Mode, number> = { rail: 28, tram: 22, boat: 24, bus: 16, metro: 16, funicular: 16, cablecar: 16 };
 const lengthFor = (mode: Mode) => LENGTH[mode] ?? LENGTH.bus;
 
-const rgbCache = new Map<string, [number, number, number]>();
-function rgb(hex: string): [number, number, number] {
-  let c = rgbCache.get(hex);
-  if (!c) rgbCache.set(hex, (c = parseHex(hex)));
-  return c;
+/** Selection ring radius in pixels at the models level: it marks the vehicle's midpoint and does not grow with the train
+ *  (a 200 m train at zoom 17 is 500 px long). */
+export const RING_MODELS_PX = 16;
+const RING_GAP_PX = 4; // the stroke's inner edge then clears the glyph by 3 px
+
+/** The selection ring's radius in screen pixels: just outside the dot or the whole glyph, a fixed size at models level. */
+export function ringRadiusPx(level: Level, mode: Mode): number {
+  if (level === 'models') return RING_MODELS_PX;
+  return (level === 'dots' ? radiusFor(mode) : lengthFor(mode) / 2) + RING_GAP_PX;
 }
 
 /** A design token resolved once to RGB through a canvas. */
@@ -99,7 +173,7 @@ export class VehicleBuffers {
     this.ids.length = vs.length;
     for (let i = 0; i < vs.length; i++) {
       const v = vs[i];
-      const c = rgb(v.color);
+      const c = v.rgb;
       this.ids[i] = v.id;
       this.positions[i * 3] = v.lon;
       this.positions[i * 3 + 1] = v.lat;
@@ -196,7 +270,7 @@ export class CarScene {
       if (this.dist.length < dims.cars) this.dist = new Float64Array(dims.cars);
       const cars = carDistances(v.drawDist, v.geom.length, dims, this.dist);
       const length = carLengthOn(v.geom.length, dims);
-      let c = rgb(v.body);
+      let c = v.rgb;
       if (v.id === selected) c = lighten(c, SELECTED_LIGHTEN);
       const alpha = Math.round(v.alpha * 255);
       for (let i = 0; i < cars; i++) {
@@ -336,10 +410,19 @@ type PickVehicle = Pick<Vehicle, 'id' | 'lon' | 'lat' | 'mode' | 'alpha'> &
 const carDist = { d: new Float64Array(16) };
 const carPose: Pose = { lon: 0, lat: 0, bearing: 0 };
 
+/** The screen point `dist` metres along the geometry (clamped to its ends). */
+function pointAlong(geom: PathGeom, dist: number, project: (lon: number, lat: number) => { x: number; y: number }) {
+  geom.poseAt(dist, carPose);
+  return project(carPose.lon, carPose.lat);
+}
+
 /**
- * Pickable vehicles as screen points, written into `out` (objects reused). Faded-out vehicles are skipped. Returns the count.
- * With `cars` (the models level) every car centre is a candidate, so any car of a train picks the train; `pickNearest`
- * counts a vehicle once however many of its cars are near.
+ * Pickable vehicles as screen candidates, written into `out` (objects reused). Faded-out vehicles are skipped. Returns the count.
+ * A vehicle is one point (its drawn position), except at the models level (`cars`) for one of several cars: then its
+ * body is the polyline from the front end (half a car ahead of the first car centre) through every car centre to the
+ * rear end (half a car behind the last), one segment candidate per stretch, so a click anywhere on the train, between
+ * its cars too, is at the distance to the body's centreline. `pickNearest` counts a vehicle once however many of its
+ * stretches are near.
  */
 export function fillCandidates(
   vs: PickVehicle[],
@@ -348,16 +431,17 @@ export function fillCandidates(
   cars = false,
 ): number {
   let n = 0;
-  const put = (id: string, lon: number, lat: number, rank: number) => {
-    const p = project(lon, lat);
+  const put = (id: string, rank: number, x: number, y: number, x2?: number, y2?: number) => {
     const c = out[n];
     if (c) {
       c.id = id;
-      c.x = p.x;
-      c.y = p.y;
+      c.x = x;
+      c.y = y;
+      c.x2 = x2;
+      c.y2 = y2;
       c.rank = rank;
     } else {
-      out[n] = { id, x: p.x, y: p.y, rank };
+      out[n] = { id, x, y, x2, y2, rank };
     }
     n++;
   };
@@ -367,12 +451,20 @@ export function fillCandidates(
     if (cars && v.dims && v.geom && v.dims.cars > 1) {
       if (carDist.d.length < v.dims.cars) carDist.d = new Float64Array(v.dims.cars);
       const k = carDistances(v.drawDist ?? 0, v.geom.length, v.dims, carDist.d);
-      for (let i = 0; i < k; i++) {
-        v.geom.poseAt(carDist.d[i], carPose);
-        put(v.id, carPose.lon, carPose.lat, rank);
+      const half = carLengthOn(v.geom.length, v.dims) / 2;
+      // the body from the front end to the rear end, as k + 1 stretches between k + 2 points along the path
+      const first = pointAlong(v.geom, carDist.d[0] + half, project);
+      let px = first.x;
+      let py = first.y;
+      for (let i = 0; i <= k; i++) {
+        const next = pointAlong(v.geom, i < k ? carDist.d[i] : carDist.d[k - 1] - half, project);
+        put(v.id, rank, px, py, next.x, next.y);
+        px = next.x;
+        py = next.y;
       }
     } else {
-      put(v.id, v.lon, v.lat, rank);
+      const p = project(v.lon, v.lat);
+      put(v.id, rank, p.x, p.y);
     }
   }
   return n;
@@ -433,6 +525,14 @@ export class Vehicles {
   private current: Vehicle[] = this.lists[0];
   private mpp = 1; // metres per pixel at the map centre, shapes level
   private labels = new Labels();
+  private declutter = new Declutter();
+  private projector = new ScreenProjector();
+  private labelWidths = new Float32Array(0);
+  private widthsFor = -1; // the Labels version the widths were measured for
+  private widthsEpoch = -1; // and the font epoch
+  private labelRise = [0, -LABEL_RISE] as [number, number];
+  private selectedRise = [0, -SELECTED_LABEL_RISE] as [number, number];
+  private selectedLabel: string | null = null;
   private atlas = drawAtlas();
   private ink: [number, number, number] = tokenColor('--color-ink', [240, 243, 247]);
   private paper: [number, number, number] = tokenColor('--color-paper', [27, 30, 36]);
@@ -519,12 +619,13 @@ export class Vehicles {
       id: 'selected',
       data: this.ringData,
       pickable: false,
-      radiusUnits: models ? 'meters' : 'pixels',
-      radiusMinPixels: models ? 14 : 0,
+      radiusUnits: 'pixels',
+      radiusMinPixels: 0,
       billboard: true,
       parameters: { depthCompare: 'always' as const },
       filled: false,
       stroked: true,
+      extensions: CONSTANT_PIXELS,
       lineWidthUnits: 'pixels',
       getLineWidth: 2,
       getPosition: this.positionOf,
@@ -539,6 +640,8 @@ export class Vehicles {
     }
 
     this.labels.update(vs, zoom);
+    this.selectedLabel = selected;
+    this.placeLabels(zoom);
     if (this.lvl === 'shapes' || this.night) this.mpp = metresPerPixel(zoom, this.map.getCenter().lat);
     this.setLayers([
         ...(this.lvl === 'models' ? this.meshLayers(vs, frame, selected, zoom) : [this.shapeLayer(vs, frame)]),
@@ -552,33 +655,85 @@ export class Vehicles {
           getText: (v) => v.line,
           getSize: 12,
           sizeUnits: 'pixels',
-          fontFamily: "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif",
+          fontFamily: LABEL_FONT,
           fontWeight: 600,
           // the atlas takes every character the labels use ("Zürich", "É"); recomputed only when the labels change
           characterSet: 'auto',
-          getColor: (v: Vehicle, { target }: { target: Target }) => {
+          extensions: CONSTANT_PIXELS,
+          getColor: (v: Vehicle, { target, index }: { target: Target; index: number }) => {
             target[0] = this.ink[0];
             target[1] = this.ink[1];
             target[2] = this.ink[2];
-            target[3] = 255 * v.alpha;
+            target[3] = this.declutter.shown[index] ? 255 * v.alpha : 0; // thinned labels are drawn clear
             return target as unknown as Uint8ClampedArray;
           },
           background: true,
-          getBackgroundColor: (v: Vehicle, { target }: { target: Target }) => {
+          getBackgroundColor: (v: Vehicle, { target, index }: { target: Target; index: number }) => {
             target[0] = this.paper[0];
             target[1] = this.paper[1];
             target[2] = this.paper[2];
-            target[3] = 230 * v.alpha;
+            target[3] = this.declutter.shown[index] ? 230 * v.alpha : 0;
             return target as unknown as Uint8ClampedArray;
           },
-          backgroundPadding: [3, 1],
-          getPixelOffset: [0, -LABEL_OFFSET - 4],
+          backgroundPadding: [LABEL_PAD_X, 1],
+          getPixelOffset: (v: Vehicle) => (v.id === this.selectedLabel ? this.selectedRise : this.labelRise),
           getTextAnchor: 'middle',
           getAlignmentBaseline: 'center',
-          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame },
+          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: selected },
         }),
         ring,
     ]);
+  }
+
+  /** Decides which labels are drawn: projects each to the screen and thins the overlapping ones (see Declutter). */
+  private placeLabels(zoom: number): void {
+    const data = this.labels.data;
+    const n = data.length;
+    const d = this.declutter;
+    d.reserve(n);
+    d.n = n;
+    if (this.widthsFor !== this.labels.version || this.widthsEpoch !== widthEpoch) {
+      this.widthsFor = this.labels.version;
+      this.widthsEpoch = widthEpoch;
+      if (this.labelWidths.length < n) this.labelWidths = new Float32Array(Math.max(64, 2 * n));
+      for (let i = 0; i < n; i++) this.labelWidths[i] = labelWidth(data[i].line);
+    }
+    const map = this.map;
+    const centre = map.getCenter();
+    const canvas = map.getCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    this.projector.setView(centre.lng, centre.lat, zoom, map.getBearing(), map.getPitch(), w, h);
+    const sel = this.selectedLabel;
+    for (let i = 0; i < n; i++) {
+      const v = data[i];
+      d.ids[i] = v.id;
+      d.w[i] = this.labelWidths[i];
+      d.h[i] = LABEL_BOX_H;
+      d.rank[i] = v.id === sel ? -1 : (LABEL_RANK[v.mode] ?? 3);
+      if (this.projector.project(v.lon, v.lat)) {
+        d.x[i] = this.projector.x;
+        d.y[i] = this.projector.y - (v.id === sel ? SELECTED_LABEL_RISE : LABEL_RISE);
+        d.dist[i] = Math.hypot(this.projector.x - w / 2, this.projector.y - h / 2);
+      } else {
+        d.x[i] = -1e6; // behind the camera
+        d.y[i] = -1e6;
+        d.dist[i] = 1e6;
+      }
+    }
+    d.ids.length = n;
+    d.run(performance.now(), w, h);
+  }
+
+  /** The label boxes drawn in the last frame, in screen pixels (debug hook). */
+  labelBoxes(): { line: string; id: string; x0: number; y0: number; x1: number; y1: number }[] {
+    const d = this.declutter;
+    const out: { line: string; id: string; x0: number; y0: number; x1: number; y1: number }[] = [];
+    this.labels.data.forEach((v, i) => {
+      if (!d.shown[i]) return;
+      out.push({ line: v.line, id: v.id, x0: d.x[i] - d.w[i] / 2, y0: d.y[i] - d.h[i] / 2, x1: d.x[i] + d.w[i] / 2, y1: d.y[i] + d.h[i] / 2 });
+    });
+    return out;
   }
 
   private layers: { id: string; props: { data?: unknown } }[] = [];
@@ -628,7 +783,8 @@ export class Vehicles {
         },
       } as never,
       pickable: false,
-      billboard: false,
+      billboard: false, // lies flat on the map and turns with its heading; the extension keeps its length constant on screen
+      extensions: CONSTANT_PIXELS,
       sizeUnits: 'pixels',
       iconAtlas: this.atlas as unknown as string,
       iconMapping: ICON_MAPPING,
@@ -717,10 +873,13 @@ export class Vehicles {
     map.removeControl(this.overlay);
   }
 
-  private ringRadius = (v: Vehicle) =>
-    this.lvl === 'models'
-      ? trainLength(v.dims) / 2 + 4
-      : (this.lvl === 'dots' ? radiusFor(v.mode) : lengthFor(v.mode) / 2) + 3;
+  private ringRadius = (v: Vehicle) => ringRadiusPx(this.lvl, v.mode);
+
+  /** The selection ring as last drawn: its radius in screen pixels and where it is centred (debug hook). */
+  ring(): { id: string; radiusPx: number; lon: number; lat: number } | null {
+    const v = this.ringFor;
+    return v ? { id: v.id, radiusPx: ringRadiusPx(this.lvl, v.mode), lon: v.lon, lat: v.lat } : null;
+  }
 
   private positionOf = (v: Vehicle, { target }: { target: Target }) => {
     target[0] = v.lon;
@@ -731,7 +890,7 @@ export class Vehicles {
 
   private dotLayers(vs: Vehicle[], frame: number) {
     const colorWith = (alpha: number) => (v: Vehicle, { target }: { target: Target }) => {
-      const c = rgb(v.color);
+      const c = v.rgb;
       target[0] = c[0];
       target[1] = c[1];
       target[2] = c[2];
@@ -743,6 +902,7 @@ export class Vehicles {
       pickable: false,
       radiusUnits: 'pixels' as const,
       billboard: true, // face the camera: round dots even on a pitched map
+      extensions: CONSTANT_PIXELS, // and the same size low and high on a pitched screen
       getPosition: this.positionOf,
       updateTriggers: { getPosition: frame, getFillColor: frame, getRadius: frame },
     };

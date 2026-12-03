@@ -1,8 +1,8 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
-import { bodyColor, colorFor } from './palette';
+import { vehicleColor, type Rgb } from './palette';
 import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
-import { makePath, reversals, type PathGeom, type Pose, type Reversals } from './path';
-import { decodePolyline } from './polyline';
+import { GeomTable } from './geomtable';
+import { reversals, type PathGeom, type Pose, type Reversals } from './path';
 import { distanceAt, distanceInto, ease, effective, type At, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
@@ -13,9 +13,8 @@ export type Vehicle = {
   lat: number;
   bearing: number;
   mode: Mode;
-  color: string;
-  /** Colour of the 3D body: line colour, else operator livery. */
-  body: string;
+  /** The one colour of the vehicle at every level of detail (see `vehicleColor`); shared, never changed. */
+  rgb: Rgb;
   line: string;
   alpha: number;
   category: string;
@@ -79,6 +78,7 @@ const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
 const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
 const MIN_PATH_M = 1; // a shorter path draws no vehicle
+const INLINE_ONLY = new GeomTable(undefined);
 const POSE: Pose = { lon: 0, lat: 0, bearing: 0 };
 const FETCH_TIMEOUT_MS = 15_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000]; // then 30 s again
@@ -308,7 +308,7 @@ export class Live {
         ok = true;
         this.fetched = { padded: grow(view.box), zoom: view.zoom };
         this.touch(res.now);
-        this.replaceTrips(res.trips);
+        this.replaceTrips(res.trips, res.paths);
       })
       .catch(() => {
         // network trouble or timeout: handled below
@@ -375,19 +375,21 @@ export class Live {
     this.updateStatus(now);
   }
 
-  private replaceTrips(list: TripDTO[]): void {
+  private replaceTrips(list: TripDTO[], paths?: string[]): void {
     const keep = this.pinned === null ? undefined : this.trips.get(this.pinned);
     this.trips.clear();
-    for (const dto of list) this.addTrip(dto);
+    const table = new GeomTable(paths);
+    for (const dto of list) this.addTrip(dto, table);
     if (keep && this.pinned !== null && !this.trips.has(this.pinned)) this.trips.set(this.pinned, keep);
   }
 
-  private addTrip(dto: TripDTO): void {
+  /** `table` resolves `pathRef` of a list response; a trip with an inline path (stream, detail) needs none. */
+  private addTrip(dto: TripDTO, table: GeomTable = INLINE_ONLY): void {
     if (dto.cancelled) {
       this.trips.delete(dto.id);
       return;
     }
-    const geom = makePath(decodePolyline(dto.path));
+    const geom = table.geomFor(dto);
     if (!(geom.length >= MIN_PATH_M)) {
       // nowhere to draw it (one point, or none): no vehicle; the panel's detail is fetched on its own
       this.trips.delete(dto.id);
@@ -412,8 +414,7 @@ export class Live {
         lat: 0,
         bearing: 0,
         mode,
-        color: colorFor(dto),
-        body: bodyColor(dto),
+        rgb: vehicleColor(dto),
         line: dto.line,
         alpha: 1,
         category: dto.category,

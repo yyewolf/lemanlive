@@ -41,6 +41,23 @@ describe('panelModel', () => {
     expect(panelModel(detail, T0 + 8 * 3600, false).delay).toBe('Timetable only');
   });
 
+  it('the first stop not passed is the next one, or the current one while the train dwells', () => {
+    const long = {
+      ...detail,
+      stops: [[28800, 28800, 0], [29400, 29400, 5000], [30000, 30120, 9000], [30600, 30600, 12000], [31200, 31200, 15000]],
+      delays: undefined,
+      stopList: ['A', 'B', 'C', 'D', 'E'].map((name) => ({ name })),
+    } as unknown as TripDetail;
+    const firstShown = (now: number) => {
+      const m = panelModel(long, T0 + now, false);
+      return { passed: m.stops.filter((x) => x.passed).map((x) => x.name), first: m.stops.find((x) => !x.passed)?.name };
+    };
+    expect(firstShown(29700)).toEqual({ passed: ['A', 'B'], first: 'C' }); // between B and C: next is C
+    expect(firstShown(30060)).toEqual({ passed: ['A', 'B'], first: 'C' }); // dwelling at C (arrived 30000, leaves 30120)
+    expect(firstShown(30120)).toEqual({ passed: ['A', 'B', 'C'], first: 'D' }); // has left C
+    expect(firstShown(31200)).toEqual({ passed: ['A', 'B', 'C', 'D', 'E'], first: undefined }); // the last stop counts at its arrival
+  });
+
   it('says on time, early, cancelled, and uses the line alone when it equals the category', () => {
     const early = { ...detail, delays: [[-60, -60], [-120, -120], [-120, -120]] } as TripDetail;
     expect(panelModel(early, T0 + 8 * 3600 + 300, true).delay).toBe('−2 min');

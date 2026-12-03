@@ -98,12 +98,13 @@
         selectedId = s.id;
         detail = s.detail;
         detailState = s.phase;
+        if (s.phase === 'ready') nowSec = serverSec(); // the panel's next stop follows the server's clock, not a stale reading
         if (s.id !== null && s.id === restoring) onRestored(s);
       },
       refreshMs: DETAIL_REFRESH_MS,
     });
     const serverSec = () => live.serverNowMs(Date.now()) / 1000;
-    const clockTimer = setInterval(() => (nowSec = serverSec()), 5000);
+    const clockTimer = setInterval(() => (nowSec = serverSec()), 1000); // also catches the server clock offset arriving after the panel opened
     nowSec = serverSec();
     let lastTap: { id: string; x: number; y: number } | undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -191,6 +192,12 @@
         moving: () => map.isMoving(),
         drawn: () => vehicles.drawn(),
         drawnPoint: (id: string) => vehicles.drawnPoint(id),
+        ring: () => vehicles.ring(),
+        project: (lon: number, lat: number) => {
+          const p = map.project([lon, lat]);
+          return { x: p.x, y: p.y };
+        },
+        cands: () => { const c: Candidate[] = []; c.length = vehicles.candidates(map, c); return c.map((x) => ({ ...x })); },
         // the vehicles of the last drawn frame (a copy: asking never advances Live or touches its objects)
         vehicles: () => vehicles.drawnVehicles(),
         // stop the vehicles' clock where it is (true), or let it run again (false): click targets then hold still
@@ -201,6 +208,8 @@
         level: () => vehicles.level(),
         labels: () => vehicles.labelText(),
         labelPoints: () => vehicles.labelPoints(),
+        // the label boxes drawn in the last frame, in screen pixels
+        labelBoxes: () => vehicles.labelBoxes(),
         // centre the map on a vehicle at a zoom (screenshots and the zoom tests)
         // a vehicle on a given path (see lib/debug.ts), standing still or moving at `speed`, to look at bends and liveries
         inject: (spec: SyntheticSpec) => {
