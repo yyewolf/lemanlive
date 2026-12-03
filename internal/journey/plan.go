@@ -62,7 +62,8 @@ const maxReplans = 6
 
 // Plan returns the journey from (lat, lon) that reaches any stop of dest (see
 // Resolve) earliest when leaving at or after at, and after it up to
-// opt.Alternatives journeys that leave later. Among journeys arriving at the
+// opt.Alternatives journeys that leave later; all arrive within Horizon of at.
+// Among journeys arriving at the
 // same time the one with fewer vehicles wins, and each journey leaves as late
 // as its connections allow.
 func (ix *Index) Plan(lat, lon float64, dest []int32, at time.Time, opt Options) ([]Journey, error) {
@@ -96,7 +97,7 @@ func (ix *Index) Plan(lat, lon float64, dest []int32, at time.Time, opt Options)
 		}
 	}
 
-	q := &query{ix: ix, sc: sc, origin: origin, dest: dest, cancelled: opt.Cancelled}
+	q := &query{ix: ix, sc: sc, origin: origin, dest: dest, cancelled: opt.Cancelled, limit: int32(rel) + Horizon}
 	first, ok := q.plan(int32(rel), true)
 	if !ok {
 		return nil, ErrNoJourney
@@ -132,6 +133,7 @@ type query struct {
 	dest      []int32
 	cancelled func(*timetable.Trip) bool
 	banned    map[int32]struct{} // trips found cancelled
+	limit     int32              // no journey may arrive at or after this, seconds after the epoch
 }
 
 // plan searches from time tau and plans again while the result rides a
@@ -283,8 +285,9 @@ func (q *query) search(tau int32, direct bool) (Journey, bool) {
 	}()
 
 	// target is the earliest arrival at the destination found so far; nothing
-	// arriving at or after it anywhere is worth following.
-	target := tau + Horizon
+	// arriving at or after it anywhere is worth following. It starts at the
+	// horizon of the asked time, for the later alternatives too.
+	target := q.limit
 	targetRound, targetStop := -1, int32(-1)
 	directTo, directMetres := int32(-1), 0.0
 	if direct {

@@ -569,6 +569,24 @@ func TestLaterAlternatives(t *testing.T) {
 	}
 }
 
+func TestAlternativesStayWithinTheHorizon(t *testing.T) {
+	w := &world{t: t}
+	w.stop("A", 46.200).stop("B", 46.300)
+	w.trip("today", day, "A", hm(8, 0), "B", hm(8, 30))
+	w.trip("tomorrow", day.Add(1), "A", hm(8, 0), "B", hm(8, 30))
+	ix := w.index()
+	// the same train a day later arrives 24 h 40 min after the asked time
+	js := plan(t, ix, 46.200, "B", clock(7, 50), Options{Alternatives: 2})
+	if len(js) != 1 || shape(ix, js[0]) != "ride:today" {
+		t.Fatalf("%d journeys, first %q; want only today's", len(js), shape(ix, js[0]))
+	}
+	// asked later, tomorrow's is within reach and is the best
+	js = plan(t, ix, 46.200, "B", clock(8, 35), Options{Alternatives: 2})
+	if len(js) != 1 || shape(ix, js[0]) != "ride:tomorrow" {
+		t.Fatalf("%d journeys, first %q; want tomorrow's", len(js), shape(ix, js[0]))
+	}
+}
+
 func TestLaterDepartureWithSameArrivalReplacesTheFirst(t *testing.T) {
 	w := &world{t: t}
 	w.stop("A", 46.200).stop("B", 46.300).stop("C", 46.400)
