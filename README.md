@@ -43,6 +43,10 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
 
+## Map
+
+The base map is OpenFreeMap (OpenStreetMap data). The Aerial button switches to imagery, remembered between visits: swisstopo SWISSIMAGE (© swisstopo) everywhere, sharp in Switzerland and coarse elsewhere, with IGN orthophotos (© IGN, Géoplateforme) over France. Both are keyless and the browser fetches them directly; the credits show in the attribution while Aerial is on.
+
 ## Track and road geometry
 
 Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Without it they move in straight lines between stops; the server starts and works either way.
