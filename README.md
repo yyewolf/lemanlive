@@ -48,6 +48,7 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 - `GET /api/trips?bbox=minLon,minLat,maxLon,maxLat&zoom=12`: trips active in the next 10 minutes
 - `GET /api/trips/{id}`: stops and estimated position of one trip
 - `GET /api/trips/{id}/formation`: the cars of a Swiss train on its current leg (404 without `OTD_FORMATION_KEY` or data, 503 with `Retry-After: 60` when the service cannot be asked). The cars come in the service's physical order, so the strip may be reversed relative to the direction of travel. `validUntil` says when the set of cars changes at a later stop.
+- `GET /api/journeys?from=46.2102,6.1424&to=<stop id>&at=<RFC 3339, default now>`: the journey that reaches the stop earliest from a coordinate (walk to a stop, ride, change), then two later departures. Planned on the timetable; each ride carries its current delay, and cancelled trips are avoided. `journeys` is empty when nothing arrives within 24 hours; 404 for an unknown stop, 422 when no stop lies within 4 km of the origin. The planner's index adds about 17 MiB of memory and 0.4 s to a snapshot load; a query takes about 30 ms per journey returned.
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
 

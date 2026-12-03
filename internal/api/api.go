@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/sse"
 
 	"lemanlive/internal/index"
+	"lemanlive/internal/journey"
 	"lemanlive/internal/timetable"
 	"lemanlive/web"
 )
@@ -42,6 +43,7 @@ type API struct {
 	front  fs.FS
 	hub    *Hub
 	forms  Formations // nil: no formation data
+	jny    atomic.Pointer[journey.Index]
 }
 
 // New builds the API and keeps its index in step with store snapshots.
@@ -57,6 +59,7 @@ func New(store *timetable.Store, delays Delays, clock func() time.Time) *API {
 		s := store.Snapshot()
 		a.st.CompareAndSwap(nil, &state{s, index.New(s)})
 	}
+	a.initJourneys()
 	return a
 }
 
@@ -88,6 +91,7 @@ func (a *API) Register(api huma.API) {
 		OperationID: "get-status", Method: http.MethodGet, Path: "/api/status",
 		Summary: "Feed and real-time status",
 	}, a.getStatus)
+	a.registerJourneys(api)
 	sse.Register(api, huma.Operation{
 		OperationID: "stream", Method: http.MethodGet, Path: "/api/stream",
 		Summary: "Server-sent events: delay changes, new trips, status and clock",
