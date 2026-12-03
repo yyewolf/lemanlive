@@ -17,6 +17,7 @@
   --color-rule:        oklch(34% 0.010 255);        /* hairline between rows */
   --color-rule-strong: oklch(56% 0.010 255);        /* chrome outline */
   --color-focus:       oklch(97% 0.004 255);        /* focus ring */
+  --color-position:    oklch(70% 0.16 250);         /* the user's own position: the dot, its circle, the locate button when on */
 
   /* type */
   --font-ui:        'Archivo Variable', 'Helvetica Neue', Arial, sans-serif;
@@ -88,6 +89,21 @@ body,
 }
 .maplibregl-ctrl-group button:focus:first-child,
 .maplibregl-ctrl-group button:focus:last-child { border-radius: var(--radius); }
+
+/* the locate button (lib/user-position-layer.ts): off, locating, on, or no position to be had. It sits beside the zoom
+   buttons, not under them: an open panel covers what is below the compass, and this button is for then too. */
+.maplibregl-ctrl-top-right .maplibregl-ctrl-group.locate-ctrl { position: absolute; top: 0; right: calc(var(--target) + var(--rule-w)); }
+.maplibregl-ctrl-group button.locate { display: grid; place-items: center; padding: 0; color: var(--color-ink-2); }
+.locate .core, .locate .slash { display: none; }
+.locate[data-state='on'] { color: var(--color-position); }
+.locate[data-state='on'] .core { display: inline; }
+.locate[data-state='locating'] svg { animation: locate-wait 0.8s ease-in-out infinite alternate; }
+.locate[data-state='error'] { color: var(--color-muted); }
+.locate[data-state='error'] .slash { display: inline; }
+@keyframes locate-wait { to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .locate[data-state='locating'] svg { animation: none; opacity: 0.6; }
+}
 
 /* attribution: always visible, flush bottom-right */
 .maplibregl-ctrl.maplibregl-ctrl-attrib {

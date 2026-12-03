@@ -22,6 +22,8 @@
   import JourneyPanel from './JourneyPanel.svelte';
   import { JourneyLayer } from './lib/journey-layer';
   import { Route, type RouteState } from './lib/journey-route';
+  import { UserPosition } from './lib/user-position';
+  import { PositionLayer } from './lib/user-position-layer';
   import type { FeedStatus } from './lib/api';
 
   let container: HTMLDivElement;
@@ -59,6 +61,7 @@
   // calls routeRef.open({ id, name }); that asks for the user's position, so only call it from the user's action.
   let route = $state<RouteState | null>(null);
   let routeRef: Route | undefined;
+  let journeyEl = $state<HTMLElement>();
   let showTripRef: (id: string) => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
@@ -446,9 +449,27 @@
     }
 
     // Journey planning: the route's lines and "you are here" marker on the map; JourneyPanel (below) lists the legs.
+    // The user's position: one object for the dot on the map, the locate button beside the zoom buttons and a route's start.
+    const position = new UserPosition();
+    const positionLayer = new PositionLayer(map, position, {
+      reducedMotion: () => reduced.matches,
+      acted: () => selectedId !== null || stopId !== null || route !== null,
+      // the middle of the map the open panel leaves free, as for a followed vehicle
+      offset: () => {
+        const j = journeyEl?.getBoundingClientRect();
+        return followOffset({ w: container.clientWidth, h: container.clientHeight }, panelBox.rect ?? (j?.width ? j : null));
+      },
+      // going to the position takes the camera from a followed vehicle
+      ongo: () => {
+        follow.stop();
+        pending.cancel();
+        followed = false;
+      },
+    });
     // A route in a link is restored without asking the browser for the position, and its stop's name is fetched.
     const router = new Route(new JourneyLayer(map), (s) => (route = s), {
       reducedMotion: () => reduced.matches,
+      position,
       nameOf: (id) => fetchStop(id).then((b) => b?.name ?? null),
     });
     routeRef = router;
@@ -462,6 +483,7 @@
       // debug hook: plan and draw a route to a stop from a given position (without one, from the browser's position)
       hook.route = (to: string, from?: { lat: number; lon: number }, name?: string) => router.open({ id: to, name: name ?? to }, from);
       hook.journey = () => router.drawn();
+      hook.position = () => positionLayer.drawn();
     }
 
     // the map centre for the sun, refreshed whenever the view is sent (no allocation per frame)
@@ -561,6 +583,8 @@
     const onHashChange = () => applyScene(parseHash(location.hash), true);
     window.addEventListener('hashchange', onHashChange);
     applyScene(linked, false); // the map already stands at the linked view
+    // a plain open goes to where the user is; a link is opened as it was made (see PositionLayer.boot)
+    positionLayer.boot(linked.view === null && linked.trip === null && linked.stop === null && !linked.route);
     if (linked.trip !== null || linked.stop !== null || linked.route) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
 
     let raf = 0;
@@ -647,6 +671,8 @@
       live.destroy();
       vehicles.destroy(map);
       router.destroy();
+      positionLayer.destroy();
+      position.destroy();
       routeRef = undefined;
       map.remove();
     };
@@ -724,6 +750,7 @@
     source={route.source}
     geo={route.geo}
     picking={route.picking}
+    bind:el={journeyEl}
     {focusOnOpen}
     onpick={() => routeRef?.pick()}
     oncancelpick={() => routeRef?.cancelPick()}

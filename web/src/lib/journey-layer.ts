@@ -30,8 +30,9 @@ export class JourneyLayer {
     this.apply();
   }
 
-  /** Puts the marker of the journey's start at `pos`, or removes it with null. `label` names it for a screen reader. */
-  here(pos: LatLon | null, label = 'Your position'): void {
+  /** Puts the marker of a start chosen on the map at `pos`, or removes it with null. (A journey from the user's own
+   *  position needs none: PositionLayer draws that dot.) */
+  here(pos: LatLon | null): void {
     if (!pos) {
       this.marker?.remove();
       this.marker = undefined;
@@ -39,7 +40,6 @@ export class JourneyLayer {
     }
     if (!this.marker) this.marker = new maplibregl.Marker({ element: hereElement() }).setLngLat([pos.lon, pos.lat]).addTo(this.map);
     else this.marker.setLngLat([pos.lon, pos.lat]);
-    this.marker.getElement().setAttribute('aria-label', label);
   }
 
   /** Shows that the map waits for a click to set the start: a crosshair in place of the hand. */
@@ -171,21 +171,25 @@ export class JourneyLayer {
   };
 }
 
-/** The marker: a light dot with a dark rim and a faint halo, styled here so the layer needs no global CSS. */
+/** The marker: a light diamond with a dark rim, so that it is not taken for the round dot of the user's position, a
+ *  stop or a vehicle. Styled here so the layer needs no global CSS; the diamond is a child because MapLibre places the
+ *  marker with a transform of its own. */
 function hereElement(): HTMLElement {
   const el = document.createElement('div');
   el.className = 'journey-here';
   el.setAttribute('role', 'img');
-  el.setAttribute('aria-label', 'Your position');
-  Object.assign(el.style, {
+  el.setAttribute('aria-label', 'Start of the route');
+  el.style.pointerEvents = 'none';
+  const shape = document.createElement('div');
+  Object.assign(shape.style, {
     boxSizing: 'border-box',
-    width: '18px',
-    height: '18px',
-    borderRadius: '50%',
+    width: '16px',
+    height: '16px',
+    transform: 'rotate(45deg)',
     background: 'var(--color-ink)',
     border: '4px solid var(--color-map-bg)',
-    boxShadow: '0 0 0 2px var(--color-ink), 0 0 0 8px oklch(95% 0.006 255 / 0.2)',
-    pointerEvents: 'none',
+    boxShadow: '0 0 0 2px var(--color-ink)',
   });
+  el.append(shape);
   return el;
 }

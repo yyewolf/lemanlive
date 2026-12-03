@@ -24,6 +24,7 @@ const NEAR_CORNAVIN = { lat: 46.2104, lon: 6.1426 }; // about 30 m from the stop
 const AT_PLAINPALAIS = { lat: 46.1991, lon: 6.142 };
 const ANNEMASSE = { lat: 46.1994, lon: 6.2364 };
 const PONT_ROUGE = { lat: 46.1856, lon: 6.1247 };
+const LINK = '#map=11.50/46.2000/6.1900/-15/50'; // the default view, as a link
 
 type Drawn = { rides: number; walks: number; here: { lat: number; lon: number } | null; layers: boolean };
 const drawn = (page: Page) => page.evaluate(() => (window as any).__lemanlive.journey() as Drawn);
@@ -32,8 +33,9 @@ const route = (page: Page, to: string, from?: { lat: number; lon: number }, name
 const journeyPanel = (page: Page, name: string) => page.getByRole('region', { name: `Route to ${name}` });
 const tripPanel = (page: Page) => page.getByRole('region').filter({ has: page.getByRole('button', { name: 'Follow' }) });
 
-async function open(page: Page): Promise<void> {
-  await page.goto(`${server.baseURL}/?debug=1`);
+/** `hash` makes it a link: opened plainly the app asks for the position and, when it gets one, goes there. */
+async function open(page: Page, hash = ''): Promise<void> {
+  await page.goto(`${server.baseURL}/?debug=1${hash}`);
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
   await page.waitForFunction(() => typeof (window as any).__lemanlive?.route === 'function');
 }
@@ -190,7 +192,7 @@ test('offers to try again when the route cannot be loaded', async ({ page }) => 
 });
 
 test.describe('from the browser position', () => {
-  test('asks for it only when a route is asked for, then plans from there', async ({ page, context }) => {
+  test('a link does not ask for it until a route is asked for, then plans from there', async ({ page, context }) => {
     await context.grantPermissions(['geolocation']);
     await context.setGeolocation({ latitude: NEAR_CORNAVIN.lat, longitude: NEAR_CORNAVIN.lon });
     // count the calls the page makes to the Geolocation API
@@ -202,8 +204,10 @@ test.describe('from the browser position', () => {
         w.__geoCalls++;
         real(...args);
       };
+      // the Permissions API cannot say "granted" here: the app must then not ask on its own
+      navigator.permissions.query = () => Promise.reject(new TypeError('not supported'));
     });
-    await open(page);
+    await open(page, LINK);
     await page.evaluate(() => (window as any).__lemanlive.settled());
     expect(await page.evaluate(() => (window as any).__geoCalls)).toBe(0);
 
@@ -211,7 +215,9 @@ test.describe('from the browser position', () => {
     const panel = journeyPanel(page, 'Annemasse');
     await expect(panel.getByRole('listitem')).toHaveCount(3);
     expect(await page.evaluate(() => (window as any).__geoCalls)).toBe(1);
-    const here = (await drawn(page)).here!;
+    // the start is the user's position: its dot marks it, and the route adds no marker of its own
+    expect((await drawn(page)).here).toBeNull();
+    const here = (await page.evaluate(() => (window as any).__lemanlive.position() as { here: { lat: number; lon: number } })).here;
     expect(here.lat).toBeCloseTo(NEAR_CORNAVIN.lat, 4);
     expect(here.lon).toBeCloseTo(NEAR_CORNAVIN.lon, 4);
     await expect(page.getByRole('img', { name: 'Your position' })).toBeVisible();
@@ -249,7 +255,7 @@ test('the route panel is a bottom sheet inside a 360 px screen', async ({ page }
 test('"Route here" in a stop panel plans from the browser position to that stop', async ({ page, context }) => {
   await context.grantPermissions(['geolocation']);
   await context.setGeolocation({ latitude: NEAR_CORNAVIN.lat, longitude: NEAR_CORNAVIN.lon });
-  await open(page);
+  await open(page, LINK); // a link: the map stays on the view that shows Annemasse
   type Stop = { id: string; lon: number; lat: number };
   const annemasse = () =>
     page.evaluate(() => {
@@ -284,6 +290,9 @@ async function stubGeolocation(page: Page, answer: 'coarse' | 'never'): Promise<
     ([answer, at]) => {
       const w = window as any;
       w.__geoCalls = 0;
+      // no following in these tests: the first fix is what they are about
+      navigator.geolocation.watchPosition = () => 1;
+      navigator.geolocation.clearWatch = () => {};
       navigator.geolocation.getCurrentPosition = (ok: PositionCallback, fail?: PositionErrorCallback | null, o?: PositionOptions) => {
         w.__geoCalls++;
         setTimeout(() => {
@@ -318,7 +327,7 @@ test.describe('where the route starts', () => {
     await route(page, 'ANN', undefined, 'Annemasse');
     const panel = journeyPanel(page, 'Annemasse');
     await expect(panel.getByText('Your position could not be found. Try again, or choose your start on the map.')).toBeVisible();
-    expect(await geoCalls(page)).toBe(2);
+    expect(await geoCalls(page)).toBe(4); // twice when the app opened, twice for the route
     await expect(panel.getByRole('button', { name: 'Choose on the map' })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Find my position' })).toBeVisible();
   });

@@ -343,6 +343,15 @@ export type GeoState =
   | { status: 'failed' } // no fix: timed out, or the position is not available
   | { status: 'located'; position: LatLon; /** metres */ accuracy: number };
 
+/** Why there is no position, in the user's words: one sentence each, for the journey panel and the locate button. */
+export const GEO_WHY = {
+  denied: 'The browser did not share your position.',
+  blocked: "Location is blocked for this site in the browser's settings.",
+  insecure: 'Browsers only share your position with pages opened over https or on localhost, and this page is not.',
+  unavailable: 'This browser cannot tell your position.',
+  failed: 'Your position could not be found.',
+} as const;
+
 /** What the Geolocator needs to know of the page, read from the browser when left out. */
 export type GeoEnv = {
   /** `window.isSecureContext`; only an explicit false stops the request */
