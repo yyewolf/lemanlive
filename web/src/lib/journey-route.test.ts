@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LatLon } from './journey';
 import { Route, type RouteLayer, type RouteState } from './journey-route';
+import { UserPosition } from './user-position';
 
 const A: LatLon = { lat: 46.21, lon: 6.14 };
 const B: LatLon = { lat: 46.2, lon: 6.15 };
@@ -12,6 +13,7 @@ type Call = { ok: (lat: number, lon: number) => void; fail: (code: number) => vo
 /** A route over a recording layer and a geolocation answered by hand. */
 function setup(opts: { secure?: boolean; nameOf?: (id: string) => Promise<string | null> } = {}) {
   const calls: Call[] = [];
+  const watch = { moved: (_lat: number, _lon: number) => {} };
   const geolocation = {
     getCurrentPosition(ok: PositionCallback, fail: PositionErrorCallback) {
       calls.push({
@@ -19,26 +21,26 @@ function setup(opts: { secure?: boolean; nameOf?: (id: string) => Promise<string
         fail: (code) => fail({ code, PERMISSION_DENIED: 1 } as GeolocationPositionError),
       });
     },
+    // the device, followed once a fix is in: `moved` is its next word
+    watchPosition(ok: PositionCallback) {
+      watch.moved = (lat, lon) => ok({ coords: { latitude: lat, longitude: lon, accuracy: 20 } } as GeolocationPosition);
+      return 1;
+    },
+    clearWatch() {},
   } as unknown as Geolocation;
-  const drawn = { here: null as LatLon | null, label: '', picking: false };
+  const drawn = { here: null as LatLon | null, picking: false };
   const layer: RouteLayer = {
     show: () => {},
-    here: (p, label) => {
-      drawn.here = p;
-      drawn.label = label ?? '';
-    },
+    here: (p) => (drawn.here = p),
     picking: (on) => (drawn.picking = on),
     fit: () => {},
     drawn: () => ({ rides: 0, walks: 0, here: drawn.here, layers: false }),
     destroy: () => {},
   };
   const states: (RouteState | null)[] = [];
-  const route = new Route(layer, (s) => states.push(s), {
-    geolocation,
-    env: { secure: opts.secure ?? true, permissions: null },
-    nameOf: opts.nameOf,
-  });
-  return { route, calls, drawn, states, last: () => states[states.length - 1] };
+  const position = new UserPosition(geolocation, { secure: opts.secure ?? true, permissions: null, page: null });
+  const route = new Route(layer, (s) => states.push(s), { position, nameOf: opts.nameOf });
+  return { route, position, calls, watch, drawn, states, last: () => states[states.length - 1] };
 }
 /** Lets the promises the Geolocator settles through run. */
 const settle = async () => {
@@ -54,15 +56,51 @@ describe('Route', () => {
     calls[0].ok(A.lat, A.lon);
     await settle();
     expect(last()).toEqual({ destination: ANN, origin: A, source: 'browser', geo: 'located', picking: false });
-    expect(drawn.here).toEqual(A);
-    expect(drawn.label).toBe('Your position');
+    expect(drawn.here).toBeNull(); // the user's position has its own dot: the route adds no marker
+  });
+
+  it('starts at once from the position the app already follows, and does not move with it', async () => {
+    const { route, position, calls, watch, last } = setup();
+    void position.locate(); // the app, at boot
+    calls[0].ok(A.lat, A.lon);
+    await settle();
+    route.open(ANN);
+    expect(last()).toEqual({ destination: ANN, origin: A, source: 'browser', geo: 'located', picking: false });
+    expect(calls).toHaveLength(1);
+    const n = last();
+    watch.moved(B.lat, B.lon); // the dot moves; a planned route is not planned again under the reader
+    expect(last()).toBe(n);
+    route.close();
+    route.open(PLA);
+    expect(last()).toMatchObject({ origin: B, source: 'browser' }); // the next one starts where the user is now
+  });
+
+  it('keeps a start chosen on the map over the known position, until the user asks for their position', async () => {
+    const { route, position, calls, drawn, last } = setup();
+    void position.locate();
+    calls[0].ok(A.lat, A.lon);
+    await settle();
+    route.open(ANN);
+    route.pick();
+    route.takeClick(B);
+    route.close();
+    route.open(PLA);
+    expect(last()).toMatchObject({ origin: B, source: 'chosen' });
+    expect(drawn.here).toEqual(B);
+    route.locate(); // "Find my position"
+    expect(last()).toMatchObject({ origin: A, source: 'browser', geo: 'located' });
+    expect(drawn.here).toBeNull();
+    expect(calls).toHaveLength(1); // known already: the browser is not asked again
+    route.close();
+    route.open(ANN);
+    expect(last()).toMatchObject({ origin: A, source: 'browser' });
   });
 
   it('starts from a given point without asking', () => {
     const { route, calls, drawn, last } = setup();
     route.open(ANN, A);
     expect(last()).toMatchObject({ origin: A, source: 'chosen', geo: 'idle' });
-    expect(drawn.label).toBe('Start of the route');
+    expect(drawn.here).toEqual(A);
     expect(calls).toHaveLength(0);
   });
 
@@ -76,7 +114,7 @@ describe('Route', () => {
     expect(drawn.picking).toBe(true);
     expect(route.takeClick(B)).toBe(true);
     expect(last()).toEqual({ destination: ANN, origin: B, source: 'chosen', geo: 'idle', picking: false });
-    expect(drawn).toEqual({ here: B, label: 'Start of the route', picking: false });
+    expect(drawn).toEqual({ here: B, picking: false });
     expect(route.takeClick(A)).toBe(false); // one click only
   });
 

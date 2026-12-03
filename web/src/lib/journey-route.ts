@@ -1,5 +1,6 @@
-import { Geolocator, fetchShapes, journeyGeometry, type GeoEnv, type GeoState, type Journey, type LatLon, type TripShape } from './journey';
+import { fetchShapes, journeyGeometry, type GeoState, type Journey, type LatLon, type TripShape } from './journey';
 import type { JourneyLayer } from './journey-layer';
+import { UserPosition } from './user-position';
 
 export type Destination = { id: string; /** empty while a linked route's stop is being looked up */ name: string };
 /** Where the start came from: the browser's position, or a point the user chose (on the map, or in a link). */
@@ -19,18 +20,20 @@ export type RouteLink = { to: string; from: LatLon | null };
 /** The part of JourneyLayer a route draws with. */
 export type RouteLayer = Pick<JourneyLayer, 'show' | 'here' | 'picking' | 'fit' | 'drawn' | 'destroy'>;
 
-const HERE: Record<Source, string> = { browser: 'Your position', chosen: 'Start of the route' };
 
 /**
  * A route request from start to end, for App.svelte: `open` a destination, hand each journey the panel shows to `show`
  * to have it drawn, `close` when done. `onState` hears the panel's props, or null when no route is open.
  *
- * The start is the browser's position (`locate`) or a point the user clicks on the map (`pick`, then `takeClick`). The
- * last start of either kind is remembered while the page lives, so the next route is planned at once. The browser is
- * only ever asked from `open` and `locate`, which the user's own click calls: never from `restore`, which a link calls.
+ * The start is the user's position (`locate`) or a point the user clicks on the map (`pick`, then `takeClick`). The
+ * position is the app's one `UserPosition`, which also draws the dot on the map: when it is known a route starts there at
+ * once, unless the user chose a start on the map, which stays the start of later routes until they ask for their
+ * position again. Only a chosen start has a marker of the route's own. The browser is only ever asked from `open` and
+ * `locate`, which the user's own click calls: never from `restore`, which a link calls.
  */
 export class Route {
-  private geo: Geolocator;
+  private geo: UserPosition;
+  private unlisten: () => void;
   private state: RouteState | null = null;
   private shown: Journey | null = null;
   private shapes = new Map<string, TripShape>();
@@ -45,19 +48,20 @@ export class Route {
     private onState: (s: RouteState | null) => void,
     deps: {
       reducedMotion?: () => boolean;
-      geolocation?: Geolocation | null;
-      env?: GeoEnv;
+      /** The app's position; one of the route's own without it. */
+      position?: UserPosition;
       /** A stop's name by its id, null when there is no such stop: for a route opened from a link. */
       nameOf?: (id: string) => Promise<string | null>;
     } = {},
   ) {
     this.reducedMotion = deps.reducedMotion ?? (() => false);
     this.nameOf = deps.nameOf ?? (async (id) => id);
-    this.geo = new Geolocator(deps.geolocation, (s) => this.located(s), deps.env);
+    this.geo = deps.position ?? new UserPosition();
+    this.unlisten = this.geo.listen((s) => this.located(s));
   }
 
-  /** Opens a route to `destination`: from `origin` when given, else from the last start, else from where the browser
-   *  says the user is. That last case asks the browser, so call this from the user's own action ("Route here"). */
+  /** Opens a route to `destination`: from `origin` when given, else from a start chosen earlier, else from the user's
+   *  position. When that is not known yet the browser is asked, so call this from the user's own action ("Route here"). */
   open(destination: Destination, origin?: LatLon): void {
     this.begin(destination, origin ?? null);
     if (this.state && !this.state.origin) this.locate();
@@ -154,6 +158,7 @@ export class Route {
   }
 
   destroy(): void {
+    this.unlisten();
     this.ctl?.abort();
     this.layer.destroy();
   }
@@ -164,8 +169,10 @@ export class Route {
     this.asking = false;
     this.layer.picking(false);
     if (origin) this.last = { origin, source: 'chosen' };
-    const from = this.last;
-    this.layer.here(from?.origin ?? null, from ? HERE[from.source] : undefined);
+    // a chosen start stays; else where the user is now, which is newer than where a route last found them
+    const live = this.geo.state;
+    const from = this.last?.source !== 'chosen' && live.status === 'located' ? { origin: live.position, source: 'browser' as const } : this.last;
+    this.mark(from?.origin ?? null, from?.source ?? null);
     this.set({
       destination,
       origin: from?.origin ?? null,
@@ -180,9 +187,14 @@ export class Route {
     if (!this.state) return;
     this.asking = false; // a late answer from the browser must not replace it
     this.last = { origin, source };
-    this.layer.here(origin, HERE[source]);
+    this.mark(origin, source);
     this.layer.picking(false);
     this.set({ ...this.state, origin, source, geo: source === 'browser' ? 'located' : 'idle', picking: false });
+  }
+
+  /** The route's own marker, for a chosen start only: the user's position has its dot already (see PositionLayer). */
+  private mark(origin: LatLon | null, source: Source | null): void {
+    this.layer.here(source === 'chosen' ? origin : null);
   }
 
   private draw(j: Journey | null): void {
