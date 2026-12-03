@@ -42,6 +42,13 @@ describe('folds and reversals on dense paths', () => {
     expect(reversals(g.folds, [0, 529.9, g.length]).stop).toEqual(Int32Array.of(1));
     expect(reversals(g.folds, [0, 485, 505, g.length]).stop).toEqual(Int32Array.of(2)); // the nearest stop justifies it
     expect(reversals(g.folds, [0, 531, g.length]).at.length).toBe(0); // a fold with no stop near is not a reversal
+    // Whole-metre stop distances (server rounding, at most 0.5 m): only a stop within 0.5 m of the 30 m limit can
+    // be classified differently; the rounded distance is what the client sees.
+    const f = g.folds[0];
+    expect(reversals(g.folds, [0, Math.round(f + 30.4), g.length]).at.length).toBe(1); // 30.4 m away -> 30 or 31 m
+    expect(Math.abs(Math.round(f + 30.4) - (f + 30.4))).toBeLessThanOrEqual(0.5);
+    expect(reversals(g.folds, [0, Math.round(f + 30.6), g.length]).at.length).toBe(0);
+    expect(reversals(g.folds, [0, 530, g.length]).stop).toEqual(Int32Array.of(1)); // 30 m +- 0.5 m of rounding
   });
 
   it('sideways joins of 15, 18, 25 and 35 m at a stop are no reversal; a 2 m jog neither', () => {

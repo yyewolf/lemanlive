@@ -119,8 +119,8 @@ func TestTripsGeneva(t *testing.T) {
 	}
 	st := a.st.Load()
 	trip := st.snap.Trips[st.snap.ByID[tr.ID]]
-	if tr.Path != timetable.EncodePolyline(trip.Path) {
-		t.Errorf("path = %q", tr.Path)
+	if want := timetable.EncodePolyline(trip.Path); tr.Path != "" || r.Paths[tr.PathRef] != want {
+		t.Errorf("path = %q ref %d of %q, want %q", tr.Path, tr.PathRef, r.Paths, want)
 	}
 	if tr.Stops[1][0] != 600+8*3600 {
 		t.Errorf("stop 1 arr = %v", tr.Stops[1][0])

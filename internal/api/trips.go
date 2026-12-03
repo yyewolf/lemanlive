@@ -38,15 +38,24 @@ func (a *API) listTrips(_ context.Context, in *tripsIn) (*tripsOut, error) {
 	st := a.st.Load()
 	from := now.Unix()
 	ids := st.idx.Query(box.Pad(0.2), from, from+windowSeconds, index.ModesForZoom(in.Zoom))
-	resp := TripsResponse{Now: unixSeconds(now), Trips: make([]TripDTO, 0, len(ids))}
+	resp := TripsResponse{Now: unixSeconds(now), Paths: []string{}, Trips: make([]TripDTO, 0, len(ids))}
+	refs := make(map[pathKey]int)
 	for _, i := range ids {
 		t := &st.snap.Trips[i]
 		delays, cancelled := a.delaysFor(t)
 		if delays != nil && effectiveEnd(t, delays) < from {
 			continue
 		}
-		dto := toDTO(t)
+		dto := tripBase(t)
 		dto.Delays, dto.Cancelled = delays, cancelled
+		k := pathKeyOf(t.Path)
+		ref, seen := refs[k]
+		if !seen {
+			ref = len(resp.Paths)
+			refs[k] = ref
+			resp.Paths = append(resp.Paths, timetable.EncodePolyline(t.Path))
+		}
+		dto.PathRef = ref
 		resp.Trips = append(resp.Trips, dto)
 	}
 	return &tripsOut{resp}, nil
@@ -133,11 +142,35 @@ func pointAt(t *timetable.Trip, dist float64) *[2]float64 {
 	return &p
 }
 
+// pathKey identifies a Path slice by its backing array: trips with the same stop
+// sequence share one slice (and snapshot caches keep it shared), so the
+// polyline is encoded and sent once for all of them.
+type pathKey struct {
+	first *[2]float64
+	n     int
+}
+
+func pathKeyOf(p [][2]float64) pathKey {
+	if len(p) == 0 {
+		return pathKey{}
+	}
+	return pathKey{&p[0], len(p)}
+}
+
+// toDTO is the trip with its path inline (single-trip detail, SSE events).
 func toDTO(t *timetable.Trip) TripDTO {
+	dto := tripBase(t)
+	dto.Path = timetable.EncodePolyline(t.Path)
+	return dto
+}
+
+// tripBase is the trip without its path. Stop distances are rounded to whole
+// metres: at most 0.5 m off, and 1 byte or 2 fewer per stop than a float.
+func tripBase(t *timetable.Trip) TripDTO {
 	t0 := t.Day.Midnight(zurich)
 	stops := make([][3]float64, len(t.Stops))
 	for i, s := range t.Stops {
-		stops[i] = [3]float64{float64(s.Arr), float64(s.Dep), float64(s.Dist)}
+		stops[i] = [3]float64{float64(s.Arr), float64(s.Dep), math.Round(float64(s.Dist))}
 	}
 	mode := "bus"
 	if int(t.Mode) < len(modeNames) {
@@ -145,7 +178,7 @@ func toDTO(t *timetable.Trip) TripDTO {
 	}
 	return TripDTO{
 		ID: t.ID, Line: t.Line, Category: t.Category, Mode: mode, Color: t.Color,
-		Operator: t.Operator, Headsign: t.Headsign, Path: timetable.EncodePolyline(t.Path),
+		Operator: t.Operator, Headsign: t.Headsign,
 		T0: t0.Unix(), Stops: stops,
 	}
 }

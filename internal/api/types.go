@@ -17,22 +17,32 @@ func (NoDelays) For(string) ([][2]int32, bool, bool) { return nil, false, false 
 func (NoDelays) FeedStatus(string) (time.Time, bool) { return time.Time{}, false }
 
 type TripDTO struct {
-	ID        string       `json:"id"`
-	Line      string       `json:"line"`
-	Category  string       `json:"category"`
-	Mode      string       `json:"mode"` // rail|tram|metro|bus|boat|funicular|cablecar
-	Color     string       `json:"color,omitempty"`
-	Operator  string       `json:"operator"`
-	Headsign  string       `json:"headsign"`
-	Path      string       `json:"path"`             // encoded polyline, precision 5
+	ID       string `json:"id"`
+	Line     string `json:"line"`
+	Category string `json:"category"`
+	Mode     string `json:"mode"` // rail|tram|metro|bus|boat|funicular|cablecar
+	Color    string `json:"color,omitempty"`
+	Operator string `json:"operator"`
+	Headsign string `json:"headsign"`
+	// Path is the encoded polyline (precision 5). It is inline in a single-trip
+	// response and in SSE "trip" events; a /api/trips list omits it and sets
+	// PathRef instead. A client uses Path when it is non-empty, otherwise
+	// the list's Paths[PathRef].
+	Path string `json:"path,omitempty"`
+	// PathRef indexes TripsResponse.Paths. Always present, so 0 is a valid
+	// reference in a list; meaningless (0) when Path is inline.
+	PathRef   int          `json:"pathRef"`
 	T0        int64        `json:"t0"`               // unix seconds of service-day midnight
-	Stops     [][3]float64 `json:"stops"`            // per stop: arr, dep (s after t0, scheduled), dist (m)
+	Stops     [][3]float64 `json:"stops"`            // per stop: arr, dep (s after t0, scheduled), dist (whole metres)
 	Delays    [][2]int32   `json:"delays,omitempty"` // per stop: arr, dep delay (s)
 	Cancelled bool         `json:"cancelled,omitempty"`
 }
 
 type TripsResponse struct {
-	Now   float64   `json:"now"` // unix seconds, ms precision
+	Now float64 `json:"now"` // unix seconds, ms precision
+	// Paths holds each distinct encoded polyline of Trips once; trips with the
+	// same stop sequence refer to the same entry through TripDTO.PathRef.
+	Paths []string  `json:"paths"`
 	Trips []TripDTO `json:"trips"`
 }
 
@@ -61,7 +71,10 @@ type FeedStatus struct {
 	Realtime    string         `json:"realtime"` // "live" | "stale" | "off"
 	RealtimeAge float64        `json:"realtimeAge"`
 	Skipped     map[string]int `json:"skipped"`
-	Error       string         `json:"error"`
+	// Geometry counts track-routing outcomes per leg (routed, no_match,
+	// no_path, too_long, straight_mode) and distinct paths; absent without a router.
+	Geometry map[string]int `json:"geometry,omitempty"`
+	Error    string         `json:"error"`
 }
 
 type StatusResponse struct {

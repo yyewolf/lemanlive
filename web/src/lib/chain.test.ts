@@ -101,6 +101,20 @@ describe('chain', () => {
       expect(placeOnPath(1300, 160, rev, stops, 2000, L, p, new Uint8Array(4)).drawDist).toBe(1300);
     });
 
+    it('stop distances rounded to whole metres (up to 0.5 m off the cusp) change nothing: hold, then switch at the departure', () => {
+      const stops = [{ arr: 0, dep: 0, dist: 0 }, { arr: 100, dep: 130, dist: 1000 }, { arr: 230, dep: 230, dist: 2000 }];
+      for (const cusp of [1000.4, 999.6, 1000.5, 999.5]) {
+        const rev = reversals(Float64Array.of(cusp), stops.map((s) => s.dist));
+        expect(rev.stop, `cusp ${cusp}`).toEqual(Int32Array.of(1));
+        const before = placeOnPath(1000, 129.9, rev, stops, 2000, L, p, new Uint8Array(4));
+        expect(before.drawDist, `before ${cusp}`).toBeCloseTo(cusp - L / 2, 9);
+        expect(before.legHi).toBe(cusp);
+        const after = placeOnPath(1000, 130, rev, stops, 2000, L, p, new Uint8Array(4));
+        expect(after.drawDist, `after ${cusp}`).toBeCloseTo(cusp + L / 2, 9);
+        expect(after.legLo).toBe(cusp);
+      }
+    });
+
     it('an outgoing leg shorter than the train: a jump smaller than L, the train straddles the fold, nothing NaN', () => {
       const M = 111195.0802;
       const xy: [number, number][] = [];

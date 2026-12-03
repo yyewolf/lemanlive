@@ -4,13 +4,15 @@ type Schemas = components['schemas'];
 
 // The generated trip arrays are loose (`number[] | null`); the server always
 // sends fixed-size tuples, so narrow them here.
+// `path` is inline (SSE events, single-trip detail) or absent in a list, where `pathRef` indexes the response's `paths`.
 export type TripDTO = Omit<Schemas['TripDTO'], 'stops' | 'delays'> & {
-  /** per stop: arr, dep (s after t0, scheduled), dist (m) */
+  /** per stop: arr, dep (s after t0, scheduled), dist (whole metres, rounded by the server: at most 0.5 m off) */
   stops: [number, number, number][];
   /** per stop: arr, dep delay (s) */
   delays?: [number, number][];
 };
-export type TripsResponse = { now: number; trips: TripDTO[] };
+/** `paths` holds each distinct encoded polyline once; a trip without an inline `path` uses `paths[pathRef]`. */
+export type TripsResponse = { now: number; trips: TripDTO[]; paths?: string[] };
 export type TripDetail = Omit<Schemas['TripDetail'], 'stops' | 'delays'> & {
   /** per stop: arr, dep (s after t0, scheduled), dist (m) */
   stops: [number, number, number][];
@@ -52,11 +54,11 @@ async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
 }
 
 export async function fetchTrips(box: Box, zoom: number, signal?: AbortSignal): Promise<TripsResponse> {
-  const res = await getJSON<{ now: number; trips: TripDTO[] | null }>(
+  const res = await getJSON<{ now: number; trips: TripDTO[] | null; paths: string[] | null }>(
     `/api/trips?${query(box, zoom)}`,
     signal,
   );
-  return { now: res.now, trips: res.trips ?? [] };
+  return { now: res.now, trips: res.trips ?? [], paths: res.paths ?? [] };
 }
 
 /** One trip's detail; null when the server no longer knows it (404). */

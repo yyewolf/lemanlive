@@ -22,6 +22,28 @@ describe('distanceAt', () => {
   });
 });
 
+describe('whole-metre stop distances', () => {
+  it('move the interpolated distance by at most 0.5 m, at every time', () => {
+    const exact: Timing[] = [
+      { arr: 0, dep: 60, dist: 0.4 },
+      { arr: 160, dep: 190, dist: 1000.5 },
+      { arr: 290, dep: 300, dist: 3000.49 },
+      { arr: 400, dep: 400, dist: 4999.6 },
+    ];
+    const rounded = exact.map((s) => ({ ...s, dist: Math.round(s.dist) }));
+    expect(rounded.map((s) => s.dist)).toEqual([0, 1001, 3000, 5000]);
+    let worst = 0;
+    for (let t = 60; t <= 400; t += 0.5) {
+      const a = distanceAt(exact, t);
+      const b = distanceAt(rounded, t);
+      expect(b.ok).toBe(a.ok);
+      worst = Math.max(worst, Math.abs(a.dist - b.dist));
+    }
+    expect(worst).toBeLessThanOrEqual(0.5);
+    expect(worst).toBeGreaterThan(0.4); // the bound is reached at the stops
+  });
+});
+
 describe('effective', () => {
   const sched: Timing[] = [
     { arr: 0, dep: 60, dist: 0 },
