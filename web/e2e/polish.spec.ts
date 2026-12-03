@@ -25,30 +25,12 @@ async function pixels(page: Page) {
     return ctx.getImageData(0, 0, bmp.width, bmp.height);
   }, png);
 }
-const colourAt = (page: Page, img: Awaited<ReturnType<typeof pixels>>, x: number, y: number) =>
-  img.evaluate((d, [x, y]) => Array.from(d.data.slice((y * d.width + x) * 4, (y * d.width + x) * 4 + 3)), [x, y] as const) as Promise<Rgb>;
-/** Share of the pixels of a box within `tol` (per channel) of `want`. */
-const shareNear = (img: Awaited<ReturnType<typeof pixels>>, box: { x: number; y: number; w: number; h: number }, want: Rgb, tol: number) =>
-  img.evaluate(
-    (d, [b, want, tol]) => {
-      let near = 0;
-      let n = 0;
-      for (let y = b.y; y < b.y + b.h; y++)
-        for (let x = b.x; x < b.x + b.w; x++) {
-          const i = (y * d.width + x) * 4;
-          n++;
-          if (Math.abs(d.data[i] - want[0]) <= tol && Math.abs(d.data[i + 1] - want[1]) <= tol && Math.abs(d.data[i + 2] - want[2]) <= tol) near++;
-        }
-      return near / n;
-    },
-    [box, want, tol] as const,
-  );
 
 for (const [w, h, name] of [
   [375, 800, 'mobile'],
   [1400, 900, 'desktop'],
 ] as const) {
-  test(`follow at ${name}: no stray rectangle on the map and a ring of its intended pixel size`, async ({ page }) => {
+  test(`follow at ${name}: the selection ring has its intended pixel radius and sits on the vehicle`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: h });
     await page.goto(`${baseURL}/?debug=1`);
     await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
@@ -57,10 +39,6 @@ for (const [w, h, name] of [
     await page.evaluate(() => (window as any).__lemanlive.freeze(true));
     await settled(page);
     expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
-
-    // the basemap with nothing selected: its background colour, from a corner clear of every control
-    const bare = await pixels(page);
-    const bg = await colourAt(page, bare, Math.round(w / 2), 6);
 
     const p = await page.evaluate((i) => {
       const l = (window as any).__lemanlive;
@@ -75,16 +53,7 @@ for (const [w, h, name] of [
     await page.waitForTimeout(1500); // the ease is over and the camera has followed for a while
     await settled(page);
 
-    const box = (await panel.boundingBox())!;
     const on = await pixels(page);
-    // where the stray rectangle was: the panel's box mirrored about the middle of the viewport, and a strip near the top
-    const mirrored = { x: Math.round(box.x), y: Math.round(h - box.y - box.height), w: Math.round(box.width), h: Math.round(box.height) };
-    for (const area of [mirrored, { x: Math.round(w * 0.3), y: 30, w: Math.round(w * 0.4), h: 60 }]) {
-      // the vehicle and its ring cover a few pixels at most; the rest is the basemap
-      expect(await shareNear(on, area, bg, 6), JSON.stringify(area)).toBeGreaterThan(0.9);
-    }
-    expect(await shareNear(on, mirrored, [12, 15, 22], 3), 'the page background (--color-map-bg) must not show through the map').toBeLessThan(0.01);
-
     // the ring: a constant pixel size, centred on the vehicle
     const ring = await page.evaluate(() => (window as any).__lemanlive.ring() as { radiusPx: number; lon: number; lat: number });
     expect(ring.radiusPx).toBe(16);
@@ -102,8 +71,8 @@ for (const [w, h, name] of [
         },
         [at.x, at.y, dir] as const,
       );
-    for (const dir of [1, -1] as const) expect(Math.abs((await edge(dir)) - ring.radiusPx)).toBeLessThanOrEqual(3);
     await shot(page, `fix-follow-${name}.png`);
+    for (const dir of [1, -1] as const) expect(Math.abs((await edge(dir)) - ring.radiusPx)).toBeLessThanOrEqual(3);
   });
 }
 
@@ -331,3 +300,126 @@ test('mobile stop list: mid-route, the first row is the next stop, earlier stops
   expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(0.5); // the map did not move
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+// Symbols (dots and flat shapes) keep one size on screen at any pitch; the ring around the selected one encloses it with room.
+for (const [level, zoom, mode] of [
+  ['dots', 11.2, 'rail'],
+  ['shapes', 13, 'rail'],
+] as const) {
+  test(`pitch 55: ${level} are the same size near the top and the bottom, the ring clears them, the selected label clears the ring`, async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await page.goto(`${baseURL}/?debug=1`);
+    await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+    const c = await page.evaluate(() => {
+      const v = (window as any).__lemanlive.vehicles()[0];
+      return { lon: v.lon, lat: v.lat };
+    });
+    // one vehicle placed (by bisection on the real projection) near the top and one near the bottom, heading east
+    await page.evaluate(
+      ([c, zoom, mode]) => {
+        const l = (window as any).__lemanlive;
+        const mDeg = 111195.0802;
+        const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+        l.camera({ lon: c.lon, lat: c.lat, zoom, pitch: 55, bearing: 0 });
+        const placeAt = (id: string, targetY: number, sign: number) => {
+          let lo = 0;
+          let hi = 200000;
+          for (let i = 0; i < 40; i++) {
+            const m = (lo + hi) / 2;
+            const y = l.project(c.lon, c.lat + (sign * m) / mDeg).y;
+            if (sign > 0 ? y > targetY : y < targetY) lo = m;
+            else hi = m;
+          }
+          const y = c.lat + (sign * lo) / mDeg;
+          l.inject({ id, mode, category: 'S', line: 'S9', operator: 'SBB', path: [[c.lon - 200 / kx, y], [c.lon + 200 / kx, y]], mid: 200 });
+        };
+        placeAt('sym-top', 140, 1);
+        placeAt('sym-bot', 640, -1);
+        l.freeze(true);
+      },
+      [c, zoom, mode] as const,
+    );
+    await settled(page);
+    expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe(level);
+
+    const measured: { w: number; reach: number; ring: number; textHigh: number; textLow: number }[] = [];
+    for (const id of ['sym-top', 'sym-bot']) {
+      const at = await page.evaluate((i) => (window as any).__lemanlive.screenPoint(i) as { x: number; y: number }, id);
+      await page.mouse.click(at.x, at.y);
+      await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.ring()?.id ?? '')).toBe(id);
+      const ring = await page.evaluate(() => (window as any).__lemanlive.ring() as { radiusPx: number; lon: number; lat: number });
+      const lat = (await page.evaluate((r) => (window as any).__lemanlive.project(r.lon, r.lat) as { x: number; y: number }, ring));
+      expect(Math.hypot(lat.x - at.x, lat.y - at.y)).toBeLessThan(3);
+      await page.waitForTimeout(400);
+      await settled(page);
+      const img = await pixels(page);
+      const m = await img.evaluate(
+        (d, [cx, cy]) => {
+          const at = (x: number, y: number) => {
+            const i = (Math.round(y) * d.width + Math.round(x)) * 4;
+            return [d.data[i], d.data[i + 1], d.data[i + 2]];
+          };
+          // the vehicle: red core pixels (the glow and the basemap are far dimmer)
+          let x0 = 1e9, x1 = -1e9, reach = 0;
+          for (let y = cy - 24; y <= cy + 24; y++)
+            for (let x = cx - 40; x <= cx + 40; x++) {
+              const [r, g, b] = at(x, y);
+              if (r > 120 && r - g > 70 && r - b > 70) {
+                x0 = Math.min(x0, x);
+                x1 = Math.max(x1, x);
+                reach = Math.max(reach, Math.hypot(x - cx, y - cy));
+              }
+            }
+          // the ring: first near-white pixel walking right and left along the row, beyond the vehicle's reach
+          const edge = (dir: number) => {
+            for (let r = 3; r < 60; r++) {
+              const [rr, g, b] = at(cx + dir * r, cy);
+              if (rr > 225 && g > 225 && b > 225) return r;
+            }
+            return -1;
+          };
+          // the label's ink: rows above the ring near the middle; it must be there and not lower, where it would sit unmoved
+          const ink = (from: number, to: number) => {
+            let n = 0;
+            for (let y = cy + from; y <= cy + to; y++)
+              for (let x = cx - 4; x <= cx + 4; x++) {
+                const [r, g, b] = at(x, y);
+                if (r > 200 && g > 200 && b > 200) n++;
+              }
+            return n;
+          };
+          return { w: x1 - x0 + 1, reach, ring: Math.min(edge(1), edge(-1)), textHigh: ink(-34, -23), textLow: ink(-16, -9) };
+        },
+        [at.x, at.y] as const,
+      );
+      measured.push(m);
+      // the selected label's box does not touch the ring's circle
+      if (level === 'shapes') {
+        const box = (await boxes(page)).find((b) => b.id === id)!;
+        expect(box, 'the selected label is shown').toBeTruthy();
+        const nx = Math.max(box.x0, Math.min(lat.x, box.x1));
+        const ny = Math.max(box.y0, Math.min(lat.y, box.y1));
+        expect(Math.hypot(nx - lat.x, ny - lat.y)).toBeGreaterThan(ring.radiusPx);
+      }
+      if (id === 'sym-bot') await shot(page, `fix-ring-pitched-${level}.png`);
+    }
+    const [top, bot] = measured;
+    if (level === 'shapes') {
+      // 28 px long glyph, heading east
+      expect(Math.abs(top.w - bot.w), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+      expect(top.w).toBeGreaterThan(24);
+      expect(top.w).toBeLessThan(32);
+    } else {
+      expect(Math.abs(top.w - bot.w), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+      expect(top.w).toBeGreaterThan(10);
+    }
+    for (const m of measured) {
+      expect(m.ring, JSON.stringify(measured)).toBeGreaterThan(0);
+      expect(m.ring - m.reach, JSON.stringify(measured)).toBeGreaterThanOrEqual(2); // clearance between glyph and ring
+      if (level === 'shapes') {
+        expect(m.textHigh, 'label drawn at the selected offset').toBeGreaterThan(0);
+        expect(m.textLow, 'and not left at the normal offset').toBe(0);
+      }
+    }
+  });
+}

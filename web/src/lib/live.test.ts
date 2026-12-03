@@ -178,7 +178,7 @@ describe('Live', () => {
     expect(vs[0].lon).toBeCloseTo(want.lon, 9);
     expect(vs[0].lat).toBeCloseTo(want.lat, 9);
     expect(vs[0].bearing).toBeCloseTo(want.bearing, 6);
-    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, rgb: [235, 0, 0] });
+    expect(vs[0]).toMatchObject({ id: 'ch:20261202:a', mode: 'rail', line: 'S1', alpha: 1, rgb: [245, 0, 0] });
   });
 
   it('drawDist is the same for a trip at its terminus whatever the zoom', async () => {

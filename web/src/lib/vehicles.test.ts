@@ -1,10 +1,12 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Vehicle } from './live';
 import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
-import { CarScene, ConstantPixelSize, fillCandidates, Headlights, Labels, metresPerPixel, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
+import { CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
@@ -626,12 +628,12 @@ describe('Vehicles.setSun', () => {
 
 describe('selection ring: a constant size on screen', () => {
   it('has a pixel radius per level and mode', () => {
-    // dots: the dot's radius + 3; shapes: half the glyph's length + 3; models: 16 px whatever the train's length
-    expect(ringRadiusPx('dots', 'rail')).toBe(10);
-    expect(ringRadiusPx('dots', 'bus')).toBe(6.5);
-    expect(ringRadiusPx('shapes', 'rail')).toBe(17);
-    expect(ringRadiusPx('shapes', 'tram')).toBe(14);
-    expect(ringRadiusPx('shapes', 'bus')).toBe(11);
+    // dots: the dot's radius + 4; shapes: half the glyph's length + 4; models: 16 px whatever the train's length
+    expect(ringRadiusPx('dots', 'rail')).toBe(11);
+    expect(ringRadiusPx('dots', 'bus')).toBe(7.5);
+    expect(ringRadiusPx('shapes', 'rail')).toBe(18);
+    expect(ringRadiusPx('shapes', 'tram')).toBe(15);
+    expect(ringRadiusPx('shapes', 'bus')).toBe(12);
     expect(ringRadiusPx('models', 'rail')).toBe(16);
     expect(ringRadiusPx('models', 'bus')).toBe(16);
   });
@@ -643,7 +645,7 @@ describe('selection ring: a constant size on screen', () => {
     const long = { ...train([[6, 46], [6, 46 + 1000 / M]], 500), id: 'ic' } as Vehicle;
     const vehicles = new Vehicles(fakeMap() as never);
     vi.unstubAllGlobals();
-    for (const [zoom, px] of [[11, 10], [14, 17], [17, 16]] as const) {
+    for (const [zoom, px] of [[11, 11], [14, 18], [17, 16]] as const) {
       vehicles.update([long], zoom, 'ic');
       const ring = given[given.length - 1].layers.find((l) => l.id === 'selected')!.props as {
         radiusUnits: string;
@@ -653,7 +655,7 @@ describe('selection ring: a constant size on screen', () => {
       expect(ring.radiusUnits).toBe('pixels');
       expect(ring.radiusMinPixels).toBe(0);
       expect(ring.getRadius(long)).toBe(px);
-      expect(vehicles.ring()).toEqual({ radiusPx: px, lon: long.lon, lat: long.lat });
+      expect(vehicles.ring()).toEqual({ id: 'ic', radiusPx: px, lon: long.lon, lat: long.lat });
     }
     vehicles.update([long], 17, null);
     expect(vehicles.ring()).toBeNull();
@@ -665,13 +667,13 @@ describe('one colour at every level', () => {
   const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M]];
   type Spec = { mode: Vehicle['mode']; line: string; category: string; operator: string; color?: string };
   const kinds: [string, Spec, [number, number, number]][] = [
-    ['an IC', { mode: 'rail', line: 'IC1', category: 'IC', operator: 'SBB' }, [235, 0, 0]],
-    ['a Léman Express train', { mode: 'rail', line: 'RL4', category: 'R', operator: 'SBB' }, [0x4f, 0x2e, 0x83]],
-    ['a TER', { mode: 'rail', line: 'C13', category: 'TER', operator: 'SNCF' }, [0x5a, 0x6b, 0x7b]],
-    ['a tram', { mode: 'tram', line: '15', category: 'T', operator: 'TPG' }, [0xe0, 0xa0, 0x40]],
+    ['an IC', { mode: 'rail', line: 'IC1', category: 'IC', operator: 'SBB' }, [0xf5, 0, 0]],
+    ['a Léman Express train', { mode: 'rail', line: 'RL4', category: 'R', operator: 'SBB' }, [0x8a, 0x63, 0xc8]],
+    ['a TER', { mode: 'rail', line: 'C13', category: 'TER', operator: 'SNCF' }, [0x67, 0x7b, 0x8d]],
+    ['a tram', { mode: 'tram', line: '15', category: 'T', operator: 'TPG' }, [0xd2, 0xa4, 0x5d]],
     ['a bus', { mode: 'bus', line: '3', category: 'B', operator: 'TPG' }, [0x80, 0xd8, 0xf0]],
     ['a boat', { mode: 'boat', line: 'M1', category: '', operator: 'Mouettes' }, [0x40, 0xd8, 0xa0]],
-    ['a coloured line', { mode: 'bus', line: '9', category: 'B', operator: 'TPG', color: '#123456' }, [0x12, 0x34, 0x56]],
+    ['a coloured line', { mode: 'bus', line: '9', category: 'B', operator: 'TPG', color: '#123456' }, [63, 98, 135]],
   ];
 
   for (const [what, extra, want] of kinds) {
@@ -736,11 +738,80 @@ describe('label thinning in Vehicles', () => {
     expect(vehicles.labelBoxes().map((b) => b.line)).toEqual(['14']);
   });
 
-  it('gives the labels and the ring a constant pixel size when pitched', () => {
-    const { text } = run([lv('rail', 'S1', 'rail', 6)], 'rail');
-    const ring = given[given.length - 1].layers.find((l) => l.id === 'selected')!.props as Record<string, any>;
-    for (const props of [text, ring]) expect(props.extensions[0].constructor.extensionName).toBe('ConstantPixelSize');
-    const inject = (text.extensions[0] as ConstantPixelSize).getShaders().inject;
-    expect(inject['vs:DECKGL_FILTER_SIZE']).toContain('constantPixelW / project.focalDistance');
+  it('moves the selected label up when selection changes and back when it ends: the accessor trigger follows the id', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap() as never);
+    vi.unstubAllGlobals();
+    const vs = [lv('bus', '14', 'bus', 6.00001), lv('far', '9', 'bus', 6.01)];
+    const text = () => given[given.length - 1].layers.find((l) => l.id === 'labels')!.props as Record<string, any>;
+    vehicles.update(vs, 14, null);
+    const none = text().updateTriggers.getPixelOffset;
+    vehicles.update(vs, 14, 'bus');
+    const sel = text().updateTriggers.getPixelOffset;
+    vehicles.update(vs, 14, null);
+    const back = text().updateTriggers.getPixelOffset;
+    expect(none).toBeNull();
+    expect(sel).toBe('bus');
+    expect(back).toBeNull();
+    expect(sel).not.toBe(none); // deck re-reads a function accessor only when its trigger changes
+    vehicles.update(vs, 14, 'bus');
+    expect(text().getPixelOffset(vs[0])).toEqual([0, -28]);
+    expect(text().getPixelOffset(vs[1])).toEqual([0, -18]);
   });
+
+  it('measures the label widths again once the fonts have loaded', () => {
+    const fonts = new EventTarget() as EventTarget & { ready: Promise<void> };
+    fonts.ready = new Promise(() => {});
+    let width = 7;
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap() as never);
+    vi.unstubAllGlobals();
+    resetLabelMeasure();
+    vi.stubGlobal('document', { fonts, createElement: () => ({ getContext: () => ({ measureText: () => ({ width }), set font(_: string) {} }) }) });
+    vehicles.update([lv('w1', 'WIDTHPROBE', 'rail', 6)], 14, null);
+    expect(vehicles.labelBoxes()[0].x1 - vehicles.labelBoxes()[0].x0).toBe(7 + 6);
+    width = 40; // the real font is wider than the fallback
+    fonts.dispatchEvent(new Event('loadingdone'));
+    vehicles.update([lv('w1', 'WIDTHPROBE', 'rail', 6)], 14, null);
+    vi.unstubAllGlobals();
+    expect(vehicles.labelBoxes()[0].x1 - vehicles.labelBoxes()[0].x0).toBe(40 + 6);
+    resetLabelMeasure();
+  });
+
+  it('gives the labels, the ring, the dots and the shapes a constant pixel size when pitched', () => {
+    const { text } = run([lv('rail', 'S1', 'rail', 6)], 'rail');
+    const layers = given[given.length - 1].layers;
+    const byId = (id: string) => layers.find((l) => l.id === id)!.props as Record<string, any>;
+    for (const props of [text, byId('selected'), byId('shapes')]) expect(props.extensions[0].constructor.extensionName).toBe('ConstantPixelSize');
+    expect(byId('shapes').billboard).toBe(false); // flat on the map
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap() as never);
+    vi.unstubAllGlobals();
+    vehicles.update([lv('rail', 'S1', 'rail', 6)], 11, null);
+    const dots = given[given.length - 1].layers;
+    for (const id of ['glow', 'core']) expect((dots.find((l) => l.id === id)!.props as Record<string, any>).extensions[0].constructor.extensionName).toBe('ConstantPixelSize');
+  });
+});
+
+describe('ConstantPixelSize against the installed deck.gl', () => {
+  // the hook it injects into, and every name its code uses, must still be in the vertex shaders of the layers it is used on
+  const root = path.resolve(import.meta.dirname, '../../node_modules/@deck.gl/layers');
+  const shaders = [
+    'dist/scatterplot-layer/scatterplot-layer-vertex.glsl.js',
+    'dist/icon-layer/icon-layer-vertex.glsl.js',
+    'dist/text-layer/multi-icon-layer/multi-icon-layer-vertex.glsl.js',
+    'dist/text-layer/text-background-layer/text-background-layer-vertex.glsl.js',
+  ];
+  for (const file of shaders) {
+    it(`${file.split('/').pop()} still has the hook and the names`, () => {
+      const src = readFileSync(path.join(root, file), 'utf8');
+      for (const name of ['DECKGL_FILTER_SIZE(', 'geometry.worldPosition = instancePositions;', 'project_position_to_clipspace(']) {
+        expect(src, name).toContain(name);
+      }
+      expect(Object.keys(CONSTANT_PIXEL_INJECT)).toEqual(['vs:DECKGL_FILTER_SIZE']);
+    });
+  }
 });

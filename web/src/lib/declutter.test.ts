@@ -94,6 +94,32 @@ describe('Declutter', () => {
     expect(frame(d, [a, { id: 'b', x: 140.5, y: 100, rank: 1 }], 64)).toEqual(['a', 'b']);
   });
 
+  it('a label wider than a grid cell (48 px) still meets the labels in the cells it spans', () => {
+    // 150 px wide, centred at 200: spans x 125..275, three to four cells; the small label at 270 sits in its last cell
+    const wide = { id: 'wide', x: 200, y: 100, w: 150, rank: 0 };
+    expect(frame(new Declutter(), [wide, { id: 'small', x: 270, y: 100, rank: 2 }], 0)).toEqual(['wide']);
+    expect(frame(new Declutter(), [wide, { id: 'small', x: 130, y: 100, rank: 2 }], 0)).toEqual(['wide']);
+    // clear of it, beyond the padding
+    expect(frame(new Declutter(), [wide, { id: 'small', x: 275 + 20 + ENTER_PAD, y: 100, rank: 2 }], 0)).toEqual(['wide', 'small']);
+  });
+
+  it('boxes that straddle a cell border still meet (the cell border is at x = 100 + 48 k on screen)', () => {
+    // 148 is a border (100 margin + 48): a at 140 spans 120..160, b at 156 spans 136..176: they overlap across the border
+    expect(frame(new Declutter(), [{ id: 'a', x: 140, y: 100, rank: 0 }, { id: 'b', x: 156, y: 100, rank: 1 }], 0)).toEqual(['a']);
+    // and a pair on opposite sides of it, 3 px apart in the clear, is refused to enter (needs ENTER_PAD = 4)
+    expect(frame(new Declutter(), [{ id: 'a', x: 100, y: 100, rank: 0 }, { id: 'b', x: 143, y: 100, rank: 1 }], 0)).toEqual(['a']);
+    expect(frame(new Declutter(), [{ id: 'a', x: 100, y: 100, rank: 0 }, { id: 'b', x: 144, y: 100, rank: 1 }], 0)).toEqual(['a', 'b']);
+  });
+
+  it('pads vertically too: boxes 16 px high stacked with a 3 px gap are refused, with 4 px they are shown', () => {
+    expect(frame(new Declutter(), [{ id: 'a', x: 100, y: 100, rank: 0 }, { id: 'b', x: 100, y: 100 + 16 + 3, rank: 1 }], 0)).toEqual(['a']);
+    expect(frame(new Declutter(), [{ id: 'a', x: 100, y: 100, rank: 0 }, { id: 'b', x: 100, y: 100 + 16 + 4, rank: 1 }], 0)).toEqual(['a', 'b']);
+    // a shown label does not need that gap to stay
+    const d = new Declutter();
+    frame(d, [{ id: 'a', x: 100, y: 100, rank: 0 }, { id: 'b', x: 100, y: 100 + 16 + 4, rank: 1 }], 0);
+    expect(frame(d, [{ id: 'a', x: 100, y: 100, rank: 0 }, { id: 'b', x: 100, y: 100 + 16, rank: 1 }], 16)).toEqual(['a', 'b']);
+  });
+
   it('keeps each label state when the list is reordered or grows', () => {
     const d = new Declutter();
     const bus = { id: 'bus', x: 100, y: 100, rank: 2 };

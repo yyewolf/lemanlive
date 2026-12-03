@@ -29,12 +29,27 @@ const SELECTED_LABEL_RISE = 28; // px: the selected vehicle's label clears its r
 /** The width of a label chip in px for a text: measured once per text on a canvas, else about 7.2 px per character. */
 const widthCache = new Map<string, number>();
 let measure: CanvasRenderingContext2D | null | undefined;
+/** Rises when the cache is cleared, so Vehicles measures its labels again. */
+let widthEpoch = 0;
+/** Forgets the measured widths: those taken with the fallback font are wrong once the real font has loaded. */
+export function forgetLabelWidths(): void {
+  widthCache.clear();
+  widthEpoch++;
+}
+/** Back to a fresh canvas and fonts listener (tests). */
+export function resetLabelMeasure(): void {
+  measure = undefined;
+  forgetLabelWidths();
+}
 function labelWidth(text: string): number {
   let w = widthCache.get(text);
   if (w === undefined) {
     if (measure === undefined) {
       measure = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
       if (measure) measure.font = `600 12px ${LABEL_FONT}`;
+      const fonts = typeof document === 'undefined' ? undefined : document.fonts;
+      fonts?.addEventListener?.('loadingdone', forgetLabelWidths);
+      fonts?.ready?.then(forgetLabelWidths);
     }
     w = (measure ? measure.measureText(text).width : text.length * 7.2) + 2 * LABEL_PAD_X;
     widthCache.set(text, w);
@@ -45,21 +60,31 @@ function labelWidth(text: string): number {
 /** Priority of a label: selected first, then rail, tram and metro, bus, the rest. */
 const LABEL_RANK: Record<Mode, number> = { rail: 0, tram: 1, metro: 1, bus: 2, boat: 3, funicular: 3, cablecar: 3 };
 
+/** The GLSL injected by `ConstantPixelSize` (exported for the test that checks the installed deck still has its hooks). */
+export const CONSTANT_PIXEL_INJECT = {
+  'vs:DECKGL_FILTER_SIZE':
+    'size.xy *= project_position_to_clipspace(geometry.worldPosition, vec3(0.0), vec3(0.0)).w / project.focalDistance;',
+};
+
 /**
- * Keeps the pixel size of billboarded text and circles constant on a pitched map. deck scales a billboard's pixel
- * offsets by its focal distance over the point's clip-space w, which is 1 only at the centre of the view: nearer
- * points came out larger. The offsets are scaled back by w / focalDistance.
+ * Keeps the pixel size of text, circles and flat glyphs constant on a pitched map. deck scales every pixel offset by
+ * focalDistance / w, where w is the clip-space depth of the anchor point: 1 at the centre of the view, so nearer points
+ * came out larger and farther ones smaller. The offsets are scaled back by w / focalDistance. Both branches of the
+ * vertex shaders (billboard: clip-space offset; flat: common-space offset) call DECKGL_FILTER_SIZE with the offset
+ * and apply the perspective afterwards, but in opposite order relative to DECKGL_FILTER_GL_POSITION, so w is computed
+ * inside the one hook used, from the anchor, and never taken from another hook.
+ *
+ * The hook is a function defined above the shader's attributes, so it reads the anchor from `geometry.worldPosition`,
+ * which every one of these shaders sets first thing in main().
+ *
+ * Written against deck.gl 9.4.2 (GLSL, WebGL) for ScatterplotLayer, IconLayer, TextLayer. It breaks, silently, if a
+ * later deck renames DECKGL_FILTER_SIZE, `geometry.worldPosition` or `project_position_to_clipspace`, uses WGSL (WebGPU) shaders, or stops passing the offset through that hook;
+ * vehicles.test.ts reads the installed shader sources and fails when the names are gone.
  */
 export class ConstantPixelSize extends LayerExtension {
   static override extensionName = 'ConstantPixelSize';
   override getShaders() {
-    return {
-      inject: {
-        'vs:#decl': 'float constantPixelW = 1.0;',
-        'vs:DECKGL_FILTER_GL_POSITION': 'constantPixelW = position.w;',
-        'vs:DECKGL_FILTER_SIZE': 'size.xy *= constantPixelW / project.focalDistance;',
-      },
-    };
+    return { inject: CONSTANT_PIXEL_INJECT };
   }
 }
 const CONSTANT_PIXELS = [new ConstantPixelSize()];
@@ -71,7 +96,7 @@ const lengthFor = (mode: Mode) => LENGTH[mode] ?? LENGTH.bus;
 /** Selection ring radius in pixels at the models level: it marks the vehicle's midpoint and does not grow with the train
  *  (a 200 m train at zoom 17 is 500 px long). */
 export const RING_MODELS_PX = 16;
-const RING_GAP_PX = 3;
+const RING_GAP_PX = 4; // the stroke's inner edge then clears the glyph by 3 px
 
 /** The selection ring's radius in screen pixels: just outside the dot or the whole glyph, a fixed size at models level. */
 export function ringRadiusPx(level: Level, mode: Mode): number {
@@ -504,6 +529,7 @@ export class Vehicles {
   private projector = new ScreenProjector();
   private labelWidths = new Float32Array(0);
   private widthsFor = -1; // the Labels version the widths were measured for
+  private widthsEpoch = -1; // and the font epoch
   private labelRise = [0, -LABEL_RISE] as [number, number];
   private selectedRise = [0, -SELECTED_LABEL_RISE] as [number, number];
   private selectedLabel: string | null = null;
@@ -653,7 +679,7 @@ export class Vehicles {
           getPixelOffset: (v: Vehicle) => (v.id === this.selectedLabel ? this.selectedRise : this.labelRise),
           getTextAnchor: 'middle',
           getAlignmentBaseline: 'center',
-          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame },
+          updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: selected },
         }),
         ring,
     ]);
@@ -666,8 +692,9 @@ export class Vehicles {
     const d = this.declutter;
     d.reserve(n);
     d.n = n;
-    if (this.widthsFor !== this.labels.version) {
+    if (this.widthsFor !== this.labels.version || this.widthsEpoch !== widthEpoch) {
       this.widthsFor = this.labels.version;
+      this.widthsEpoch = widthEpoch;
       if (this.labelWidths.length < n) this.labelWidths = new Float32Array(Math.max(64, 2 * n));
       for (let i = 0; i < n; i++) this.labelWidths[i] = labelWidth(data[i].line);
     }
@@ -756,7 +783,8 @@ export class Vehicles {
         },
       } as never,
       pickable: false,
-      billboard: false,
+      billboard: false, // lies flat on the map and turns with its heading; the extension keeps its length constant on screen
+      extensions: CONSTANT_PIXELS,
       sizeUnits: 'pixels',
       iconAtlas: this.atlas as unknown as string,
       iconMapping: ICON_MAPPING,
@@ -848,9 +876,9 @@ export class Vehicles {
   private ringRadius = (v: Vehicle) => ringRadiusPx(this.lvl, v.mode);
 
   /** The selection ring as last drawn: its radius in screen pixels and where it is centred (debug hook). */
-  ring(): { radiusPx: number; lon: number; lat: number } | null {
+  ring(): { id: string; radiusPx: number; lon: number; lat: number } | null {
     const v = this.ringFor;
-    return v ? { radiusPx: ringRadiusPx(this.lvl, v.mode), lon: v.lon, lat: v.lat } : null;
+    return v ? { id: v.id, radiusPx: ringRadiusPx(this.lvl, v.mode), lon: v.lon, lat: v.lat } : null;
   }
 
   private positionOf = (v: Vehicle, { target }: { target: Target }) => {
@@ -874,6 +902,7 @@ export class Vehicles {
       pickable: false,
       radiusUnits: 'pixels' as const,
       billboard: true, // face the camera: round dots even on a pitched map
+      extensions: CONSTANT_PIXELS, // and the same size low and high on a pitched screen
       getPosition: this.positionOf,
       updateTriggers: { getPosition: frame, getFillColor: frame, getRadius: frame },
     };
