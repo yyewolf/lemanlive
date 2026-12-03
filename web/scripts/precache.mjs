@@ -8,7 +8,7 @@ const fixed = ['/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.p
 const missing = fixed.filter((p) => !existsSync(new URL(`.${p}`, dist)));
 if (missing.length) throw new Error(`precache: not in dist: ${missing.join(', ')}`);
 const list = [...fixed];
-for (const f of readdirSync(new URL('assets/', dist))) if (f !== '.gitkeep') list.push(`/assets/${f}`);
+for (const f of readdirSync(new URL('assets/', dist))) if (f !== '.gitkeep' && !/\.(br|gz)$/.test(f)) list.push(`/assets/${f}`);
 list.sort();
 const hash = createHash('sha256');
 for (const p of list) hash.update(p).update(readFileSync(new URL(`.${p}`, dist)));
