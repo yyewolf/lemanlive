@@ -23,14 +23,56 @@ import (
 	"lemanlive/internal/timetable"
 )
 
+// version is set at release time with -ldflags "-X main.version=...".
+var version = "dev"
+
+const usage = `usage:
+  lemanlive                serve the API and the map
+  lemanlive update-graph   download the published track graph to LEMANLIVE_GRAPH`
+
 func main() {
-	if err := run(); err != nil {
+	var err error
+	switch args := os.Args[1:]; {
+	case len(args) == 0:
+		slog.Info("lemanlive starting", "version", version)
+		err = run()
+	case len(args) == 1 && args[0] == "update-graph":
+		err = updateGraph()
+	default:
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
 		slog.Error("lemanlive failed", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+// updateGraph replaces the graph at LEMANLIVE_GRAPH with the one CI publishes
+// for this build's format version, unless it is the same already. A running
+// server keeps its graph until it restarts.
+func updateGraph() error {
+	conf, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	slog.Info("checking the published track graph", "url", conf.GraphURL, "path", conf.Graph)
+	updated, err := railgraph.Fetch(ctx, &http.Client{Timeout: 15 * time.Minute}, conf.GraphURL, conf.Graph)
+	if err != nil {
+		return fmt.Errorf("update graph: %w", err)
+	}
+	if updated {
+		slog.Info("track graph updated; restart the server to use it", "path", conf.Graph)
+	} else {
+		slog.Info("track graph already up to date", "path", conf.Graph)
+	}
+	return nil
+}
+
+// loadConfig reads ./.env, then the environment.
+func loadConfig() (config, error) {
 	// Variables already set in the environment win over .env. A missing .env is normal.
 	if err := godotenv.Load(".env"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// godotenv parse errors quote the offending file text, which can hold secret
@@ -44,7 +86,18 @@ func run() error {
 	}
 	var conf config
 	if err := env.Parse(&conf); err != nil {
-		return fmt.Errorf("read environment: %w", err)
+		return conf, fmt.Errorf("read environment: %w", err)
+	}
+	if conf.GraphURL == "" {
+		conf.GraphURL = railgraph.ReleaseURL(railgraph.DefaultReleaseBase)
+	}
+	return conf, nil
+}
+
+func run() error {
+	conf, err := loadConfig()
+	if err != nil {
+		return err
 	}
 	cacheDir, addr := conf.Cache, conf.Addr
 
@@ -140,6 +193,8 @@ type config struct {
 	Addr  string `env:"LEMANLIVE_ADDR" envDefault:":8080"`
 	// Graph is the track graph built by `make graph`; absent means straight lines.
 	Graph string `env:"LEMANLIVE_GRAPH" envDefault:"./cache/graph.bin"`
+	// GraphURL is where update-graph downloads the graph; its checksum is GraphURL.sha256.
+	GraphURL string `env:"LEMANLIVE_GRAPH_URL"`
 	// FormationKey is the key of the Train Formation Service; empty switches formations off.
 	FormationKey string `env:"OTD_FORMATION_KEY"`
 	// FakeNow is an RFC 3339 instant for tests; the clock then starts there and keeps running.

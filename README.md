@@ -41,6 +41,7 @@ Frontend checks run from `web/`: `pnpm -C web test` (unit), `pnpm -C web check` 
 | `LEMANLIVE_FEEDS` | `./feeds.yaml` | Feed list |
 | `LEMANLIVE_ADDR` | `:8080` | Listen address |
 | `LEMANLIVE_GRAPH` | `./cache/graph.bin` | Track graph from `make graph`; missing means straight lines between stops |
+| `LEMANLIVE_GRAPH_URL` | the `graph-v<format>` release of this repository | Where `update-graph` downloads the graph |
 | `OTD_API_KEY` | none | Real-time API key |
 | `OTD_FORMATION_KEY` | none | Train Formation Service key; without it trains keep their category default size and `/api/trips/{id}/formation` answers 404 |
 | `LEMANLIVE_FAKE_NOW` | none | RFC 3339 instant; the real-time store, hub and API clock start there (tests only) |
@@ -83,7 +84,16 @@ The base map is OpenFreeMap (OpenStreetMap data). The Aerial button switches to 
 
 Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Trains, trams and the like run on the railway ways of their kind. A bus is routed over the roads that OpenStreetMap bus route relations run on; where that fails (a stop no relation passes, or relations that do not join up) the leg is routed again over every road a bus can drive on (motorway down to residential, and service roads tagged for buses). Without it they move in straight lines between stops; the server starts and works either way.
 
-Download the extracts (Switzerland is about 553 MB, Rhône-Alpes about 535 MB, which covers the Geneva and Annemasse area):
+A prebuilt graph is published every Monday on the release `graph-v<format>` (`graph-v1` today), built by `.github/workflows/graph.yml` from the two extracts below. To fetch it:
+
+```
+make update-graph                       # or: lemanlive update-graph
+docker run --rm -v lemanlive-cache:/cache ghcr.io/yyewolf/lemanlive update-graph
+```
+
+`update-graph` downloads the graph of the format this build reads to `LEMANLIVE_GRAPH`, checks it against the published SHA-256 and its header, and swaps it in with one rename; when the file is already the published one it downloads nothing. Restart the server afterwards. Run it from cron (or a Kubernetes CronJob before a rollout) to stay current. `LEMANLIVE_GRAPH_URL` points it at a mirror (the checksum is read from the same URL plus `.sha256`). Its provenance can be checked with `gh attestation verify cache/graph.bin --repo yyewolf/lemanlive`.
+
+To build it yourself, download the extracts (Switzerland is about 553 MB, Rhône-Alpes about 535 MB, which covers the Geneva and Annemasse area):
 
 ```
 curl -LO https://download.geofabrik.de/europe/switzerland-latest.osm.pbf
@@ -107,7 +117,27 @@ Use the full France extract (5.1 GB) only once French feeds are added.
 
 The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. It notices that the cached snapshot was routed with a different graph (or none), serves that snapshot at once and re-routes in the background; the new routes appear when that rebuild finishes. Later rebuilds (daily at 03:30 Zurich, or when a feed changes) use the graph too. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
 
-In Docker the graph is expected at `/cache/graph.bin` on the `/cache` volume. The image does not build it; put the file in the volume.
+In Docker the graph is expected at `/cache/graph.bin` on the `/cache` volume. The image does not build it; put the file in the volume (`update-graph` above puts the prebuilt one there).
+
+## Releases and CI
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request: Go vet, race tests and lint (golangci-lint, new issues only), the web type check, unit tests and build, the Playwright suite, and a two-platform Docker build. CodeQL, OpenSSF Scorecard and a dependency review run beside it; Dependabot updates Go modules, web packages, actions and the Docker base images weekly. Actions and base images are pinned by digest.
+
+Push a tag to release: `git tag v0.1.0 && git push origin v0.1.0`. The release runs CI again, then:
+
+- GoReleaser builds `lemanlive` (web map embedded) and `railgraph` for Linux, macOS and Windows on amd64 and arm64, with checksums, an SPDX SBOM per archive, and a changelog grouped by conventional-commit type.
+- The image `ghcr.io/yyewolf/lemanlive:<version>` is built for linux/amd64 and linux/arm64 with BuildKit SBOM and provenance, then signed with cosign (keyless).
+- Both get SLSA build provenance from GitHub, made inside reusable workflows (SLSA Build L3). Verify:
+
+```
+gh attestation verify lemanlive_0.1.0_linux_amd64.tar.gz --repo yyewolf/lemanlive \
+  --signer-workflow yyewolf/lemanlive/.github/workflows/release-binaries.yml
+gh attestation verify oci://ghcr.io/yyewolf/lemanlive:0.1.0 --repo yyewolf/lemanlive \
+  --signer-workflow yyewolf/lemanlive/.github/workflows/release-image.yml
+cosign verify ghcr.io/yyewolf/lemanlive:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/yyewolf/lemanlive/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## Data
 

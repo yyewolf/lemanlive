@@ -1,4 +1,4 @@
-.PHONY: test build dev graph
+.PHONY: test build dev graph update-graph
 
 test:
 	go test ./...
@@ -13,3 +13,6 @@ dev:
 
 graph:
 	go run ./cmd/railgraph -o $${LEMANLIVE_GRAPH:-./cache/graph.bin} $(PBF)
+
+update-graph:
+	go run -tags timetzdata ./cmd/lemanlive update-graph

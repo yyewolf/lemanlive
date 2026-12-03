@@ -156,3 +156,19 @@ func TestIdentifiedRouter(t *testing.T) {
 		t.Fatal(got, id)
 	}
 }
+
+func TestConfig_GraphURL(t *testing.T) {
+	t.Chdir(t.TempDir()) // no .env
+	t.Setenv("LEMANLIVE_GRAPH_URL", "")
+	c, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://github.com/yyewolf/lemanlive/releases/download/graph-v1/graph.bin"; c.GraphURL != want {
+		t.Errorf("default GraphURL = %q, want %q", c.GraphURL, want)
+	}
+	t.Setenv("LEMANLIVE_GRAPH_URL", "https://mirror.test/graph.bin")
+	if c, err = loadConfig(); err != nil || c.GraphURL != "https://mirror.test/graph.bin" {
+		t.Errorf("override = %q, %v", c.GraphURL, err)
+	}
+}
