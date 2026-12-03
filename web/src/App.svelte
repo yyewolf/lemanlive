@@ -239,8 +239,10 @@
     const onRestored = (s: SelectionState) => {
       if (s.phase === 'gone') {
         restoring = null;
+        // an old link: the panel says the trip is gone, and nothing is followed
         pending.cancel();
-        select(null); // an old link: leave the app with nothing selected
+        followed = false;
+        writeHashRef();
       } else if (s.phase === 'ready' && s.detail) {
         restoring = null;
         if (!live.has(s.id!)) live.addPinned(s.detail); // not in the view the server sent
@@ -260,8 +262,7 @@
         // the ring is drawn at once when the stop is on the map, else when its board says where it is
         stopLayers.setSelected(s.id === null ? null : (s.detail ?? stopLayers.find(s.id) ?? null));
         if (s.id !== null && s.id === restoringStop && (s.phase === 'gone' || s.phase === 'ready')) {
-          restoringStop = null;
-          if (s.phase === 'gone') selectStop(null); // an old link: leave the app with nothing selected
+          restoringStop = null; // an old link: the panel says the stop is gone
         }
         if (s.id !== null && s.id === showStop && s.detail) {
           showStop = null;
@@ -559,8 +560,15 @@
       };
     };
     const writeHash = () => {
-      const h = formatHash(scene());
-      if (h !== location.hash) history.replaceState(history.state, '', location.pathname + location.search + h);
+      const sc = scene();
+      const h = formatHash(sc);
+      if (h === location.hash) return;
+      // Opening a trip, a stop or a route is a step the browser's Back button undoes; map moves, follow and closing
+      // rewrite the step they happen in.
+      const was = parseHash(location.hash);
+      const key = (s: Scene) => `${s.trip ?? ''}|${s.stop ?? ''}|${s.route?.to ?? ''}`;
+      const opened = key(sc) !== key(was) && key(sc) !== '||';
+      history[opened ? 'pushState' : 'replaceState'](history.state, '', location.pathname + location.search + h);
     };
     writeHashRef = writeHash;
     const hashes = viewSender(writeHash, () => true, 500);

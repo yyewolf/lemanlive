@@ -143,7 +143,7 @@ test('a vehicle wins over the stop under it', async ({ page }) => {
   expect(new URL(page.url()).hash).not.toContain('stop=');
 });
 
-test('a link opens its stop without taking focus; an unknown stop leaves nothing selected', async ({ page }) => {
+test('a link opens its stop without taking focus; an unknown stop says so', async ({ page }) => {
   await page.goto(`${server.baseURL}/?debug=1#map=13.00/46.2102/6.1424/0/0&stop=${CORNAVIN}`);
   const panel = stopPanel(page, 'Genève, gare Cornavin');
   await expect(panel).toBeVisible({ timeout: 30_000 });
@@ -154,8 +154,10 @@ test('a link opens its stop without taking focus; an unknown stop leaves nothing
   await page.goto(`${server.baseURL}/?debug=1#map=13.00/46.2102/6.1424/0/0&stop=nowhere`);
   await page.reload();
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
-  await expect.poll(() => new URL(page.url()).hash, { timeout: 30_000 }).not.toContain('stop=');
-  await expect(page.getByRole('region').filter({ has: page.getByRole('button', { name: 'Close' }) })).toHaveCount(0);
+  const gone = page.getByRole('region').filter({ has: page.getByRole('button', { name: 'Close' }) });
+  await expect(gone.getByText('This stop is not in the timetable.')).toBeVisible({ timeout: 30_000 });
+  await gone.getByRole('button', { name: 'Close' }).click();
+  await expect.poll(() => new URL(page.url()).hash).not.toContain('stop=');
 });
 
 test('on a phone the stop panel is a bottom sheet inside the screen', async ({ page }) => {

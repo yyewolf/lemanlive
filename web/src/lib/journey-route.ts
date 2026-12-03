@@ -29,7 +29,7 @@ export type RouteLayer = Pick<JourneyLayer, 'show' | 'here' | 'picking' | 'fit' 
  * position is the app's one `UserPosition`, which also draws the dot on the map: when it is known a route starts there at
  * once, unless the user chose a start on the map, which stays the start of later routes until they ask for their
  * position again. Only a chosen start has a marker of the route's own. The browser is only ever asked from `open` and
- * `locate`, which the user's own click calls: never from `restore`, which a link calls.
+ * `locate`, which the user's own click calls. `restore`, which a link calls, asks only when that cannot prompt.
  */
 export class Route {
   private geo: UserPosition;
@@ -78,6 +78,12 @@ export class Route {
       return;
     }
     this.begin({ id: to, name: '' }, from);
+    // A reload of a route from the user's position: where the permission is already granted the browser answers
+    // without a prompt, so the route starts where it did. Otherwise nothing is asked.
+    if (this.state && !this.state.origin) {
+      this.asking = true;
+      void this.geo.locateIfGranted();
+    }
     this.nameOf(to).then(
       (name) => {
         if (this.state?.destination.id !== to || this.state.destination.name !== '') return; // another route since
