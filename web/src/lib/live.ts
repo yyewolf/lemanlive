@@ -1,6 +1,7 @@
 import type { Box, FeedStatus, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { vehicleColor, type Rgb } from './palette';
 import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
+import { dimsFrom, type Formation } from './formation';
 import { GeomTable } from './geomtable';
 import { reversals, type PathGeom, type Pose, type Reversals } from './path';
 import { distanceAt, distanceInto, ease, effective, type At, type Timing } from './position';
@@ -110,6 +111,7 @@ export class Live {
   private trips = new Map<string, Tracked>();
   private offsetMs = 0;
   private pinned: string | null = null;
+  private formationOf: (id: string) => Formation | undefined = () => undefined;
   private lastContact: number;
   private lastFrame: number | null = null;
 
@@ -171,8 +173,32 @@ export class Live {
     this.addTrip(dto);
   }
 
+  /** Where real train formations come from: a trip with one is drawn with its real car count and length. */
+  useFormations(get: (id: string) => Formation | undefined): void {
+    this.formationOf = get;
+  }
+
+  /** Re-reads the formation of a trip already drawn (its answer arrived or changed). Once per answer, not per frame. */
+  refreshDims(id: string): void {
+    const t = this.trips.get(id);
+    if (!t) return;
+    t.vehicle.dims = this.dimsOf(id, t.vehicle.mode, t.vehicle.category);
+    t.length = trainLength(t.vehicle.dims);
+  }
+
+  private dimsOf(id: string, mode: Mode, category: string): Dims {
+    const base = dimsFor(mode, category);
+    const f = this.formationOf(id);
+    return f ? dimsFrom(f, base) : base;
+  }
+
   has(id: string): boolean {
     return this.trips.has(id);
+  }
+
+  /** The vehicles of the last `vehicles()` frame, without advancing it: the same reused array, read only. */
+  lastVehicles(): readonly Vehicle[] {
+    return this.out;
   }
 
   /** Server time in ms for a client time. */
@@ -399,7 +425,7 @@ export class Live {
     const eff = effective(sched, dto.delays);
     const rev = reversals(geom.folds, sched.map((s) => s.dist));
     const mode = dto.mode as Mode;
-    const dims = dimsFor(mode, dto.category);
+    const dims = this.dimsOf(dto.id, mode, dto.category);
     this.trips.set(dto.id, {
       t0: dto.t0,
       sched,

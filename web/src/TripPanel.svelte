@@ -2,9 +2,11 @@
   import { onMount } from 'svelte';
   import type { TripDetail } from './lib/api';
   import { panelModel } from './lib/detail';
+  import { describeFormation, type Formation } from './lib/formation';
 
   let {
     detail,
+    formation = null,
     state: phase,
     nowSec,
     live,
@@ -15,6 +17,8 @@
     onclose,
   }: {
     detail: TripDetail | null;
+    /** The train's real cars, when the server knows them. */
+    formation?: Formation | null;
     state: 'loading' | 'ready' | 'gone' | 'error';
     /** server time, unix seconds */
     nowSec: number;
@@ -39,6 +43,8 @@
   const earlier = $derived(model ? model.stops.filter((s) => s.passed) : []);
   const shown = $derived(model ? model.stops.filter((s) => showEarlier || !s.passed) : []);
   const firstNext = $derived(model ? model.stops.findIndex((s) => !s.passed) : -1);
+  const cars = $derived(formation?.cars.length ? formation : null);
+  const classOf = (c: Formation['cars'][number]) => (c.traction ? '' : c.first > 0 && c.second > 0 ? '1 2' : c.first > 0 ? '1' : c.second > 0 ? '2' : '');
   const firstShown = $derived(model && firstNext >= 0 ? model.stops[firstNext] : undefined);
 </script>
 
@@ -61,6 +67,16 @@
   {:else}
     <div class="body">
       <p class="what">{model.destination ? `${model.kind} to ${model.destination}` : model.kind}</p>
+      {#if cars}
+        <div class="train">
+          <p class="count">{cars.cars.length} {cars.cars.length === 1 ? 'car' : 'cars'} · {Math.round(cars.length)} m</p>
+          <div class="strip" role="img" aria-label={describeFormation(cars)}>
+            {#each cars.cars as c, i (i)}
+              <span class="car" class:closed={c.closed} style:flex-grow={c.length} aria-hidden="true">{classOf(c)}{#if c.restaurant}<span class="mark">R</span>{/if}</span>
+            {/each}
+          </div>
+        </div>
+      {/if}
       <dl>
         <div><dt>Status</dt><dd>{model.delay}</dd></div>
         {#if model.operator}<div><dt>Operator</dt><dd>{model.operator}</dd></div>{/if}
@@ -175,6 +191,43 @@
     padding-top: var(--space-2);
     color: var(--color-muted);
     font-size: var(--text-xs);
+  }
+  .train {
+    padding: var(--space-2) var(--space-3) var(--space-3);
+    border-top: var(--rule-w) solid var(--color-rule);
+  }
+  .count {
+    margin: 0 0 var(--space-2);
+    color: var(--color-ink-2);
+  }
+  .strip {
+    display: flex;
+    gap: var(--rule-w);
+  }
+  .car {
+    box-sizing: border-box;
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--rule-w);
+    height: calc(var(--space-4) + var(--space-1));
+    background: var(--color-paper-2);
+    border: var(--rule-w) solid var(--color-ink-2);
+    border-radius: var(--radius);
+    color: var(--color-ink);
+    font-size: var(--text-xs);
+    line-height: var(--leading-tight);
+    overflow: hidden;
+  }
+  .car.closed {
+    background: transparent;
+    border-color: var(--color-rule);
+    color: var(--color-muted);
+  }
+  .mark {
+    font-weight: var(--weight-strong);
   }
   dl {
     margin: 0;

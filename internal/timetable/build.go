@@ -27,15 +27,15 @@ const (
 const maxDays = 32 // one bit per day in a trip's service mask
 
 type route struct {
-	line, category, operator, color string
-	mode                            gtfs.Mode
+	line, category, operator, agency, color string
+	mode                                    gtfs.Mode
 }
 
 type tripRec struct {
-	id, headsign string
-	route        *route
-	mask         uint32 // bit i set: service runs on days[i]
-	bad          string // first skip reason found while reading stop_times
+	id, headsign, number string
+	route                *route
+	mask                 uint32 // bit i set: service runs on days[i]
+	bad                  string // first skip reason found while reading stop_times
 }
 
 type stopRow struct {
@@ -174,6 +174,7 @@ func (b *builder) readRoutes() error {
 			line:     strings.Clone(r.Get("route_short_name")),
 			category: strings.Clone(r.Get("route_desc")),
 			operator: b.operators[r.Get("agency_id")],
+			agency:   strings.Clone(r.Get("agency_id")),
 			color:    color,
 			mode:     mode,
 		}
@@ -217,7 +218,7 @@ func (b *builder) readTrips() error {
 		}
 		id := strings.Clone(r.Get("trip_id"))
 		b.tripIdx[id] = int32(len(b.trips))
-		b.trips = append(b.trips, tripRec{id: id, headsign: headsigns.get(r.Get("trip_headsign")), route: rt, mask: mask})
+		b.trips = append(b.trips, tripRec{id: id, headsign: headsigns.get(r.Get("trip_headsign")), number: strings.Clone(r.Get("trip_short_name")), route: rt, mask: mask})
 		return nil
 	})
 }
@@ -379,6 +380,8 @@ func (b *builder) assemble() *FeedData {
 					Category:   tr.route.category,
 					Headsign:   tr.headsign,
 					Operator:   tr.route.operator,
+					AgencyID:   tr.route.agency,
+					Number:     tr.number,
 					Color:      tr.route.color,
 					Mode:       tr.route.mode,
 					Stops:      stops,

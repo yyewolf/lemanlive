@@ -1,6 +1,7 @@
 <script lang="ts">
   import { mount, onMount, unmount } from 'svelte';
-  import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
+  import { fetchFormation, fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
+  import { Formations, type Formation } from './lib/formation';
   import { Vehicles } from './lib/vehicles';
   import { Live, type Status, type Vehicle } from './lib/live';
   import { basemapState, moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
@@ -25,6 +26,8 @@
   let selectedId = $state<string | null>(null);
   let detail = $state<TripDetail | null>(null);
   let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
+  let formation = $state<Formation | null>(null); // the selected train's real cars
+  let creditFormations = $state(false); // a formation has been shown: credit its source
   let nowSec = $state(0);
   let followed = $state(false);
   let focusOnOpen = $state(true);
@@ -122,15 +125,57 @@
     vehicles.setOverImagery(basemap === 'aerial');
     const cands: Candidate[] = [];
 
+    // Real train formations: asked for the selected train and for the trains drawn as models in view; a trip's answer
+    // replaces its default size (Live reads it when it adds the trip and on each answer, never per frame).
+    const formations = new Formations(fetchFormation, () => live.serverNowMs(Date.now()));
+    live.useFormations((id) => formations.get(id));
+    formations.onchange = (id) => {
+      live.refreshDims(id);
+      const f = formations.get(id);
+      if (f) creditFormations = true;
+      if (id === selectedId) formation = f ?? null;
+    };
+    // scratch for the pass below, reused so a tick allocates no objects
+    const nearIds: string[] = [];
+    const nearD: number[] = [];
+    const askFormations = () => {
+      if (selectedId !== null && detail?.mode === 'rail') formations.want(selectedId);
+      if (vehicles.level() !== 'models' || formations.free() === 0) return;
+      const b = map.getBounds();
+      const c = map.getCenter();
+      const w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
+      nearIds.length = nearD.length = 0;
+      const frame = live.lastVehicles();
+      for (let i = 0; i < frame.length; i++) {
+        const v = frame[i];
+        if (v.mode !== 'rail' || v.lon < w || v.lon > e || v.lat < s || v.lat > n || !formations.due(v.id)) continue;
+        nearIds.push(v.id);
+        nearD.push(Math.hypot(v.lon - c.lng, v.lat - c.lat));
+      }
+      // the middle of the screen first, when more trains are due than requests may run
+      for (let k = formations.free(); k > 0 && nearIds.length > 0; k--) {
+        let best = 0;
+        for (let i = 1; i < nearD.length; i++) if (nearD[i] < nearD[best]) best = i;
+        formations.want(nearIds[best]);
+        nearIds.splice(best, 1);
+        nearD.splice(best, 1);
+      }
+    };
+    const formationTimer = setInterval(askFormations, 500); // twice a second, not per frame
+
     // The panel's trip is pinned so it survives view changes, and refetched every 30 s.
     const selection = new Selection({
       fetchTrip,
       pin: (id) => live.pin(id),
       onState: (s) => {
         selectedId = s.id;
+        formation = (s.id !== null ? formations.get(s.id) : undefined) ?? null;
         detail = s.detail;
         detailState = s.phase;
-        if (s.phase === 'ready') nowSec = serverSec(); // the panel's next stop follows the server's clock, not a stale reading
+        if (s.phase === 'ready') {
+          nowSec = serverSec();
+          askFormations(); // a rail trip's formation, without waiting for the next tick
+        } // the panel's next stop follows the server's clock, not a stale reading
         if (s.id !== null && s.id === restoring) onRestored(s);
       },
       refreshMs: DETAIL_REFRESH_MS,
@@ -430,6 +475,7 @@
       cancelEaseEnd();
       panelBox.stop();
       clearInterval(clockTimer);
+      clearInterval(formationTimer);
       views.cancel();
       hashes.cancel();
       selection.destroy();
@@ -460,6 +506,7 @@
   {#key selectedId}
   <TripPanel
     {detail}
+    {formation}
     state={detailState}
     {nowSec}
     live={status === 'live'}
@@ -474,7 +521,7 @@
   />
   {/key}
 {/if}
-<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} />
+<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
 
 <style>
   .map {

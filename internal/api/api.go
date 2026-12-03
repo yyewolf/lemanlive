@@ -41,6 +41,7 @@ type API struct {
 	st     atomic.Pointer[state]
 	front  fs.FS
 	hub    *Hub
+	forms  Formations // nil: no formation data
 }
 
 // New builds the API and keeps its index in step with store snapshots.
@@ -62,6 +63,10 @@ func New(store *timetable.Store, delays Delays, clock func() time.Time) *API {
 // Hub returns the hub that fans real-time changes out to stream subscribers.
 func (a *API) Hub() *Hub { return a.hub }
 
+// SetFormations enables /api/trips/{id}/formation. Call it before serving;
+// without it the endpoint answers 404.
+func (a *API) SetFormations(f Formations) { a.forms = f }
+
 // SetFrontend replaces the filesystem served at "/" (index.html fallback).
 func (a *API) SetFrontend(f fs.FS) { a.front = f }
 
@@ -75,6 +80,10 @@ func (a *API) Register(api huma.API) {
 		OperationID: "get-trip", Method: http.MethodGet, Path: "/api/trips/{id}",
 		Summary: "One trip with its stops and estimated position",
 	}, a.getTrip)
+	huma.Register(api, huma.Operation{
+		OperationID: "get-trip-formation", Method: http.MethodGet, Path: "/api/trips/{id}/formation",
+		Summary: "Cars of a train on its current leg, front first; 404 when unknown",
+	}, a.getFormation)
 	huma.Register(api, huma.Operation{
 		OperationID: "get-status", Method: http.MethodGet, Path: "/api/status",
 		Summary: "Feed and real-time status",

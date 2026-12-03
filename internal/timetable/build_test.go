@@ -82,7 +82,7 @@ func TestBuildFeed_Basics(t *testing.T) {
 	}
 	tr := got["ch:20261201:t_rail"]
 	if tr.Feed != "ch" || tr.Line != "S10" || tr.Category != "S" || tr.Headsign != "Annemasse" ||
-		tr.Operator != "Sihltal-Zürich-Uetliberg-Bahn" || tr.Mode != gtfs.ModeRail || tr.Color != "" || tr.Day != 20261201 {
+		tr.Operator != "Sihltal-Zürich-Uetliberg-Bahn" || tr.AgencyID != "78" || tr.Number != "1" || tr.Mode != gtfs.ModeRail || tr.Color != "" || tr.Day != 20261201 {
 		t.Errorf("unexpected trip fields: %+v", tr)
 	}
 	if len(tr.Stops) != 3 || len(tr.Path) != 3 {
@@ -237,6 +237,7 @@ func TestBuildFeed_KeepsDidok(t *testing.T) {
 	if got := fd.Stops[tr.Stops[0].Stop].Didok; got != "8501008" {
 		t.Errorf("Didok of first stop = %q, want 8501008", got)
 	}
+	tr = tripsByGTFS(fd, "t_tram_freq")["ch:20261202:t_tram_freq#0"]
 	if got := fd.Stops[tr.Stops[1].Stop].Didok; got != "" {
 		t.Errorf("Didok of a stop without one = %q, want empty", got)
 	}

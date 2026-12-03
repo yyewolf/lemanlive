@@ -34,6 +34,7 @@ Frontend checks run from `web/`: `pnpm -C web test` (unit), `pnpm -C web check` 
 | `LEMANLIVE_ADDR` | `:8080` | Listen address |
 | `LEMANLIVE_GRAPH` | `./cache/graph.bin` | Track graph from `make graph`; missing means straight lines between stops |
 | `OTD_API_KEY` | none | Real-time API key |
+| `OTD_FORMATION_KEY` | none | Train Formation Service key; without it trains keep their category default size and `/api/trips/{id}/formation` answers 404 |
 | `LEMANLIVE_FAKE_NOW` | none | RFC 3339 instant; the real-time store, hub and API clock start there (tests only) |
 
 Docker: `docker build -t lemanlive .`, then `docker run -p 8080:8080 -v lemanlive-cache:/cache lemanlive`. Pass `OTD_API_KEY` with `-e`.
@@ -46,6 +47,7 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 
 - `GET /api/trips?bbox=minLon,minLat,maxLon,maxLat&zoom=12`: trips active in the next 10 minutes
 - `GET /api/trips/{id}`: stops and estimated position of one trip
+- `GET /api/trips/{id}/formation`: the cars of a Swiss train on its current leg (404 without `OTD_FORMATION_KEY` or data, 503 with `Retry-After: 60` when the service cannot be asked). The cars come in the service's physical order, so the strip may be reversed relative to the direction of travel. `validUntil` says when the set of cars changes at a later stop.
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
 
