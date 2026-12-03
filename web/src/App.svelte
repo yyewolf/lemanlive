@@ -71,6 +71,9 @@
     return open ? `${open} · LemanLive` : 'LemanLive';
   });
   let routeRef: Route | undefined;
+  // the trips the shown journey rides: while a route is open every other vehicle is drawn faint, so the route reads
+  let routeTrips: Set<string> | null = null;
+  const routeDim = (zoom: number) => (zoom < 9 ? 0.1 : 0.25); // far out the faint dots still add up to a blob
   let journeyEl = $state<HTMLElement>();
   let showTripRef: (id: string) => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
@@ -644,6 +647,14 @@
           for (let i = 0; i < extra.length; i++) withExtra.push(extra[i]);
           all = withExtra;
         }
+        // Live sets each alpha anew every frame, so this never compounds
+        if (route !== null && routeTrips !== null) {
+          const dim = routeDim(map.getZoom());
+          for (let i = 0; i < all.length; i++) {
+            const v = all[i];
+            if (!routeTrips.has(v.id) && v.id !== selectedId) v.alpha *= dim;
+          }
+        }
         // a restored follow starts once the trip is on screen (its clock may not have synced before)
         if (pending.armed()) {
           const id = pending.poll(wall, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));
@@ -819,7 +830,10 @@
     onpick={() => routeRef?.pick()}
     oncancelpick={() => routeRef?.cancelPick()}
     hidden={selectedId !== null || stopId !== null}
-    onjourney={(j) => routeRef?.show(j)}
+    onjourney={(j) => {
+      routeTrips = j ? new Set(j.legs.flatMap((l) => (l.kind === 'ride' ? [l.trip.id] : []))) : null;
+      routeRef?.show(j);
+    }}
     onride={(id) => showTripRef(id)}
     onlocate={() => routeRef?.locate()}
     onclose={() => {

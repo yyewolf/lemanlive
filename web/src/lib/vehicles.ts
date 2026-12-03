@@ -9,7 +9,7 @@ import { chordBearing, type PathGeom, type Pose } from './path';
 import { carDistances, carLengthOn, carScale } from './chain';
 import { carMesh, heightBoost, heightOf, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, widthOf, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
 import { radiusFor } from './palette';
-import { levelFor, type Level } from './zoom';
+import { dotScale, levelFor, type Level } from './zoom';
 import { Declutter } from './declutter';
 import { Drawn, nearScale, STILL_MAX_MS, STILL_PX } from './pace';
 import { ScreenProjector } from './screen';
@@ -18,7 +18,6 @@ import { tokenColor } from './token';
 import { hiddenFarRim, labelOffset, rimPx, Outline, outlineWidthMetres, outlineWidthPx } from './outline';
 import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
-const GLOW_SCALE = 2.5;
 const GLOW_ALPHA = 0.18 * 255;
 const CORE_ALPHA = 0.95 * 255;
 const BUS_LABEL_ZOOM = 13;
@@ -1089,6 +1088,7 @@ export class Vehicles {
       target[3] = alpha * v.alpha;
       return target as unknown as Uint8ClampedArray; // deck types colours as typed arrays; plain arrays work
     };
+    const scale = dotScale(this.zoom);
     const common = {
       data: vs,
       pickable: false,
@@ -1102,7 +1102,7 @@ export class Vehicles {
       new ScatterplotLayer<Vehicle>({
         ...common,
         id: 'glow',
-        getRadius: (v: Vehicle) => radiusFor(v.mode) * GLOW_SCALE,
+        getRadius: (v: Vehicle) => radiusFor(v.mode) * scale.glow,
         getFillColor: colorWith(GLOW_ALPHA),
         parameters: {
           blend: true,
@@ -1115,7 +1115,7 @@ export class Vehicles {
       new ScatterplotLayer<Vehicle>({
         ...common,
         id: 'core',
-        getRadius: (v: Vehicle) => radiusFor(v.mode),
+        getRadius: (v: Vehicle) => radiusFor(v.mode) * scale.core,
         getFillColor: colorWith(CORE_ALPHA),
         // over imagery a dark edge (deck centres the stroke on the radius edge, so the dot gives up half of it)
         ...(this.overImagery
