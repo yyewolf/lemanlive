@@ -377,16 +377,32 @@ func (x *Stops) Search(q string, limit int) []int {
 		i    int32
 	}
 	var hits []hit
-	for i := range x.stations {
-		tier := matchTier(x.stations[i].fold, fq, words)
-		for _, a := range x.stations[i].alias {
-			if t := matchTier(a, fq, words); t >= 0 && (tier < 0 || t < tier) {
-				tier = t
+	collect := func(rank func(name string) int8) {
+		for i := range x.stations {
+			tier := rank(x.stations[i].fold)
+			for _, a := range x.stations[i].alias {
+				if t := rank(a); t >= 0 && (tier < 0 || t < tier) {
+					tier = t
+				}
+			}
+			if tier >= 0 {
+				hits = append(hits, hit{tier, int32(i)})
 			}
 		}
-		if tier >= 0 {
-			hits = append(hits, hit{tier, int32(i)})
+	}
+	collect(func(name string) int8 { return matchTier(name, fq, words) })
+	// Nothing as typed. People write "gare de Lausanne" and "Zürich Hauptbahnhof"
+	// where the feed says "Lausanne" and "Zürich HB", and they mistype: try
+	// the query without its station words, then with one slip per word.
+	if len(hits) == 0 {
+		if plain := plainStationWords(words); plain != nil {
+			pq := strings.Join(plain, " ")
+			collect(func(name string) int8 { return matchTier(name, pq, plain) })
+			words = plain
 		}
+	}
+	if len(hits) == 0 {
+		collect(func(name string) int8 { return fuzzyTier(name, words) })
 	}
 	rail := ModeSetOf(gtfs.ModeRail)
 	slices.SortFunc(hits, func(a, b hit) int {
@@ -427,6 +443,99 @@ func matchTier(name, query string, words []string) int8 {
 		tier = 2
 	}
 	return tier
+}
+
+// stationFiller holds the folded words people put around a station's name
+// that the feed leaves out; stationSame the ones it writes another way.
+var (
+	stationFiller = map[string]bool{
+		"gare": true, "de": true, "du": true, "des": true, "la": true, "le": true, "les": true,
+		"bahnhof": true, "bhf": true, "station": true, "stazione": true, "di": true, "arret": true, "haltestelle": true,
+	}
+	stationSame = map[string]string{"hauptbahnhof": "hb", "hbf": "hb", "saint": "st", "sankt": "st", "sainte": "ste"}
+)
+
+// plainStationWords is words without the fillers and with the feed's spellings,
+// or nil when that changes nothing or leaves nothing.
+func plainStationWords(words []string) []string {
+	out := make([]string, 0, len(words))
+	changed := false
+	for _, w := range words {
+		if stationFiller[w] {
+			changed = true
+			continue
+		}
+		if s, ok := stationSame[w]; ok {
+			w, changed = s, true
+		}
+		out = append(out, w)
+	}
+	if !changed || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// fuzzyTier is 3 when every query word starts a word of the name give or take
+// one slip (a letter missing, added, wrong, or two swapped), -1 otherwise.
+// Words under four letters must match as they are, and at least one word must
+// be long enough to have been mistyped.
+func fuzzyTier(name string, words []string) int8 {
+	parts := strings.Fields(name)
+	long := false
+	for _, w := range words {
+		ok := false
+		for _, p := range parts {
+			if strings.HasPrefix(p, w) || (len(w) >= 4 && nearPrefix(p, w)) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return -1
+		}
+		long = long || len(w) >= 4
+	}
+	if !long {
+		return -1
+	}
+	return 3
+}
+
+// nearPrefix reports whether w is within one slip of a prefix of p. The
+// first letter must be right: a search that forgives it finds far too much.
+func nearPrefix(p, w string) bool {
+	if p == "" || p[0] != w[0] {
+		return false
+	}
+	for _, n := range [...]int{len(w) - 1, len(w), len(w) + 1} {
+		if n >= 1 && n <= len(p) && oneSlip(p[:n], w) {
+			return true
+		}
+	}
+	return false
+}
+
+// oneSlip reports whether a and b (folded, so one byte per letter) differ by
+// at most one insertion, deletion, substitution or swap of neighbours.
+func oneSlip(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	if len(b)-len(a) > 1 {
+		return false
+	}
+	i := 0
+	for i < len(a) && a[i] == b[i] {
+		i++
+	}
+	if len(a) == len(b) {
+		if i == len(a) || a[i+1:] == b[i+1:] {
+			return true
+		}
+		return i+1 < len(a) && a[i] == b[i+1] && a[i+1] == b[i] && a[i+2:] == b[i+2:]
+	}
+	return a[i:] == b[i+1:]
 }
 
 // folds maps the accented letters of the feed's languages (and their
