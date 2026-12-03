@@ -11,6 +11,7 @@ import { carMesh, heightBoost, heightOf, kindFor, KINDS, NOMINAL, VARIANTS, widt
 import { radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
 import { Declutter } from './declutter';
+import { Drawn, nearScale, STILL_MAX_MS, STILL_PX } from './pace';
 import { ScreenProjector } from './screen';
 import { offset } from './geo';
 import { tokenColor } from './token';
@@ -530,8 +531,8 @@ export class Vehicles {
   private lvl: Level = 'dots';
   private seen = false;
   private frame = 0;
-  // the vehicles of the last update, copied: the caller's list may be rewritten (Live reuses its array). Two arrays
-  // taken in turn, so the dots layers see a new `data` reference each frame (deck re-reads length and attributes then)
+  // the vehicles of the last drawing, copied: the caller's list may be rewritten (Live reuses its array). Two arrays
+  // taken in turn, so the dots layers see a new `data` reference each drawing (deck re-reads length and attributes then)
   private lists: [Vehicle[], Vehicle[]] = [[], []];
   private current: Vehicle[] = this.lists[0];
   private mpp = 1; // metres per pixel at the map centre, shapes level
@@ -576,6 +577,14 @@ export class Vehicles {
   private sunLat = NaN;
   private night = false;
   private lamps = new Headlights();
+  // what the last drawing was made of: `still` compares the next call with it
+  private drawnVehiclesAt = new Drawn();
+  private drawnCam = { lng: NaN, lat: NaN, zoom: NaN, bearing: NaN, pitch: NaN, w: NaN, h: NaN };
+  private drawnAt = -Infinity; // performance.now() of the last drawing
+  private drawnSelected: string | null = null;
+  private drawnOverImagery = false;
+  private drawnUnder: unknown[] = [];
+  private drawnNight = false;
 
   constructor(private map: MapLibreMap) {
     map.addControl(this.overlay);
@@ -628,10 +637,68 @@ export class Vehicles {
     return this.lvl;
   }
 
+  /**
+   * Whether drawing now would give the picture already on screen: the camera has not moved, nothing but time has
+   * changed, and no vehicle is `STILL_PX` from where it is drawn. Then nothing is handed to deck, which neither
+   * rewrites its attributes nor repaints. Seen from far that is most frames: a train at 200 km/h moves a pixel in
+   * four seconds at zoom 8. Never at the models level, where a vehicle moves pixels per frame and the light, the
+   * formations and the selection band change by themselves; never while a label is held (see Declutter); and a still
+   * picture is drawn again after `STILL_MAX_MS` whatever happens. A camera that moves draws every frame, as before:
+   * the labels are thinned for where they are on screen.
+   */
+  private still(vs: Vehicle[], zoom: number, selected: string | null, lvl: Level, centre: { lng: number; lat: number }): boolean {
+    const map = this.map;
+    const canvas = map.getCanvas();
+    const bearing = map.getBearing();
+    const pitch = map.getPitch();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    const now = performance.now();
+    const cam = this.drawnCam;
+    const pxLon = (512 * 2 ** zoom) / 360; // screen pixels of a degree east at the centre of the view; north is 1 / cos(lat) more
+    const still =
+      this.seen &&
+      lvl !== 'models' &&
+      lvl === this.lvl &&
+      centre.lng === cam.lng &&
+      centre.lat === cam.lat &&
+      zoom === cam.zoom &&
+      bearing === cam.bearing &&
+      pitch === cam.pitch &&
+      w === cam.w &&
+      h === cam.h &&
+      selected === this.drawnSelected &&
+      this.overImagery === this.drawnOverImagery &&
+      this.under === this.drawnUnder &&
+      // the labels and the headlights are drawn from the shapes level on
+      (lvl === 'dots' || (!this.declutter.holding && this.widthsEpoch === widthEpoch && this.night === this.drawnNight)) &&
+      now - this.drawnAt < STILL_MAX_MS &&
+      !this.drawnVehiclesAt.differs(vs, pxLon, pxLon / Math.cos((centre.lat * Math.PI) / 180), STILL_PX / nearScale(pitch));
+    if (still) return true;
+    cam.lng = centre.lng;
+    cam.lat = centre.lat;
+    cam.zoom = zoom;
+    cam.bearing = bearing;
+    cam.pitch = pitch;
+    cam.w = w;
+    cam.h = h;
+    this.drawnAt = now;
+    this.drawnSelected = selected;
+    this.drawnOverImagery = this.overImagery;
+    this.drawnUnder = this.under;
+    this.drawnNight = this.night;
+    this.drawnVehiclesAt.record(vs);
+    return false;
+  }
+
+  /** Draws the vehicles of this frame, unless the picture on screen is still the right one (see `still`). */
   update(vs: Vehicle[], zoom: number, selected: string | null): void {
-    this.lvl = levelFor(zoom, this.seen ? this.lvl : null);
+    const centre = this.map.getCenter();
+    const lvl = levelFor(zoom, this.seen ? this.lvl : null);
+    if (this.still(vs, zoom, selected, lvl, centre)) return;
+    this.lvl = lvl;
     this.zoom = zoom;
-    this.mpLat = this.map.getCenter().lat;
+    this.mpLat = centre.lat;
     this.seen = true;
     const frame = ++this.frame;
     const list = this.lists[frame & 1];

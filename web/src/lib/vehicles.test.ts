@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Vehicle } from './live';
 import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
-import { bodyHalfWidthPx, CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
+import { bodyHalfWidthPx, CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, forgetLabelWidths, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
@@ -961,4 +961,170 @@ describe('ConstantPixelSize against the installed deck.gl', () => {
       expect(Object.keys(CONSTANT_PIXEL_INJECT)).toEqual(['vs:DECKGL_FILTER_SIZE']);
     });
   }
+});
+
+describe('a picture that has not changed is not drawn again', () => {
+  // at zoom 11 a degree of longitude is 512 * 2^11 / 360 = 2912.7 px
+  const PX11 = (512 * 2 ** 11) / 360;
+  const PX14 = (512 * 2 ** 14) / 360;
+  let now = 1000;
+  beforeEach(() => {
+    now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
+  const make = (extra: object = {}) => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap(extra) as never);
+    vi.unstubAllGlobals();
+    return vehicles;
+  };
+  const dot = (id: string, lon: number): Vehicle => ({ ...v(id, lon, 0), lat: 46, line: '', mode: 'bus' }) as Vehicle;
+  /** How many times `run` handed deck new layers. */
+  const draws = (run: () => void) => {
+    const before = given.length;
+    run();
+    return given.length - before;
+  };
+
+  it('dots, camera still: drawn again only once a vehicle is 0.3 px from where it was drawn', () => {
+    const vehicles = make();
+    const a = dot('a', 6);
+    const b = dot('b', 6.01);
+    const vs = [a, b];
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(1);
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(0);
+    b.lon += 0.2 / PX11;
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(0);
+    b.lon += 0.2 / PX11; // 0.4 px from where it is drawn
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(1);
+    const core = given[given.length - 1].layers.find((l) => l.id === 'core')!.props as Record<string, any>;
+    expect(core.getPosition(b, { target: [0, 0, 0] })[0]).toBe(b.lon); // drawn where it is now
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(0);
+    // the list the debug hook and the picking read is still the one drawn
+    expect(vehicles.drawnVehicles()).toEqual(vs);
+  });
+
+  it('a pitched map draws the near ground larger: less movement is needed', () => {
+    const flat = make();
+    const pitched = make({ getPitch: () => 60 });
+    for (const [vehicles, want] of [[flat, 0], [pitched, 1]] as const) {
+      const a = dot('a', 6);
+      vehicles.update([a], 11, null);
+      a.lon += 0.25 / PX11; // 0.39 px at the bottom of a screen pitched by 60 degrees
+      expect(draws(() => vehicles.update([a], 11, null))).toBe(want);
+    }
+  });
+
+  it('any change of the camera or of the canvas draws', () => {
+    const centre = { lng: 6, lat: 46 };
+    const cam = { bearing: 0, pitch: 0 };
+    const canvas = { clientWidth: 1000, clientHeight: 800 };
+    const vehicles = make({ getCenter: () => centre, getBearing: () => cam.bearing, getPitch: () => cam.pitch, getCanvas: () => canvas });
+    const vs = [dot('a', 6)];
+    let zoom = 11;
+    const drawn = () => draws(() => vehicles.update(vs, zoom, null));
+    expect(drawn()).toBe(1);
+    expect(drawn()).toBe(0);
+    for (const change of [() => (centre.lng += 1e-7), () => (centre.lat += 1e-7), () => (zoom += 0.001), () => (cam.bearing += 0.01), () => (cam.pitch += 0.01), () => (canvas.clientWidth += 1), () => (canvas.clientHeight += 1)]) {
+      change();
+      expect(drawn()).toBe(1);
+      expect(drawn()).toBe(0);
+    }
+  });
+
+  it('a new selection, the imagery, the stops under the vehicles, the list and the fade draw', () => {
+    const vehicles = make();
+    const a = dot('a', 6);
+    const b = dot('b', 6.01);
+    let vs = [a, b];
+    let selected: string | null = null;
+    const drawn = () => draws(() => vehicles.update(vs, 11, selected));
+    drawn();
+    expect(drawn()).toBe(0);
+    selected = 'a';
+    expect(drawn()).toBe(1);
+    expect(drawn()).toBe(0);
+    selected = null;
+    expect(drawn()).toBe(1);
+    vehicles.setOverImagery(true);
+    expect(drawn()).toBe(1);
+    expect(drawn()).toBe(0);
+    const under = [{ id: 'stops-0', props: {} }];
+    vehicles.setUnderlay(under);
+    expect(drawn()).toBe(1);
+    vehicles.setUnderlay(under); // the stops hand back the same array while nothing of theirs changed
+    expect(drawn()).toBe(0);
+    vehicles.setUnderlay([...under]);
+    expect(drawn()).toBe(1);
+    vs = [a]; // a trip ended
+    expect(drawn()).toBe(1);
+    expect(given[given.length - 1].layers.find((l) => l.id === 'core')!.props.data).toHaveLength(1);
+    vs = [{ ...a } as Vehicle]; // re-added: a new object at the same place
+    expect(drawn()).toBe(1);
+    expect(drawn()).toBe(0);
+    vs[0].alpha = 0.5; // fading out
+    expect(drawn()).toBe(1);
+    expect(drawn()).toBe(0);
+  });
+
+  it('a still picture is drawn again after half a second at the latest', () => {
+    const vehicles = make();
+    const vs = [dot('a', 6)];
+    vehicles.update(vs, 11, null);
+    now += 499;
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(0);
+    now += 1;
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(1);
+    now += 499;
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(0);
+  });
+
+  it('the 3D models are drawn every time', () => {
+    const vehicles = make();
+    const M = 111195.0802;
+    const vs = [train([[6, 46], [6, 46 + 1000 / M]], 500) as Vehicle];
+    for (let i = 0; i < 3; i++) expect(draws(() => vehicles.update(vs, 16.5, null))).toBe(1);
+  });
+
+  it('shapes: a label held under another is drawn every time until it has gone', () => {
+    const vehicles = make();
+    const lab = (id: string, line: string, mode: Vehicle['mode'], lon: number): Vehicle => ({ ...v(id, lon, 0), lat: 46, line, mode }) as Vehicle;
+    const bus = lab('bus', '14', 'bus', 6);
+    const rail = lab('rail', 'S1', 'rail', 6 + 2 / PX14);
+    const shown = () => vehicles.labelBoxes().map((b) => b.line);
+    expect(draws(() => vehicles.update([bus], 14, null))).toBe(1);
+    expect(draws(() => vehicles.update([bus], 14, null))).toBe(0);
+    const both = [bus, rail];
+    expect(draws(() => vehicles.update(both, 14, null))).toBe(1); // the train arrives over the bus: its label is held
+    expect(shown()).toEqual(['14', 'S1']);
+    now += 16;
+    expect(draws(() => vehicles.update(both, 14, null))).toBe(1);
+    now += 283;
+    expect(draws(() => vehicles.update(both, 14, null))).toBe(1);
+    expect(shown()).toEqual(['14', 'S1']);
+    now += 1; // 300 ms: the bus label goes, on that very call
+    expect(draws(() => vehicles.update(both, 14, null))).toBe(1);
+    expect(shown()).toEqual(['S1']);
+    now += 16;
+    expect(draws(() => vehicles.update(both, 14, null))).toBe(0);
+  });
+
+  it('shapes: nightfall (the headlights) and newly loaded fonts (the label widths) draw', () => {
+    const vehicles = make();
+    const noon = Date.UTC(2026, 5, 21, 11, 37);
+    const vs = [{ ...v('a', 6, 0), lat: 46, line: 'S1', mode: 'rail', geom: makePath([[6, 46], [6.01, 46]]), drawDist: 300 } as Vehicle];
+    vehicles.setSun(noon, 6, 46);
+    vehicles.update(vs, 14, null);
+    expect(draws(() => vehicles.update(vs, 14, null))).toBe(0);
+    vehicles.setSun(noon + 60_000 * 600, 6, 46);
+    expect(draws(() => vehicles.update(vs, 14, null))).toBe(1);
+    expect(vehicles.drawn().headlights).toBe(2);
+    expect(draws(() => vehicles.update(vs, 14, null))).toBe(0);
+    forgetLabelWidths();
+    expect(draws(() => vehicles.update(vs, 14, null))).toBe(1);
+    expect(draws(() => vehicles.update(vs, 14, null))).toBe(0);
+  });
 });

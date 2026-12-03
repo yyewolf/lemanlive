@@ -71,6 +71,24 @@ describe('Declutter', () => {
     expect(frame(d, [bus, rail], 1000 + HOLD_MS + 16)).toEqual(['rail']);
   });
 
+  it('says while a label is held: the result then changes with time alone', () => {
+    const d = new Declutter();
+    const bus = { id: 'bus', x: 100, y: 100, rank: 2 };
+    const rail = { id: 'rail', x: 110, y: 100, rank: 0 };
+    frame(d, [bus], 0);
+    expect(d.holding).toBe(false);
+    frame(d, [bus, rail], 1000);
+    expect(d.holding).toBe(true);
+    frame(d, [bus, rail], 1000 + HOLD_MS - 1);
+    expect(d.holding).toBe(true);
+    frame(d, [bus, rail], 1000 + HOLD_MS); // gone: nothing left to wait for
+    expect(d.holding).toBe(false);
+    frame(d, [bus, rail], 1000 + HOLD_MS + 16);
+    expect(d.holding).toBe(false);
+    // a label that never got in is not held
+    expect(frame(new Declutter(), [rail, bus], 0)).toEqual(['rail']);
+  });
+
   it('an overlap that ends within HOLD_MS starts the clock afresh next time', () => {
     const d = new Declutter();
     const bus = { id: 'bus', x: 100, y: 100, rank: 2 };

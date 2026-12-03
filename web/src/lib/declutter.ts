@@ -30,6 +30,9 @@ export class Declutter {
   dist = new Float32Array(0);
   /** Output: 1 when label i is drawn. */
   shown = new Uint8Array(0);
+  /** Output: a shown label is being held under a higher priority one, so the result changes by itself within
+   *  `HOLD_MS` even if nothing moves: run again until this is false. */
+  holding = false;
 
   private since = new Float64Array(0); // when the label first overlapped a higher priority one, 0 when it does not
   private lastIds: string[] = [];
@@ -153,6 +156,7 @@ export class Declutter {
     for (let i = 0; i < n; i++) order[i] = i;
     order.sort(this.cmp); // `shown` still holds the last frame: shown labels come first within a rank
 
+    let holding = false;
     // the new flags go to tmpShown: `shown` is the last frame's until the walk is over (a label's own flag decides its pad)
     for (let k = 0; k < n; k++) {
       const i = order[k];
@@ -169,6 +173,7 @@ export class Declutter {
         } else if (was) {
           if (this.since[i] === 0) this.since[i] = now;
           show = now - this.since[i] < HOLD_MS; // held under a higher priority label for HOLD_MS
+          if (show) holding = true;
         } else {
           this.since[i] = 0;
         }
@@ -179,5 +184,6 @@ export class Declutter {
       this.tmpShown[i] = show ? 1 : 0;
     }
     for (let i = 0; i < n; i++) this.shown[i] = this.tmpShown[i];
+    this.holding = holding;
   }
 }
