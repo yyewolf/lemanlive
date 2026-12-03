@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"lemanlive/internal/gtfs"
-	"lemanlive/internal/index"
 	"lemanlive/internal/timetable"
 )
 
@@ -37,7 +36,7 @@ func pathsAPI(t *testing.T) (*API, [][2]float64, [][2]float64) {
 	// Trips must be sorted by Start: a, c, b.
 	snap := &timetable.Snapshot{Stops: []timetable.Stop{{Name: "S0"}, {Name: "S1"}, {Name: "S2"}}, Trips: []timetable.Trip{a, c, b}, ByID: map[string]int{"a": 0, "c": 1, "b": 2}}
 	api := New(loadedStore(t), NoDelays{}, func() time.Time { return at(8, 3) })
-	api.st.Store(&state{snap, index.New(snap)})
+	api.st.Store(newState(snap))
 	return api, pathAB, pathC
 }
 
@@ -129,7 +128,7 @@ func TestStatus_Geometry(t *testing.T) {
 		{ID: "ch", Geometry: map[string]int{"routed": 7, "no_match": 1, "no_path": 2, "too_long": 3, "straight_mode": 4, "paths": 5}},
 		{ID: "none"},
 	}
-	a.st.Store(&state{&snap, a.st.Load().idx})
+	a.st.Store(&state{snap: &snap, idx: a.st.Load().idx, stops: a.st.Load().stops})
 	out, err := a.getStatus(nil, nil)
 	if err != nil {
 		t.Fatal(err)

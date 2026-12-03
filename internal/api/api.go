@@ -30,8 +30,13 @@ var zurich = func() *time.Location {
 
 // state pairs a snapshot with its index so a request never sees a mix.
 type state struct {
-	snap *timetable.Snapshot
-	idx  *index.Index
+	snap  *timetable.Snapshot
+	idx   *index.Index
+	stops *index.Stops
+}
+
+func newState(s *timetable.Snapshot) *state {
+	return &state{snap: s, idx: index.New(s), stops: index.NewStops(s)}
 }
 
 type API struct {
@@ -51,11 +56,11 @@ func New(store *timetable.Store, delays Delays, clock func() time.Time) *API {
 		a.front = sub
 	}
 	a.hub = newHub(a)
-	store.OnSwap(func(s *timetable.Snapshot) { a.st.Store(&state{s, index.New(s)}) })
+	store.OnSwap(func(s *timetable.Snapshot) { a.st.Store(newState(s)) })
 	store.OnSwap(func(*timetable.Snapshot) { a.hub.closeAll() })
 	if a.st.Load() == nil {
 		s := store.Snapshot()
-		a.st.CompareAndSwap(nil, &state{s, index.New(s)})
+		a.st.CompareAndSwap(nil, newState(s))
 	}
 	return a
 }
@@ -84,6 +89,18 @@ func (a *API) Register(api huma.API) {
 		OperationID: "get-trip-formation", Method: http.MethodGet, Path: "/api/trips/{id}/formation",
 		Summary: "Cars of a train on its current leg, front first; 404 when unknown",
 	}, a.getFormation)
+	huma.Register(api, huma.Operation{
+		OperationID: "list-stops", Method: http.MethodGet, Path: "/api/stops",
+		Summary: "Stations in a box, fewer kinds when zoomed out",
+	}, a.listStops)
+	huma.Register(api, huma.Operation{
+		OperationID: "search-stops", Method: http.MethodGet, Path: "/api/stops/search",
+		Summary: "Stations by name",
+	}, a.searchStops)
+	huma.Register(api, huma.Operation{
+		OperationID: "get-stop", Method: http.MethodGet, Path: "/api/stops/{id}",
+		Summary: "One station with its next departures",
+	}, a.getStop)
 	huma.Register(api, huma.Operation{
 		OperationID: "get-status", Method: http.MethodGet, Path: "/api/status",
 		Summary: "Feed and real-time status",

@@ -78,6 +78,7 @@ type TripsResponse struct {
 }
 
 type StopDetail struct {
+	ID       string `json:"id"` // the stop's station, as /api/stops/{id} takes it
 	Name     string `json:"name"`
 	Arr      int64  `json:"arr"` // scheduled, unix seconds
 	Dep      int64  `json:"dep"`
@@ -90,6 +91,51 @@ type TripDetail struct {
 	StopList     []StopDetail `json:"stopList"`
 	Position     *[2]float64  `json:"position,omitempty"` // [lon, lat]
 	PositionNote string       `json:"positionNote"`
+}
+
+// StopDTO is a station: the platforms of one place under one name.
+type StopDTO struct {
+	// ID is stable between timetable versions where the feed has a Didok
+	// number (the Swiss feed does), else it is the feed's own station or stop id.
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Lon   float64  `json:"lon"`
+	Lat   float64  `json:"lat"`
+	Modes []string `json:"modes"` // rail|tram|metro|bus|boat|funicular|cablecar, those that call here
+}
+
+type StopsResponse struct {
+	Stops []StopDTO `json:"stops"` // busiest first
+	// Truncated says the box held more stations than one answer carries.
+	Truncated bool `json:"truncated"`
+}
+
+type StopSearchResponse struct {
+	Stops []StopDTO `json:"stops"` // best match first
+}
+
+// Departure is one trip leaving a stop.
+type Departure struct {
+	Trip     string `json:"trip"` // trip id, as /api/trips/{id} takes it
+	Line     string `json:"line"`
+	Category string `json:"category"`
+	Mode     string `json:"mode"`
+	Color    string `json:"color,omitempty"`
+	Headsign string `json:"headsign"`
+	Operator string `json:"operator"`
+	Platform string `json:"platform,omitempty"`
+	Time     int64  `json:"time"`     // scheduled departure, unix seconds
+	Delay    int32  `json:"delay"`    // departure delay (s); 0 without real-time data
+	Realtime bool   `json:"realtime"` // the server has real-time data for this trip
+	// Cancelled trips stay on the board so a rider sees that theirs does not run.
+	Cancelled bool `json:"cancelled,omitempty"`
+}
+
+// StopBoard is a stop with what leaves it next, ordered by expected departure.
+type StopBoard struct {
+	StopDTO
+	Now        float64     `json:"now"` // unix seconds, ms precision
+	Departures []Departure `json:"departures"`
 }
 
 type FeedStatus struct {

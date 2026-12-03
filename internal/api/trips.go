@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"lemanlive/internal/gtfs"
 	"lemanlive/internal/index"
 	"lemanlive/internal/position"
 	"lemanlive/internal/timetable"
@@ -75,7 +76,7 @@ func (a *API) getTrip(_ context.Context, in *tripIn) (*tripOut, error) {
 	t0 := dto.T0
 	d := TripDetail{TripDTO: dto, PositionNote: "estimated position", StopList: make([]StopDetail, len(t.Stops))}
 	for k, s := range t.Stops {
-		sd := StopDetail{Name: st.snap.Stops[s.Stop].Name, Arr: t0 + int64(s.Arr), Dep: t0 + int64(s.Dep)}
+		sd := StopDetail{ID: st.stops.Station(st.stops.Of(s.Stop)).ID, Name: st.snap.Stops[s.Stop].Name,Arr: t0 + int64(s.Arr), Dep: t0 + int64(s.Dep)}
 		if delays != nil {
 			sd.ArrDelay, sd.DepDelay = delays[k][0], delays[k][1]
 		}
@@ -157,6 +158,13 @@ func pathKeyOf(p [][2]float64) pathKey {
 	return pathKey{&p[0], len(p)}
 }
 
+func modeName(m gtfs.Mode) string {
+	if int(m) < len(modeNames) {
+		return modeNames[m]
+	}
+	return "bus"
+}
+
 // toDTO is the trip with its path inline (single-trip detail, SSE events).
 func toDTO(t *timetable.Trip) TripDTO {
 	dto := tripBase(t)
@@ -172,12 +180,8 @@ func tripBase(t *timetable.Trip) TripDTO {
 	for i, s := range t.Stops {
 		stops[i] = [3]float64{float64(s.Arr), float64(s.Dep), math.Round(float64(s.Dist))}
 	}
-	mode := "bus"
-	if int(t.Mode) < len(modeNames) {
-		mode = modeNames[t.Mode]
-	}
 	return TripDTO{
-		ID: t.ID, Line: t.Line, Category: t.Category, Mode: mode, Color: t.Color,
+		ID: t.ID, Line: t.Line, Category: t.Category, Mode: modeName(t.Mode), Color: t.Color,
 		Operator: t.Operator, Headsign: t.Headsign,
 		T0: t0.Unix(), Stops: stops,
 	}
