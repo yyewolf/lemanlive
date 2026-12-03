@@ -15,6 +15,8 @@
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
   import BasemapToggle from './BasemapToggle.svelte';
+  import JourneyPanel from './JourneyPanel.svelte';
+  import { Route, type RouteState } from './lib/journey-route';
   import type { FeedStatus } from './lib/api';
 
   let container: HTMLDivElement;
@@ -35,6 +37,11 @@
   let toggleFollowRef: () => void = () => {};
   let selectRef: (id: string | null) => void = () => {};
   let writeHashRef: () => void = () => {};
+  // Journey planning (see lib/journey-route.ts): the open route, if any, and its controller. A "Route here" button
+  // calls routeRef.open({ id, name }); that asks for the user's position, so only call it from the user's action.
+  let route = $state<RouteState | null>(null);
+  let routeRef: Route | undefined;
+  let showTripRef: (id: string) => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
   const lastContact = () => (forcedSilence ? Date.now() - forcedSilence * 1000 : (liveRef?.lastContactAt() ?? 0));
@@ -355,6 +362,21 @@
       };
     }
 
+    // Journey planning: the route's lines and "you are here" marker on the map; JourneyPanel (below) lists the legs.
+    const router = new Route(map, (s) => (route = s), () => reduced.matches);
+    routeRef = router;
+    // a ride picked in the journey panel opens like a linked trip: it may not be in the view the server sent
+    showTripRef = (id) => {
+      restoring = id;
+      select(id);
+    };
+    const hook = (window as unknown as { __lemanlive?: Record<string, unknown> }).__lemanlive;
+    if (hook) {
+      // debug hook: plan and draw a route to a stop from a given position (without one, from the browser's position)
+      hook.route = (to: string, from?: { lat: number; lon: number }, name?: string) => router.open({ id: to, name: name ?? to }, from);
+      hook.journey = () => router.drawn();
+    }
+
     // the map centre for the sun, refreshed whenever the view is sent (no allocation per frame)
     const centre = { lng: 0, lat: 0 };
     const sendViewNow = () => {
@@ -522,6 +544,8 @@
       unsubFeeds();
       live.destroy();
       vehicles.destroy(map);
+      router.destroy();
+      routeRef = undefined;
       map.remove();
     };
   });
@@ -531,6 +555,9 @@
   onkeydown={(e) => {
     if (e.key === 'Escape' && selectedId !== null) {
       selectRef(null);
+      container.focus();
+    } else if (e.key === 'Escape' && route !== null) {
+      routeRef?.close();
       container.focus();
     }
   }}
@@ -551,6 +578,23 @@
     ontogglefollow={() => toggleFollowRef()}
     onclose={() => {
       selectRef(null);
+      container.focus();
+    }}
+  />
+  {/key}
+{/if}
+{#if route !== null}
+  {#key route.destination.id}
+  <JourneyPanel
+    destination={route.destination}
+    origin={route.origin}
+    geo={route.geo}
+    hidden={selectedId !== null}
+    onjourney={(j) => routeRef?.show(j)}
+    onride={(id) => showTripRef(id)}
+    onlocate={() => routeRef?.locate()}
+    onclose={() => {
+      routeRef?.close();
       container.focus();
     }}
   />
