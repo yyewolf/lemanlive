@@ -76,7 +76,7 @@ export async function fetchFormation(id: string, signal?: AbortSignal): Promise<
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`formation ${id}: HTTP ${res.status}`);
   const f = (await res.json()) as Schemas['FormationDTO'];
-  return { cars: f.cars ?? [], length: f.length, source: f.source };
+  return { cars: f.cars ?? [], length: f.length, source: f.source, validUntil: f.validUntil };
 }
 
 export function fetchStatus(): Promise<StatusResponse> {

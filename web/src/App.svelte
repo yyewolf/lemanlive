@@ -127,7 +127,7 @@
 
     // Real train formations: asked for the selected train and for the trains drawn as models in view; a trip's answer
     // replaces its default size (Live reads it when it adds the trip and on each answer, never per frame).
-    const formations = new Formations(fetchFormation, Date.now);
+    const formations = new Formations(fetchFormation, () => live.serverNowMs(Date.now()));
     live.useFormations((id) => formations.get(id));
     formations.onchange = (id) => {
       live.refreshDims(id);
@@ -135,18 +135,31 @@
       if (f) creditFormations = true;
       if (id === selectedId) formation = f ?? null;
     };
+    // scratch for the pass below, reused so a tick allocates no objects
+    const nearIds: string[] = [];
+    const nearD: number[] = [];
     const askFormations = () => {
       if (selectedId !== null && detail?.mode === 'rail') formations.want(selectedId);
-      if (vehicles.level() !== 'models') return;
+      if (vehicles.level() !== 'models' || formations.free() === 0) return;
       const b = map.getBounds();
       const c = map.getCenter();
-      const near: { id: string; d: number }[] = [];
-      for (const v of vehicles.drawnVehicles()) {
-        if (v.mode !== 'rail' || v.lon < b.getWest() || v.lon > b.getEast() || v.lat < b.getSouth() || v.lat > b.getNorth()) continue;
-        near.push({ id: v.id, d: Math.hypot(v.lon - c.lng, v.lat - c.lat) });
+      const w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
+      nearIds.length = nearD.length = 0;
+      const frame = live.lastVehicles();
+      for (let i = 0; i < frame.length; i++) {
+        const v = frame[i];
+        if (v.mode !== 'rail' || v.lon < w || v.lon > e || v.lat < s || v.lat > n || !formations.due(v.id)) continue;
+        nearIds.push(v.id);
+        nearD.push(Math.hypot(v.lon - c.lng, v.lat - c.lat));
       }
-      near.sort((p, q) => p.d - q.d); // the middle of the screen first when more trains are in view than requests may run
-      for (const n of near) formations.want(n.id);
+      // the middle of the screen first, when more trains are due than requests may run
+      for (let k = formations.free(); k > 0 && nearIds.length > 0; k--) {
+        let best = 0;
+        for (let i = 1; i < nearD.length; i++) if (nearD[i] < nearD[best]) best = i;
+        formations.want(nearIds[best]);
+        nearIds.splice(best, 1);
+        nearD.splice(best, 1);
+      }
     };
     const formationTimer = setInterval(askFormations, 500); // twice a second, not per frame
 

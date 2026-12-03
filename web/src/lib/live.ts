@@ -196,6 +196,11 @@ export class Live {
     return this.trips.has(id);
   }
 
+  /** The vehicles of the last `vehicles()` frame, without advancing it: the same reused array, read only. */
+  lastVehicles(): readonly Vehicle[] {
+    return this.out;
+  }
+
   /** Server time in ms for a client time. */
   serverNowMs(nowMs: number): number {
     return nowMs + this.offsetMs;

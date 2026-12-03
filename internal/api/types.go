@@ -45,8 +45,8 @@ type TripDTO struct {
 
 // Formations is implemented by *formation.Client.
 type Formations interface {
-	// Lookup returns every vehicle of a train for a service day; see formation.OnLeg.
-	Lookup(ctx context.Context, evu string, number int, day time.Time) ([]formation.Car, error)
+	// Lookup returns the whole journey of a train for a service day; see formation.Journey.OnLeg.
+	Lookup(ctx context.Context, evu string, number int, day time.Time) (*formation.Journey, error)
 }
 
 // CarDTO is one car of a train formation.
@@ -57,6 +57,7 @@ type CarDTO struct {
 	Second     int     `json:"second"` // seats in 2nd class
 	Restaurant bool    `json:"restaurant"`
 	Closed     bool    `json:"closed"`
+	Traction   bool    `json:"traction"` // a locomotive or power car: no seats
 }
 
 // FormationDTO is the composition of a train on its current leg, front car first.
@@ -64,6 +65,8 @@ type FormationDTO struct {
 	Cars   []CarDTO `json:"cars"`
 	Length float64  `json:"length"` // metres, all cars
 	Source string   `json:"source"`
+	// ValidUntil (unix seconds) is when the set of cars changes at a later stop; absent when it never does.
+	ValidUntil int64 `json:"validUntil,omitempty"`
 }
 
 type TripsResponse struct {

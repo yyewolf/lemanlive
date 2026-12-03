@@ -44,7 +44,7 @@
   const shown = $derived(model ? model.stops.filter((s) => showEarlier || !s.passed) : []);
   const firstNext = $derived(model ? model.stops.findIndex((s) => !s.passed) : -1);
   const cars = $derived(formation?.cars.length ? formation : null);
-  const classOf = (c: Formation['cars'][number]) => (c.first > 0 && c.second > 0 ? '1 2' : c.first > 0 ? '1' : c.second > 0 ? '2' : '');
+  const classOf = (c: Formation['cars'][number]) => (c.traction ? '' : c.first > 0 && c.second > 0 ? '1 2' : c.first > 0 ? '1' : c.second > 0 ? '2' : '');
   const firstShown = $derived(model && firstNext >= 0 ? model.stops[firstNext] : undefined);
 </script>
 

@@ -97,7 +97,7 @@ describe('Live and Labels', () => {
 });
 
 describe('Live with real formations', () => {
-  const eight = { cars: Array.from({ length: 8 }, () => ({ length: 25.175, type: 'B', first: 0, second: 80, restaurant: false, closed: false })), length: 201.4, source: '' };
+  const eight = { cars: Array.from({ length: 8 }, () => ({ length: 25.175, type: 'B', first: 0, second: 80, restaurant: false, closed: false, traction: false })), length: 201.4, source: '' };
 
   it('draws a trip with its formation, whenever it was learnt, and keeps the vehicle object', async () => {
     await start();

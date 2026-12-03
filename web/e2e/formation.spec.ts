@@ -26,7 +26,7 @@ test.beforeEach(async ({ page }) => {
 const TRAIN = 'ch:20261202:t_rail';
 const LENGTHS = [25, 25, 25, 25, 25, 25, 25, 26.4]; // 201.4 m
 const eight = {
-  cars: LENGTHS.map((length, i) => ({ length, type: i === 7 ? 'Re460' : 'B(2E)', first: i === 5 ? 80 : 0, second: i === 5 || i === 7 ? 0 : 70, restaurant: i === 4, closed: i === 7 })),
+  cars: LENGTHS.map((length, i) => ({ length, type: i === 7 ? 'Re460' : 'B(2E)', first: i === 5 ? 80 : 0, second: i === 5 || i === 7 ? 0 : 70, restaurant: i === 4, closed: i === 7, traction: i === 7 })),
   length: 201.4,
   source: 'SBB formation data',
 };
@@ -61,7 +61,8 @@ test('a selected train shows its cars: the count, the length, a strip of eight r
   const label = (await strip.getAttribute('aria-label'))!;
   expect(label).toContain('1st class'); // car 6
   expect(label).toContain('restaurant'); // car 5
-  expect(label.endsWith('no seats, closed')).toBe(true); // the locomotive, last
+  expect(label.endsWith('locomotive or power car, closed')).toBe(true); // the locomotive, last
+  await expect(panel.locator('.strip .car').nth(7)).toHaveText(''); // a traction car carries no class mark
   // class marks and the restaurant mark are in the strip
   await expect(panel.locator('.strip .car').nth(5)).toHaveText('1');
   await expect(panel.locator('.strip .car').nth(0)).toHaveText('2');

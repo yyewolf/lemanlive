@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Dims } from './chain';
-import { describeFormation, dimsFrom, Formations, MAX_IN_FLIGHT, ASK_AGAIN_MS, type Formation } from './formation';
+import { describeFormation, dimsFrom, Formations, MAX_IN_FLIGHT, ASK_AGAIN_MS, RETRY_MS, type Formation } from './formation';
 
 const car = (length: number, over: Partial<Formation['cars'][number]> = {}) => ({
   length,
@@ -9,6 +9,7 @@ const car = (length: number, over: Partial<Formation['cars'][number]> = {}) => (
   second: 80,
   restaurant: false,
   closed: false,
+  traction: false,
   ...over,
 });
 const eight = (): Formation => ({
@@ -98,20 +99,77 @@ describe('Formations', () => {
     expect(f.get('a')).toBeUndefined();
   });
 
-  it('frees the slot of a rejected fetch and retries only after the window', async () => {
+  it('frees the slot of a rejected fetch and retries it after a minute, not ten', async () => {
     for (const id of ['a', 'b', 'c', 'd']) f.want(id);
     calls[0].reject(new Error('network'));
     await settle();
     f.want('e');
     expect(calls.map((c) => c.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
-    f.want('a'); // inside the window
+    f.want('a'); // inside the minute
     expect(calls).toHaveLength(5);
-    now += ASK_AGAIN_MS + 1;
-    calls[1].resolve(null);
+    now += RETRY_MS + 1;
+    calls[1].resolve(null); // a slot is free
     await settle();
     f.want('a');
     expect(calls.map((c) => c.id)).toEqual(['a', 'b', 'c', 'd', 'e', 'a']);
     expect(changed).not.toContain('a'); // a failure is not a change
+  });
+
+  it('keeps what a trip had when the refetch fails (a 503), and asks again after a minute', async () => {
+    f.want('a');
+    calls[0].resolve(eight());
+    await settle();
+    now += ASK_AGAIN_MS + 1;
+    f.want('a');
+    calls[1].reject(new Error('HTTP 503'));
+    await settle();
+    expect(f.get('a')?.cars).toHaveLength(8);
+    now += RETRY_MS - 1;
+    f.want('a');
+    expect(calls).toHaveLength(2);
+    now += 2;
+    f.want('a');
+    expect(calls).toHaveLength(3);
+  });
+
+  it('asks again once validUntil has passed, inside the 10 minutes', async () => {
+    f.want('a');
+    calls[0].resolve({ ...eight(), validUntil: (now + 5 * 60_000) / 1000 });
+    await settle();
+    now += 5 * 60_000 - 1;
+    f.want('a');
+    expect(calls).toHaveLength(1);
+    expect(f.due('a')).toBe(false);
+    now += 2;
+    expect(f.due('a')).toBe(true);
+    f.want('a');
+    expect(calls).toHaveLength(2);
+    expect(f.get('a')).toBeDefined(); // the old answer stays until the new one arrives
+  });
+
+  it('never refetches in a storm: a validUntil already past waits a minute', async () => {
+    f.want('a');
+    calls[0].resolve({ ...eight(), validUntil: (now - 3600_000) / 1000 });
+    await settle();
+    f.want('a');
+    expect(calls).toHaveLength(1);
+    now += RETRY_MS + 1;
+    f.want('a');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a validUntil beyond the window does not postpone the refetch', async () => {
+    f.want('a');
+    calls[0].resolve({ ...eight(), validUntil: (now + 3600_000) / 1000 });
+    await settle();
+    now += ASK_AGAIN_MS + 1;
+    expect(f.due('a')).toBe(true);
+  });
+
+  it('reports free slots', () => {
+    expect(f.free()).toBe(MAX_IN_FLIGHT);
+    f.want('a');
+    expect(f.free()).toBe(MAX_IN_FLIGHT - 1);
   });
 
   it('keeps its memory bounded', async () => {
@@ -141,11 +199,11 @@ describe('dimsFrom', () => {
 describe('describeFormation', () => {
   it('reads the cars front to back with class and restaurant', () => {
     const t = describeFormation({
-      cars: [car(26.8, { first: 0, second: 59 }), car(26.8, { first: 40, second: 0, restaurant: true }), car(18.5, { second: 0, closed: true })],
+      cars: [car(26.8, { first: 0, second: 59 }), car(26.8, { first: 40, second: 0, restaurant: true }), car(18.5, { second: 0, closed: true, traction: true })],
       length: 72.1,
       source: '',
     });
-    expect(t).toBe('3 cars, front first: 2nd class; 1st class, restaurant; no seats, closed');
+    expect(t).toBe('3 cars, front first: 2nd class; 1st class, restaurant; locomotive or power car, closed');
   });
   it('says 1 car in the singular', () => {
     expect(describeFormation({ cars: [car(20)], length: 20, source: '' })).toBe('1 car, front first: 2nd class');

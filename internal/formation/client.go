@@ -11,19 +11,30 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Car is one vehicle of a train, in the service's own order (position 1 first).
-// FromUIC and ToUIC bound the stops between which the car is on the train; 0
-// means unknown.
+// From and To are indices into the journey's stops: the car is on the train
+// while it runs from stop From to stop To (legs From up to To-1).
 type Car struct {
 	Length             float64 // metres
 	Type               string  // typeCodeName, e.g. "Bt(2E)Fam"
+	EVN                string  // vehicle number; "" when the service gives none
 	First, Second      int     // seats in 1st and 2nd class
 	Restaurant, Closed bool
-	FromUIC, ToUIC     int
+	Traction           bool // no seats and not a restaurant or baggage car: a locomotive or power car
+	From, To           int
+}
+
+// Journey is the whole run of a train as the service knows it: the UICs of its
+// stops in order, and every vehicle that is on it at some point (portions that
+// join or leave included, formation by formation).
+type Journey struct {
+	Cars  []Car
+	Stops []int
 }
 
 var (
@@ -44,6 +55,7 @@ const (
 	notFoundTTL = 6 * time.Hour
 	errorTTL    = 2 * time.Minute
 	timeout     = 8 * time.Second
+	noDataTTL   = 30 * time.Minute // HTTP 400: the service has no formation yet; it may appear later in the day
 	maxEntries  = 2000
 )
 
@@ -88,14 +100,14 @@ type Client struct {
 
 type entry struct {
 	key     string
-	cars    []Car
+	j       *Journey
 	err     error // nil, ErrNotFound or ErrUnavailable
 	expires time.Time
 }
 
 type call struct {
 	done chan struct{}
-	cars []Car
+	j    *Journey
 	err  error
 }
 
@@ -115,7 +127,7 @@ func New(key string, opts ...Option) *Client {
 // service's position order, for the service day (its Zurich calendar date). Use
 // OnLeg to keep those on the train at a given leg. Concurrent lookups of one
 // train share a single upstream call.
-func (c *Client) Lookup(ctx context.Context, evu string, number int, day time.Time) ([]Car, error) {
+func (c *Client) Lookup(ctx context.Context, evu string, number int, day time.Time) (*Journey, error) {
 	if c == nil || c.key == "" {
 		return nil, ErrUnavailable
 	}
@@ -127,7 +139,7 @@ func (c *Client) Lookup(ctx context.Context, evu string, number int, day time.Ti
 	if el, ok := c.entries[key]; ok {
 		if e := el.Value.(*entry); now.Before(e.expires) {
 			c.mu.Unlock()
-			return e.cars, e.err
+			return e.j, e.err
 		}
 		c.drop(el)
 	}
@@ -146,7 +158,7 @@ func (c *Client) Lookup(ctx context.Context, evu string, number int, day time.Ti
 
 	select {
 	case <-cl.done:
-		return cl.cars, cl.err
+		return cl.j, cl.err
 	case <-ctx.Done():
 		return nil, ErrUnavailable
 	}
@@ -175,9 +187,11 @@ func (c *Client) drop(el *list.Element) {
 }
 
 func (c *Client) fetch(key string, cl *call, evu string, number int, date string) {
-	cars, err := c.get(evu, number, date)
+	j, err, noData := c.get(evu, number, date)
 	ttl := foundTTL
 	switch {
+	case noData:
+		ttl = noDataTTL
 	case errors.Is(err, ErrNotFound):
 		ttl = notFoundTTL
 	case err != nil:
@@ -185,13 +199,13 @@ func (c *Client) fetch(key string, cl *call, evu string, number int, date string
 	}
 	c.mu.Lock()
 	delete(c.inflight, key)
-	e := &entry{key: key, cars: cars, err: err, expires: c.now().Add(ttl)}
+	e := &entry{key: key, j: j, err: err, expires: c.now().Add(ttl)}
 	c.entries[key] = c.order.PushBack(e)
 	for c.order.Len() > maxEntries {
 		c.drop(c.order.Front())
 	}
 	c.mu.Unlock()
-	cl.cars, cl.err = cars, err
+	cl.j, cl.err = j, err
 	close(cl.done)
 }
 
@@ -199,6 +213,7 @@ type vehicle struct {
 	Position          int `json:"position"`
 	VehicleIdentifier struct {
 		TypeCodeName string `json:"typeCodeName"`
+		EVN          string `json:"evn"`
 	} `json:"vehicleIdentifier"`
 	VehicleProperties struct {
 		Length                float64 `json:"length"`
@@ -213,6 +228,11 @@ type vehicle struct {
 			UIC int `json:"uic"`
 		} `json:"toStop"`
 	} `json:"vehicleProperties"`
+	AtStops []struct {
+		StopPoint struct {
+			UIC int `json:"uic"`
+		} `json:"stopPoint"`
+	} `json:"formationVehicleAtScheduledStops"`
 }
 
 type response struct {
@@ -223,74 +243,155 @@ type response struct {
 
 // get makes the upstream call. Its errors are sentinels and never carry the
 // request, so the key cannot reach a caller or a log through them.
-func (c *Client) get(evu string, number int, date string) ([]Car, error) {
+// noData is true for an HTTP 400 answer: not found, but worth asking again sooner than a 404.
+func (c *Client) get(evu string, number int, date string) (j *Journey, err error, noData bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	q := url.Values{"evu": {evu}, "operationDate": {date}, "trainNumber": {strconv.Itoa(number)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"?"+q.Encode(), nil)
-	if err != nil {
-		return nil, ErrUnavailable
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"?"+q.Encode(), nil)
+	if rerr != nil {
+		return nil, ErrUnavailable, false
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
+	resp, derr := c.http.Do(req)
+	if derr != nil {
 		slog.Warn("formation request failed", "evu", evu, "train", number)
-		return nil, ErrUnavailable
+		return nil, ErrUnavailable, false
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, ErrNotFound
+		return nil, ErrNotFound, false
+	case resp.StatusCode == http.StatusBadRequest:
+		// "There were no formation data." and the like: the train has none (yet)
+		slog.Debug("formation service has no data", "evu", evu, "train", number)
+		return nil, ErrNotFound, true
 	case resp.StatusCode != http.StatusOK:
 		slog.Warn("formation service answered", "status", resp.StatusCode, "evu", evu, "train", number)
-		return nil, ErrUnavailable
+		return nil, ErrUnavailable, false
 	}
 	var r response
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&r); err != nil {
+	if derr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&r); derr != nil {
 		slog.Warn("formation response unreadable", "evu", evu, "train", number)
-		return nil, ErrUnavailable
+		return nil, ErrUnavailable, false
 	}
-	var cars []Car
+	return parse(&r)
+}
+
+// parse builds the journey: its stop list is the longest one any vehicle carries.
+func parse(r *response) (*Journey, error, bool) {
+	j := &Journey{}
+	for _, f := range r.Formations {
+		for _, v := range f.FormationVehicles {
+			if len(v.AtStops) > len(j.Stops) {
+				j.Stops = j.Stops[:0]
+				for _, s := range v.AtStops {
+					j.Stops = append(j.Stops, s.StopPoint.UIC)
+				}
+			}
+		}
+	}
 	for _, f := range r.Formations {
 		vs := f.FormationVehicles
 		slices.SortStableFunc(vs, func(a, b vehicle) int { return a.Position - b.Position })
 		for _, v := range vs {
 			p := v.VehicleProperties
-			cars = append(cars, Car{
-				Length: p.Length, Type: v.VehicleIdentifier.TypeCodeName,
+			if !(p.Length > 0) {
+				continue // a vehicle without a length cannot be drawn
+			}
+			typ := v.VehicleIdentifier.TypeCodeName
+			restaurant := p.NumberRestaurantSpace > 0 || strings.HasPrefix(typ, "WR")
+			from := slices.Index(j.Stops, p.FromStop.UIC)
+			if from < 0 || p.FromStop.UIC == 0 {
+				from = 0
+			}
+			to := len(j.Stops)
+			if p.ToStop.UIC != 0 {
+				if i := slices.Index(j.Stops[from:], p.ToStop.UIC); i >= 0 {
+					to = from + i
+				}
+			}
+			j.Cars = append(j.Cars, Car{
+				Length: p.Length, Type: typ, EVN: v.VehicleIdentifier.EVN,
 				First: p.Number1Class, Second: p.Number2Class,
-				Restaurant: p.NumberRestaurantSpace > 0, Closed: p.Closed,
-				FromUIC: p.FromStop.UIC, ToUIC: p.ToStop.UIC,
+				Restaurant: restaurant, Closed: p.Closed,
+				Traction: p.Number1Class+p.Number2Class == 0 && !restaurant && !strings.HasPrefix(typ, "D"),
+				From:     from, To: to,
 			})
 		}
 	}
-	if len(cars) == 0 {
-		return nil, ErrNotFound
+	if len(j.Cars) == 0 {
+		return nil, ErrNotFound, false
 	}
-	return cars, nil
+	return j, nil, false
 }
 
-// OnLeg returns the cars on the train while it runs from stop leg to stop
-// leg+1 of a trip whose stops have the given UIC numbers (0 where unknown). A
-// car is on the train from its FromUIC stop to its ToUIC stop; an end that is
-// 0 or not among the stops is open, so a car that joined before the trip's first
-// stop or leaves after its last one stays on. The order of cars is kept.
-func OnLeg(cars []Car, stopUICs []int, leg int) []Car {
-	// stop returns the index of uic among the stops, false when it is unknown.
-	stop := func(uic int) (int, bool) {
-		i := slices.Index(stopUICs, uic)
-		return i, uic != 0 && i >= 0
+// Sanity limits for one train on one leg: more than this is not a train the
+// map should draw (a response stacking several portions, for instance).
+const (
+	MaxLength = 420.0 // metres
+	MaxCars   = 20
+)
+
+// OnLeg returns the cars on the train while the trip runs from its stop leg to
+// stop leg+1, front car first as the service orders them, and without a vehicle
+// listed twice (same EVN). The leg is found in the journey by the UIC of its
+// departure stop, or of the nearest later trip stop the journey has; ok is false
+// when it has none. A car is on the leg when From <= leg's index < To.
+//
+// changeAt is the trip stop from which the set of cars differs from this leg's
+// (the first later one), or -1 when it never does.
+func (j *Journey) OnLeg(stopUICs []int, leg int) (cars []Car, changeAt int, ok bool) {
+	idx, ok := j.legIndex(stopUICs, leg)
+	if !ok {
+		return nil, -1, false
 	}
-	var out []Car
-	for _, c := range cars {
-		if i, ok := stop(c.FromUIC); ok && leg < i {
-			continue // joins at a later stop
+	cars = j.carsAt(idx)
+	changeAt = -1
+	for k := leg + 1; k+1 < len(stopUICs); k++ {
+		i, found := j.legIndex(stopUICs, k)
+		if !found {
+			break
 		}
-		if i, ok := stop(c.ToUIC); ok && leg >= i {
-			continue // left at or before this leg's start
+		if !sameCars(cars, j.carsAt(i)) {
+			changeAt = k
+			break
+		}
+	}
+	return cars, changeAt, true
+}
+
+func (j *Journey) legIndex(stopUICs []int, leg int) (int, bool) {
+	for k := max(leg, 0); k < len(stopUICs); k++ {
+		if stopUICs[k] == 0 {
+			continue
+		}
+		if i := slices.Index(j.Stops, stopUICs[k]); i >= 0 {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (j *Journey) carsAt(idx int) []Car {
+	var out []Car
+	seen := map[string]bool{}
+	for _, c := range j.Cars {
+		if idx < c.From || idx >= c.To {
+			continue
+		}
+		if c.EVN != "" {
+			if seen[c.EVN] {
+				continue
+			}
+			seen[c.EVN] = true
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+func sameCars(a, b []Car) bool {
+	return slices.EqualFunc(a, b, func(x, y Car) bool { return x.EVN == y.EVN && x.Type == y.Type && x.Length == y.Length })
 }

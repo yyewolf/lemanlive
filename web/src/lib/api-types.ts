@@ -122,6 +122,7 @@ export interface components {
             restaurant: boolean;
             /** Format: int64 */
             second: number;
+            traction: boolean;
             type: string;
         };
         ClockEvent: {
@@ -198,6 +199,8 @@ export interface components {
             /** Format: double */
             length: number;
             source: string;
+            /** Format: int64 */
+            validUntil?: number;
         };
         StatusEvent: {
             feeds: components["schemas"]["FeedStatus"][] | null;

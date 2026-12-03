@@ -1,22 +1,25 @@
 import type { Dims } from './chain';
 
-export type Car = { length: number; type: string; first: number; second: number; restaurant: boolean; closed: boolean };
+export type Car = { length: number; type: string; first: number; second: number; restaurant: boolean; closed: boolean; traction: boolean };
 /** A train's cars on its current leg, front first; lengths in metres. */
-export type Formation = { cars: Car[]; length: number; source: string };
+export type Formation = { cars: Car[]; length: number; source: string; validUntil?: number /** unix seconds: the cars change at a later stop */ };
 
 /** Asks the server for a trip's formation; null when it knows none (404). */
 export type FormationFetcher = (tripId: string) => Promise<Formation | null>;
 
 export const MAX_IN_FLIGHT = 4;
 export const ASK_AGAIN_MS = 10 * 60_000;
+/** After a failure (the service unreachable or out of budget, a 503) a trip is asked again after this, keeping what it had. */
+export const RETRY_MS = 60_000;
 const MAX_REMEMBERED = 1000;
 
-type Entry = { askedAt: number; formation?: Formation };
+type Entry = { nextAt: number; formation?: Formation };
 
 /**
  * Formations per trip, asked for one at a time as the map needs them. A trip is asked at most once per
- * `ASK_AGAIN_MS`, whatever the answer (a 404 or a failure included); at most `MAX_IN_FLIGHT` requests run at once, and
- * a `want` over that is dropped without a trace, so the caller simply asks again later.
+ * `ASK_AGAIN_MS`, whatever the answer (a 404 included), earlier when the answer says its cars change (`validUntil`),
+ * and again after `RETRY_MS` when the request failed. At most `MAX_IN_FLIGHT` requests run at once, and a `want` over
+ * that is dropped without a trace, so the caller simply asks again later.
  */
 export class Formations {
   /** Called with the trip id when a request has settled with a new answer (a found or an emptied formation). */
@@ -30,12 +33,22 @@ export class Formations {
     private clock: () => number,
   ) {}
 
+  /** Requests that may start now. */
+  free(): number {
+    return MAX_IN_FLIGHT - this.inFlight;
+  }
+
+  /** Whether `want` would ask for this trip now, were a slot free. */
+  due(tripId: string): boolean {
+    const known = this.entries.get(tripId);
+    return !known || this.clock() >= known.nextAt;
+  }
+
   want(tripId: string): void {
+    if (!this.due(tripId) || this.inFlight >= MAX_IN_FLIGHT) return;
     const now = this.clock();
     const known = this.entries.get(tripId);
-    if (known && now - known.askedAt < ASK_AGAIN_MS) return;
-    if (this.inFlight >= MAX_IN_FLIGHT) return;
-    const entry: Entry = { askedAt: now, formation: known?.formation };
+    const entry: Entry = { nextAt: now + ASK_AGAIN_MS, formation: known?.formation };
     this.entries.delete(tripId); // re-inserted last
     this.entries.set(tripId, entry);
     if (this.entries.size > MAX_REMEMBERED) this.entries.delete(this.entries.keys().next().value!);
@@ -45,10 +58,15 @@ export class Formations {
         this.inFlight--;
         if (this.entries.get(tripId) !== entry) return; // forgotten meanwhile
         entry.formation = f ?? undefined;
+        if (f?.validUntil !== undefined) {
+          // refetch when the cars change, but never in a storm: not before RETRY_MS after this answer
+          entry.nextAt = Math.min(entry.nextAt, Math.max(f.validUntil * 1000, now + RETRY_MS));
+        }
         this.onchange(tripId);
       },
       () => {
-        this.inFlight--; // the slot is free; the trip is asked again once the window is over
+        this.inFlight--; // the slot is free; what the trip had stays, and it is asked again soon
+        if (this.entries.get(tripId) === entry) entry.nextAt = now + RETRY_MS;
       },
     );
   }
@@ -72,7 +90,7 @@ export function dimsFrom(f: Formation, fallback: Dims): Dims {
   return { cars: n, carLength: total / n, gap: fallback.gap };
 }
 
-const classes = (c: Car) => (c.first > 0 && c.second > 0 ? '1st and 2nd class' : c.first > 0 ? '1st class' : c.second > 0 ? '2nd class' : 'no seats');
+const classes = (c: Car) => (c.traction ? 'locomotive or power car' : c.first > 0 && c.second > 0 ? '1st and 2nd class' : c.first > 0 ? '1st class' : c.second > 0 ? '2nd class' : 'no seats');
 
 /** The strip of cars in words, for a screen reader. */
 export function describeFormation(f: Formation): string {

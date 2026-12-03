@@ -84,26 +84,50 @@ func TestLookupParsesSamples(t *testing.T) {
 		number int
 		cars   int
 		length float64
+		stops  int
 	}{
-		{710, 32, 802.4}, // two formations of 16 cars: before and after Genève
-		{2518, 8, 206.1},
-		{96243, 10, 255.31},
+		{710, 32, 802.4, 15}, // two formations of 16 cars: before and after Genève
+		{2518, 8, 206.1, 11},
+		{96243, 10, 255.31, 3},
 	} {
-		cars, err := c.Lookup(context.Background(), "SBBP", w.number, day)
+		j, err := c.Lookup(context.Background(), "SBBP", w.number, day)
 		if err != nil {
 			t.Fatalf("%d: %v", w.number, err)
 		}
-		if len(cars) != w.cars || math.Abs(total(cars)-w.length) > 0.01 {
-			t.Errorf("%d: %d cars, %.2f m; want %d, %.2f", w.number, len(cars), total(cars), w.cars, w.length)
+		if len(j.Cars) != w.cars || math.Abs(total(j.Cars)-w.length) > 0.01 || len(j.Stops) != w.stops {
+			t.Errorf("%d: %d cars, %.2f m, %d stops; want %d, %.2f, %d", w.number, len(j.Cars), total(j.Cars), len(j.Stops), w.cars, w.length, w.stops)
 		}
 	}
-	cars, _ := c.Lookup(context.Background(), "SBBP", 2518, day)
-	if got := cars[0]; got.Type != "Bt(2E)Fam" || got.Length != 26.8 || got.First != 0 || got.Second != 59 ||
-		got.Restaurant || got.Closed || got.FromUIC != 8505000 || got.ToUIC != 8501026 {
+	j, _ := c.Lookup(context.Background(), "SBBP", 2518, day)
+	if got := j.Cars[0]; got.Type != "Bt(2E)Fam" || got.Length != 26.8 || got.First != 0 || got.Second != 59 ||
+		got.Restaurant || got.Closed || got.Traction || got.From != 0 || got.To != 10 || got.EVN != "50 85 26-94 935-1" {
 		t.Errorf("first car = %+v", got)
 	}
-	if got := cars[7]; got.Type != "Re460" || got.First != 0 || got.Second != 0 {
-		t.Errorf("last car = %+v", got)
+	if got := j.Cars[7]; got.Type != "Re460" || got.First != 0 || got.Second != 0 || !got.Traction {
+		t.Errorf("last car = %+v, want a traction car", got)
+	}
+}
+
+func TestRestaurantFromTypeName(t *testing.T) {
+	u := newUpstream(t)
+	c := newClient(u, &fakeClock{t: day})
+	j, err := c.Lookup(context.Background(), "SBBP", 710, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, car := range j.Cars {
+		if car.Type == "WRB6(502)" {
+			n++
+			if !car.Restaurant || car.Traction || car.Second != 46 {
+				t.Errorf("WRB6 = %+v", car)
+			}
+		} else if car.Restaurant {
+			t.Errorf("%s is no restaurant", car.Type)
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d WRB6 cars, want 2 (one per formation)", n)
 	}
 }
 
@@ -192,22 +216,37 @@ func TestNotFoundCachedSixHours(t *testing.T) {
 	}
 }
 
-func TestRestaurantAndClosedFlags(t *testing.T) {
+func TestFlagsAndDroppedVehicles(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"formations":[{"formationVehicles":[
+			{"position":3,"vehicleIdentifier":{"typeCodeName":"Ge"},"vehicleProperties":{"length":0}},
 			{"position":2,"vehicleIdentifier":{"typeCodeName":"WR"},"vehicleProperties":{"length":26.4,"numberRestaurantSpace":24,"closed":true}},
+			{"position":4,"vehicleIdentifier":{"typeCodeName":"D"},"vehicleProperties":{"length":20}},
+			{"position":5,"vehicleIdentifier":{"typeCodeName":"Re 4/4"},"vehicleProperties":{"length":15}},
 			{"position":1,"vehicleIdentifier":{"typeCodeName":"A"},"vehicleProperties":{"length":26.4,"number1class":54}}]}]}`))
 	}))
 	defer srv.Close()
-	cars, err := New(testKey, WithBaseURL(srv.URL)).Lookup(context.Background(), "SBBP", 1, day)
-	if err != nil || len(cars) != 2 {
-		t.Fatalf("%v %v", cars, err)
+	j, err := New(testKey, WithBaseURL(srv.URL)).Lookup(context.Background(), "SBBP", 1, day)
+	if err != nil || len(j.Cars) != 4 {
+		t.Fatalf("%v %v", j, err)
 	}
-	if cars[0].Type != "A" || cars[0].First != 54 || cars[0].Restaurant || cars[0].Closed {
+	cars := j.Cars
+	if cars[0].Type != "A" || cars[0].First != 54 || cars[0].Restaurant || cars[0].Closed || cars[0].Traction {
 		t.Errorf("car 1 = %+v (sorted by position)", cars[0])
 	}
-	if cars[1].Type != "WR" || !cars[1].Restaurant || !cars[1].Closed {
-		t.Errorf("car 2 = %+v", cars[1])
+	if cars[1].Type != "WR" || !cars[1].Restaurant || !cars[1].Closed || cars[1].Traction {
+		t.Errorf("car 2 = %+v: a closed restaurant car stays in the count", cars[1])
+	}
+	if cars[2].Type != "D" || cars[2].Traction {
+		t.Errorf("baggage car = %+v", cars[2])
+	}
+	if !cars[3].Traction {
+		t.Errorf("locomotive = %+v", cars[3])
+	}
+	for _, c := range cars {
+		if c.Type == "Ge" {
+			t.Error("the zero-length vehicle was kept")
+		}
 	}
 }
 
@@ -246,6 +285,51 @@ func TestErrorCachedTwoMinutes(t *testing.T) {
 	}
 	if n := u.calls.Load(); n != 2 {
 		t.Fatalf("%d calls, want 2", n)
+	}
+}
+
+func TestBadRequestMeansNoDataFor30Minutes(t *testing.T) {
+	u := newUpstream(t)
+	u.status.Store(400)
+	clk := &fakeClock{t: day}
+	c := newClient(u, clk)
+	for range 3 {
+		if _, err := c.Lookup(context.Background(), "SBBP", 2518, day); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+	}
+	if n := u.calls.Load(); n != 1 {
+		t.Fatalf("%d calls, want 1", n)
+	}
+	clk.add(29 * time.Minute)
+	c.Lookup(context.Background(), "SBBP", 2518, day)
+	if n := u.calls.Load(); n != 1 {
+		t.Fatalf("%d calls after 29 min, want 1", n)
+	}
+	u.status.Store(0)
+	clk.add(2 * time.Minute)
+	if _, err := c.Lookup(context.Background(), "SBBP", 2518, day); err != nil {
+		t.Fatalf("data appeared: %v", err)
+	}
+}
+
+func TestTooManyRequestsIsUnavailableForTwoMinutes(t *testing.T) {
+	u := newUpstream(t)
+	u.status.Store(429)
+	clk := &fakeClock{t: day}
+	c := newClient(u, clk)
+	for range 3 {
+		if _, err := c.Lookup(context.Background(), "SBBP", 2518, day); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("err = %v, want ErrUnavailable", err)
+		}
+	}
+	if n := u.calls.Load(); n != 1 {
+		t.Fatalf("%d calls, want 1", n)
+	}
+	clk.add(121 * time.Second)
+	c.Lookup(context.Background(), "SBBP", 2518, day)
+	if n := u.calls.Load(); n != 2 {
+		t.Fatalf("%d calls after 2 min, want 2", n)
 	}
 }
 
@@ -387,60 +471,141 @@ func TestKeyNeverInErrors(t *testing.T) {
 	}
 }
 
-func TestOnLeg(t *testing.T) {
-	// Stops A B C D E; a front portion rides A..E, a rear portion A..C and
-	// another joins at C.
-	stops := []int{1, 2, 3, 4, 5}
-	cars := []Car{
-		{Type: "front1", FromUIC: 1, ToUIC: 5},
-		{Type: "front2", FromUIC: 1, ToUIC: 5},
-		{Type: "rear1", FromUIC: 1, ToUIC: 3},
-		{Type: "rear2", FromUIC: 1, ToUIC: 3},
-		{Type: "late", FromUIC: 3, ToUIC: 5},
-		{Type: "open"}, // unknown ends: always on
+func names(cs []Car) string {
+	var s []string
+	for _, c := range cs {
+		s = append(s, c.Type)
 	}
-	names := func(cs []Car) string {
-		var s []string
-		for _, c := range cs {
-			s = append(s, c.Type)
-		}
-		return strings.Join(s, ",")
-	}
-	for leg, want := range map[int]string{
-		0: "front1,front2,rear1,rear2,open", // A to B
-		1: "front1,front2,rear1,rear2,open", // B to C: the rear portion still rides
-		2: "front1,front2,late,open",        // C to D: it left at C, another joined
-		3: "front1,front2,late,open",
-	} {
-		if got := names(OnLeg(cars, stops, leg)); got != want {
-			t.Errorf("leg %d: %s, want %s", leg, got, want)
+	return strings.Join(s, ",")
+}
+
+// three 8-car sets stacked in one response, each covering a third of the journey
+func stacked() *Journey {
+	j := &Journey{Stops: []int{1, 2, 3, 4, 5, 6, 7}}
+	for set, span := range [][2]int{{0, 2}, {2, 4}, {4, 6}} {
+		for i := range 8 {
+			j.Cars = append(j.Cars, Car{Type: fmt.Sprintf("s%dc%d", set, i), EVN: fmt.Sprintf("%d-%d", set, i), Length: 25, Second: 80, From: span[0], To: span[1]})
 		}
 	}
-	// a car whose ends are not among the trip's stops stays on
-	if got := OnLeg([]Car{{FromUIC: 99, ToUIC: 98}}, stops, 1); len(got) != 1 {
-		t.Errorf("unknown ends: %v", got)
+	return j
+}
+
+func TestOnLegOnlyTheCoveringFormation(t *testing.T) {
+	j := stacked()
+	trip := []int{1, 2, 3, 4, 5, 6, 7}
+	for leg, set := range map[int]string{0: "s0c0", 1: "s0c0", 2: "s1c0", 3: "s1c0", 4: "s2c0", 5: "s2c0"} {
+		cars, _, ok := j.OnLeg(trip, leg)
+		if !ok || len(cars) != 8 || cars[0].Type != set {
+			t.Errorf("leg %d: %d cars starting %s, want 8 starting %s", leg, len(cars), cars[0].Type, set)
+		}
+	}
+	// the set changes where the next formation takes over
+	if _, at, _ := j.OnLeg(trip, 0); at != 2 {
+		t.Errorf("changeAt from leg 0 = %d, want 2", at)
+	}
+	if _, at, _ := j.OnLeg(trip, 5); at != -1 {
+		t.Errorf("changeAt on the last leg = %d, want -1", at)
 	}
 }
 
-func TestOnLegSample710(t *testing.T) {
+func TestOnLegPortionThatLeaves(t *testing.T) {
+	j := &Journey{Stops: []int{1, 2, 3, 4, 5}, Cars: []Car{
+		{Type: "front", EVN: "f", Length: 25, Second: 1, From: 0, To: 4},
+		{Type: "rear", EVN: "r", Length: 25, Second: 1, From: 0, To: 2}, // leaves at stop 3 (index 2)
+	}}
+	trip := []int{1, 2, 3, 4, 5}
+	if cars, at, _ := j.OnLeg(trip, 0); len(cars) != 2 || at != 2 {
+		t.Errorf("leg 0: %s, changeAt %d; want 2 cars, 2", names(cars), at)
+	}
+	if cars, at, _ := j.OnLeg(trip, 2); names(cars) != "front" || at != -1 {
+		t.Errorf("leg 2: %s, changeAt %d; want front, -1", names(cars), at)
+	}
+}
+
+func TestOnLegTripStopsMissingFromTheJourney(t *testing.T) {
 	u := newUpstream(t)
 	c := newClient(u, &fakeClock{t: day})
-	cars, err := c.Lookup(context.Background(), "SBBP", 710, day)
+	j, err := c.Lookup(context.Background(), "SBBP", 710, day)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// St. Gallen, ..., Genève, Genève-Aéroport
-	stops := []int{8506302, 8506210, 8501008, 8501026}
-	for leg, want := range []int{16, 16, 16} {
-		got := OnLeg(cars, stops, leg)
-		if len(got) != want || got[0].Type != "Bt2(502)" {
-			t.Errorf("leg %d: %d cars", leg, len(got))
+	// Genève (8501008) is not among the trip's stops: before and after it, the same 16 vehicles
+	for _, trip := range [][]int{
+		{8506302, 8506210, 8501026}, // St. Gallen first
+		{8501118, 8501026},          // Lausanne side
+		{8506302, 8501118, 8501026},
+	} {
+		for leg := range len(trip) - 1 {
+			cars, at, ok := j.OnLeg(trip, leg)
+			if !ok || len(cars) != 16 || at != -1 || cars[0].Type != "Bt2(502)" {
+				t.Errorf("%v leg %d: ok=%v, %d cars, changeAt %d", trip, leg, ok, len(cars), at)
+			}
 		}
 	}
-	if got := OnLeg(cars, stops, 1); got[0].ToUIC != 8501008 {
-		t.Errorf("leg 1 uses the second formation: %+v", got[0])
+	// with Genève among the stops the leg after it is the second formation, the same vehicles
+	trip := []int{8501118, 8501008, 8501026}
+	for leg := range 2 {
+		cars, at, ok := j.OnLeg(trip, leg)
+		if !ok || len(cars) != 16 || at != -1 {
+			t.Errorf("leg %d: ok=%v, %d cars, changeAt %d (the same vehicles continue)", leg, ok, len(cars), at)
+		}
 	}
-	if got := OnLeg(cars, stops, 2); got[0].FromUIC != 8501008 {
-		t.Errorf("leg 2 uses the second formation: %+v", got[0])
+	// a departure stop the journey lacks: the nearest later one that it has
+	if cars, _, ok := j.OnLeg([]int{9999, 8506210, 8501026}, 0); !ok || len(cars) != 16 {
+		t.Errorf("nearest later stop: ok=%v, %d cars", ok, len(cars))
+	}
+	// no stop in common: nothing to say
+	if _, _, ok := j.OnLeg([]int{9998, 9999}, 0); ok {
+		t.Error("a trip with no stop in the journey was matched")
+	}
+}
+
+func TestSampleLengthsStaySane(t *testing.T) {
+	u := newUpstream(t)
+	c := newClient(u, &fakeClock{t: day})
+	j, _ := c.Lookup(context.Background(), "SBBP", 2518, day)
+	cars, _, _ := j.OnLeg([]int{8505000, 8502007, 8501026}, 0)
+	if len(cars) != 8 || total(cars) > MaxLength || len(cars) > MaxCars {
+		t.Errorf("%d cars, %.1f m", len(cars), total(cars))
+	}
+}
+
+func TestDuplicateEVNIsKeptOnce(t *testing.T) {
+	j := &Journey{Stops: []int{1, 2}, Cars: []Car{
+		{Type: "a", EVN: "x", Length: 25, From: 0, To: 1}, {Type: "a", EVN: "x", Length: 25, From: 0, To: 1}, {Type: "b", Length: 25, From: 0, To: 1}, {Type: "b", Length: 25, From: 0, To: 1},
+	}}
+	cars, _, _ := j.OnLeg([]int{1, 2}, 0)
+	if names(cars) != "a,b,b" {
+		t.Errorf("cars = %s; one a (same EVN), both b (no EVN)", names(cars))
+	}
+}
+
+func TestMixedConcurrentLookups(t *testing.T) {
+	u := newUpstream(t)
+	clk := &fakeClock{t: day}
+	c := newClient(u, clk)
+	var wg sync.WaitGroup
+	for g := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 60 {
+				n := []int{710, 2518, 96243, 4000 + (g*60+i)%70}[i%4] // samples, and numbers that 404 and spend the budget
+				j, err := c.Lookup(context.Background(), "SBBP", n, day)
+				if err == nil && (j == nil || len(j.Cars) == 0) {
+					t.Errorf("train %d: empty answer without error", n)
+				}
+				if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrUnavailable) {
+					t.Errorf("train %d: %v", n, err)
+				}
+				if i%20 == 0 {
+					clk.add(time.Second)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if n := u.calls.Load(); n > perMinute*3 {
+		t.Errorf("%d upstream calls, far over the budget", n)
 	}
 }
