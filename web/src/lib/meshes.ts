@@ -226,3 +226,6 @@ export function heightBoost(kind: Kind, zoom: number): number {
 
 /** The real width in metres of a kind's body. */
 export const widthOf = (kind: Kind): number => SIZE[kind].w;
+
+/** The real height in metres of a kind's body. */
+export const heightOf = (kind: Kind): number => SIZE[kind].h;

@@ -35,10 +35,10 @@ for (const [w, h, name] of [
     await page.goto(`${baseURL}/?debug=1`);
     await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
     const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
-    await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, 17] as const);
+    await page.evaluate(([i, z]) => (window as any).__lemanlive.jumpTo(i, z), [id, 14] as const);
     await page.evaluate(() => (window as any).__lemanlive.freeze(true));
     await settled(page);
-    expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
+    expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('shapes');
 
     const p = await page.evaluate((i) => {
       const l = (window as any).__lemanlive;
@@ -56,7 +56,8 @@ for (const [w, h, name] of [
     const on = await pixels(page);
     // the ring: a constant pixel size, centred on the vehicle
     const ring = await page.evaluate(() => (window as any).__lemanlive.ring() as { radiusPx: number; lon: number; lat: number });
-    expect(ring.radiusPx).toBe(16);
+    const mode = await page.evaluate((i) => (window as any).__lemanlive.vehicles().find((v: any) => v.id === i).mode as string, id);
+    expect(ring.radiusPx).toBe(({ rail: 28, tram: 22, boat: 24 } as Record<string, number>)[mode] / 2 + 4 || 12);
     const at = await page.evaluate((r) => (window as any).__lemanlive.project(r.lon, r.lat) as { x: number; y: number }, ring);
     // walk right, then left, from the centre to the first near-white pixel: the ring's stroke (2 px wide)
     const edge = (dir: 1 | -1) =>
