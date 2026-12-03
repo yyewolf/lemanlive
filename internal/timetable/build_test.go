@@ -237,6 +237,7 @@ func TestBuildFeed_KeepsDidok(t *testing.T) {
 	if got := fd.Stops[tr.Stops[0].Stop].Didok; got != "8501008" {
 		t.Errorf("Didok of first stop = %q, want 8501008", got)
 	}
+	tr = tripsByGTFS(fd, "t_tram_freq")["ch:20261202:t_tram_freq#0"]
 	if got := fd.Stops[tr.Stops[1].Stop].Didok; got != "" {
 		t.Errorf("Didok of a stop without one = %q, want empty", got)
 	}

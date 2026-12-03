@@ -17,6 +17,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"lemanlive/internal/api"
+	"lemanlive/internal/formation"
 	"lemanlive/internal/railgraph"
 	"lemanlive/internal/realtime"
 	"lemanlive/internal/timetable"
@@ -70,6 +71,11 @@ func run() error {
 	rt := realtime.NewStore(store, clock)
 	a := api.New(store, rt, clock)
 	rt.Subscribe(a.Hub().OnChanges)
+	if conf.FormationKey != "" {
+		a.SetFormations(formation.New(conf.FormationKey))
+	} else {
+		slog.Info("train formations off: OTD_FORMATION_KEY is empty")
+	}
 	// The id is read before the graph, so a file replaced during the load gets
 	// an id that does not match the cached snapshot and is re-routed next start.
 	graphID := graphFileID(conf.Graph)
@@ -134,6 +140,8 @@ type config struct {
 	Addr  string `env:"LEMANLIVE_ADDR" envDefault:":8080"`
 	// Graph is the track graph built by `make graph`; absent means straight lines.
 	Graph string `env:"LEMANLIVE_GRAPH" envDefault:"./cache/graph.bin"`
+	// FormationKey is the key of the Train Formation Service; empty switches formations off.
+	FormationKey string `env:"OTD_FORMATION_KEY"`
 	// FakeNow is an RFC 3339 instant for tests; the clock then starts there and keeps running.
 	FakeNow string `env:"LEMANLIVE_FAKE_NOW"`
 }

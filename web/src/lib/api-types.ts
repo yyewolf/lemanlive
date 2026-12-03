@@ -72,6 +72,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/trips/{id}/formation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Cars of a train on its current leg, front first; 404 when unknown */
+        get: operations["get-trip-formation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -95,6 +112,17 @@ export interface components {
     schemas: {
         CancelEvent: {
             id: string;
+        };
+        CarDTO: {
+            closed: boolean;
+            /** Format: int64 */
+            first: number;
+            /** Format: double */
+            length: number;
+            restaurant: boolean;
+            /** Format: int64 */
+            second: number;
+            type: string;
         };
         ClockEvent: {
             /** Format: double */
@@ -164,6 +192,12 @@ export interface components {
             /** Format: int64 */
             trips: number;
             version: string;
+        };
+        FormationDTO: {
+            cars: components["schemas"]["CarDTO"][] | null;
+            /** Format: double */
+            length: number;
+            source: string;
         };
         StatusEvent: {
             feeds: components["schemas"]["FeedStatus"][] | null;
@@ -410,6 +444,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TripDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-trip-formation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormationDTO"];
                 };
             };
             /** @description Error */

@@ -1,6 +1,11 @@
 package api
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"lemanlive/internal/formation"
+)
 
 // Delays is implemented by realtime.Store (Task 7).
 type Delays interface {
@@ -36,6 +41,29 @@ type TripDTO struct {
 	Stops     [][3]float64 `json:"stops"`            // per stop: arr, dep (s after t0, scheduled), dist (whole metres)
 	Delays    [][2]int32   `json:"delays,omitempty"` // per stop: arr, dep delay (s)
 	Cancelled bool         `json:"cancelled,omitempty"`
+}
+
+// Formations is implemented by *formation.Client.
+type Formations interface {
+	// Lookup returns every vehicle of a train for a service day; see formation.OnLeg.
+	Lookup(ctx context.Context, evu string, number int, day time.Time) ([]formation.Car, error)
+}
+
+// CarDTO is one car of a train formation.
+type CarDTO struct {
+	Length     float64 `json:"length"` // metres
+	Type       string  `json:"type"`
+	First      int     `json:"first"`  // seats in 1st class
+	Second     int     `json:"second"` // seats in 2nd class
+	Restaurant bool    `json:"restaurant"`
+	Closed     bool    `json:"closed"`
+}
+
+// FormationDTO is the composition of a train on its current leg, front car first.
+type FormationDTO struct {
+	Cars   []CarDTO `json:"cars"`
+	Length float64  `json:"length"` // metres, all cars
+	Source string   `json:"source"`
 }
 
 type TripsResponse struct {

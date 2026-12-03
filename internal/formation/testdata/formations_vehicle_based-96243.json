@@ -1,0 +1,233 @@
+{
+ "journeyMetaInformation": {
+  "SJYID": "ch:1:sjyid:100001:96243-001",
+  "operationDate": "2026-12-03"
+ },
+ "trainMetaInformation": {
+  "trainNumber": 96243,
+  "toCode": "11",
+  "runs": "J"
+ },
+ "formations": [
+  {
+   "metaInformation": {
+    "length": 255.31,
+    "numberAxis": 40,
+    "numberSeats": 713,
+    "numberVehicles": 10
+   },
+   "formationVehicles": [
+    {
+     "position": 1,
+     "vehicleIdentifier": {
+      "typeCodeName": "BB26000"
+     },
+     "vehicleProperties": {
+      "length": 17.71,
+      "number1class": 0,
+      "number2class": 0,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 2,
+     "vehicleIdentifier": {
+      "typeCodeName": "Bt5"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 40,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 3,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 4,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 5,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 6,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 7,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 8,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 9,
+     "vehicleIdentifier": {
+      "typeCodeName": "B11"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 0,
+      "number2class": 88,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    },
+    {
+     "position": 10,
+     "vehicleIdentifier": {
+      "typeCodeName": "A10"
+     },
+     "vehicleProperties": {
+      "length": 26.4,
+      "number1class": 57,
+      "number2class": 0,
+      "numberRestaurantSpace": 0,
+      "closed": false,
+      "fromStop": {
+       "name": "Basel Grenze (FR)",
+       "uic": 8500052
+      },
+      "toStop": {
+       "name": "Basel SBB",
+       "uic": 8500010
+      }
+     }
+    }
+   ]
+  }
+ ]
+}
