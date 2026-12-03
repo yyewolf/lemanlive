@@ -3,7 +3,7 @@ import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Stop } from './api';
 import { Declutter, HOLD_MS } from './declutter';
 import { ScreenProjector } from './screen';
-import { nameShown, pickStop, stopShown, stopTier, type StopTier } from './stops';
+import { nameShown, pickStop, STOP_ZOOM, stopShown, stopTier, type StopTier } from './stops';
 import { tokenColor } from './token';
 import { ConstantPixelSize, LABEL_FONT } from './vehicles';
 
@@ -15,6 +15,11 @@ const NAME_SIZE: readonly [number, number, number] = [12, 11, 11]; // px
 const NAME_GAP = 4; // px between the marker and its name
 const NAME_BOX_H = 15; // px: a line of text and a margin
 const RING_GAP = 4; // px from the marker to the selection ring
+// A tier's markers come in small and faint at the zoom where they appear (a country of rail stations is a lot of rings)
+// and reach their size and ink GROW_ZOOMS levels later.
+const GROW_ZOOMS = 3;
+const SMALL = 0.5;
+const FAINT = 0.45;
 const MEASURE_PX = 11;
 const CONSTANT_PIXELS = [new ConstantPixelSize()];
 
@@ -41,6 +46,7 @@ export class StopLayers {
   private all: Item[] = [];
   private selected: Item | null = null;
   private shown: Item[] = []; // markers at this zoom
+  private byTier: Item[][] = [[], [], []]; // the same without the selected one, per tier
   private named: Item[] = []; // those whose name may be drawn
   private ring: Item[] = [];
   private dirty = true;
@@ -138,6 +144,7 @@ export class StopLayers {
       this.bands = bands;
       const sel = this.selected;
       this.shown = this.all.filter((i) => i.id !== sel?.id && stopShown(i.tier, zoom));
+      this.byTier = [0, 1, 2].map((t) => this.shown.filter((i) => i.tier === t));
       this.named = this.shown.filter((i) => nameShown(i.tier, zoom));
       if (sel) {
         this.shown.push(sel);
@@ -182,16 +189,32 @@ export class StopLayers {
       getPosition: this.positionOf,
     };
     this.out = [
+      // One layer per tier: its size and strength at this zoom are two uniforms, so zooming rewrites no attribute.
+      ...([0, 1, 2] as const).map((t) => {
+        const g = Math.min(1, Math.max(0, (zoom - STOP_ZOOM[t]) / GROW_ZOOMS));
+        return new ScatterplotLayer<Item>({
+          ...common,
+          id: `stops-${t}`,
+          data: this.byTier[t],
+          stroked: true,
+          getRadius: RADIUS[t],
+          getLineWidth: STROKE[t],
+          radiusScale: SMALL + (1 - SMALL) * g,
+          opacity: FAINT + (1 - FAINT) * g,
+          getFillColor: [...this.paper, 235],
+          // secondary inks: the primary one is kept for the vehicles' labels and the selection
+          getLineColor: t === 0 ? [...this.ink2, 255] : [...this.muted, 255],
+        });
+      }),
       new ScatterplotLayer<Item>({
         ...common,
-        id: 'stops',
-        data: this.shown,
+        id: 'stop-selected-marker',
+        data: this.ring,
         stroked: true,
         getRadius: (i) => RADIUS[i.tier],
         getLineWidth: (i) => STROKE[i.tier],
-        getFillColor: [...this.paper, 235],
-        // secondary inks: the primary one is kept for the vehicles' labels and the selection
-        getLineColor: (i) => (i === this.selected ? [...this.ink, 255] : i.tier === 0 ? [...this.ink2, 255] : [...this.muted, 255]),
+        getFillColor: [...this.paper, 255],
+        getLineColor: [...this.ink, 255],
       }),
       new ScatterplotLayer<Item>({
         ...common,
