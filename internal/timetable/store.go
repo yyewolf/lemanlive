@@ -18,7 +18,7 @@ import (
 )
 
 // CacheVersion is bumped whenever the snapshot.gob layout changes.
-const CacheVersion = 3
+const CacheVersion = 4
 
 const (
 	rebuildHour, rebuildMinute = 3, 30
@@ -445,6 +445,7 @@ func readCache(path string) (snap *Snapshot, err error) {
 		}
 		t.Feed, t.GTFSTripID, t.Line, t.Category = in(t.Feed), in(t.GTFSTripID), in(t.Line), in(t.Category)
 		t.Headsign, t.Operator, t.Color = in(t.Headsign), in(t.Operator), in(t.Color)
+		t.AgencyID = in(t.AgencyID)
 		snap.Trips[i] = t
 		snap.ByID[t.ID] = i
 		cts[i] = cacheTrip{} // release as we go

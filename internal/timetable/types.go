@@ -31,6 +31,8 @@ type Trip struct {
 	Category   string // route_desc, e.g. "IC", "S", "T"
 	Headsign   string
 	Operator   string // agency_name
+	AgencyID   string // agency_id of the route
+	Number     string // trip_short_name; the train number on rail, may be empty
 	Color      string // "#rrggbb" from route_color, or "" (frontend picks by mode)
 	Mode       gtfs.Mode
 	Stops      []StopTime

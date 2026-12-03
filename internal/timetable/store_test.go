@@ -62,7 +62,7 @@ func TestStore_RebuildAndCache(t *testing.T) {
 	for i, want := range a.Trips {
 		got := b.Trips[i]
 		if got.ID != want.ID || got.Start != want.Start || got.BBox != want.BBox || got.Mode != want.Mode ||
-			got.Headsign != want.Headsign || len(got.Stops) != len(want.Stops) || len(got.Path) != len(want.Path) {
+			got.Headsign != want.Headsign || got.Number != want.Number || got.AgencyID != want.AgencyID || len(got.Stops) != len(want.Stops) || len(got.Path) != len(want.Path) {
 			t.Fatalf("trip %d differs:\n got %+v\nwant %+v", i, got, want)
 		}
 		for j := range want.Stops {
@@ -73,6 +73,9 @@ func TestStore_RebuildAndCache(t *testing.T) {
 		if b.ByID[want.ID] != i {
 			t.Fatalf("ByID[%s] = %d, want %d", want.ID, b.ByID[want.ID], i)
 		}
+	}
+	if tr := b.Trips[b.ByID["ch:20261202:t_rail"]]; tr.Number != "1" || tr.AgencyID != "78" {
+		t.Errorf("t_rail number/agency after the round trip = %q/%q, want 1/78", tr.Number, tr.AgencyID)
 	}
 	// days of one GTFS trip must still share Stops after a round trip
 	var first *StopTime
@@ -485,13 +488,13 @@ func TestCache_OldVersionRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := encodeHeaderForTest(f, cacheHeader{Version: 2}); err != nil {
+	if err := encodeHeaderForTest(f, cacheHeader{Version: 3}); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
 	s := NewStore(dir)
 	if err := s.LoadCache(); err == nil {
-		t.Fatal("version 2 cache accepted")
+		t.Fatal("version 3 cache accepted")
 	}
 	if len(s.Snapshot().Trips) != 0 {
 		t.Fatal("snapshot changed")
