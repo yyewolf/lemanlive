@@ -171,6 +171,22 @@ describe('Live with a shared path table', () => {
     expect(a.lon).toBeGreaterThan(b.lon);
   });
 
+  it('keeps the geometry of an unchanged path across refetches, and builds a new one for a new path', async () => {
+    tr.paths = [PATH, OTHER];
+    tr.trips = [byRef('a', 0), byRef('c', 1)];
+    await start();
+    const g = (id: string) => live.vehicles(Date.now()).find((v) => v.id === id)!.geom;
+    const [ga, gc] = [g('a'), g('c')];
+    tr.paths = [OTHER, PATH]; // the same paths at other indices
+    tr.trips = [byRef('a', 1), byRef('c', 0)];
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2);
+    expect(g('a')).toBe(ga);
+    expect(g('c')).toBe(gc);
+    expect(g('a')).not.toBe(g('c'));
+  });
+
   it('a stream trip event keeps its inline path', async () => {
     await start();
     tr.handlers.trip!({ trip: trip({ id: 'ch:20261202:s', pathRef: 0 }) });

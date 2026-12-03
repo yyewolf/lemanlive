@@ -111,6 +111,8 @@ export class Live {
   private trips = new Map<string, Tracked>();
   private offsetMs = 0;
   private pinned: string | null = null;
+  /** The geometries of the last trips response: the next one takes over those whose path it still has. */
+  private table: GeomTable | undefined;
   private formationOf: (id: string) => Formation | undefined = () => undefined;
   private lastContact: number;
   private lastFrame: number | null = null;
@@ -406,7 +408,7 @@ export class Live {
   private replaceTrips(list: TripDTO[], paths?: string[]): void {
     const keep = this.pinned === null ? undefined : this.trips.get(this.pinned);
     this.trips.clear();
-    const table = new GeomTable(paths);
+    const table = (this.table = new GeomTable(paths, undefined, this.table));
     for (const dto of list) this.addTrip(dto, table);
     if (keep && this.pinned !== null && !this.trips.has(this.pinned)) this.trips.set(this.pinned, keep);
   }
