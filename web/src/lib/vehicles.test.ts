@@ -52,6 +52,14 @@ describe('VehicleBuffers', () => {
     expect(b.colors[11]).toBe(128);
   });
 
+  it('writes the edge colour with each vehicle\'s alpha', () => {
+    const b = new VehicleBuffers();
+    b.edgeRgb = [20, 23, 28];
+    b.fill(three, 1);
+    expect(Array.from(b.edgeColors.slice(0, 4))).toEqual([20, 23, 28, 255]);
+    expect(Array.from(b.edgeColors.slice(8, 12))).toEqual([20, 23, 28, 128]);
+  });
+
   it('grows by doubling and keeps the data', () => {
     const b = new VehicleBuffers();
     const many = Array.from({ length: 700 }, (_, i) => v(`t${i}`, 6 + i / 1000, 45));
@@ -680,6 +688,47 @@ describe('selection ring: a constant size on screen', () => {
     }
     vehicles.update([long], 14, null);
     expect(vehicles.ring()).toBeNull();
+  });
+});
+
+describe('over imagery', () => {
+  const make = () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }), documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    const vehicles = new Vehicles(fakeMap() as never);
+    vi.unstubAllGlobals();
+    return vehicles;
+  };
+  const ids = () => given[given.length - 1].layers.map((l) => l.id);
+  const props = (id: string) => given[given.length - 1].layers.find((l) => l.id === id)!.props as Record<string, any>;
+  const one = { ...v('a', 6.1, 90), mode: 'bus', alpha: 1 } as Vehicle;
+
+  it('outlines dots and the ring only when asked, and drops it again', () => {
+    const vehicles = make();
+    vehicles.update([one], 11, 'a');
+    expect(props('core').stroked).toBeFalsy();
+    expect(ids()).not.toContain('selected-edge');
+    vehicles.setOverImagery(true);
+    vehicles.update([one], 11, 'a');
+    expect(props('core').stroked).toBe(true);
+    expect(props('core').getLineWidth).toBe(1.5);
+    expect(ids().indexOf('selected-edge')).toBe(ids().indexOf('selected') - 1); // under the ring
+    vehicles.setOverImagery(false);
+    vehicles.update([one], 11, 'a');
+    expect(props('core').stroked).toBeFalsy();
+    expect(ids()).not.toContain('selected-edge');
+  });
+
+  it('draws a larger dark shape under the 2D shapes', () => {
+    const vehicles = make();
+    vehicles.setOverImagery(true);
+    vehicles.update([one], 14, null);
+    expect(ids().indexOf('shapes-edge')).toBe(ids().indexOf('shapes') - 1);
+    expect(props('shapes-edge').sizeScale).toBeGreaterThan(1);
+    expect(props('shapes').sizeScale).toBe(1);
+    vehicles.setOverImagery(false);
+    vehicles.update([one], 14, null);
+    expect(ids()).not.toContain('shapes-edge');
   });
 });
 

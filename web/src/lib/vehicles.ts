@@ -121,14 +121,18 @@ const ICON_W = 24;
 const ICON_H = 64;
 const NOSE = 20;
 
-/** A square-ended bar with a pointed nose, white, pointing up (north). Tinted per vehicle through `mask`. */
-function drawAtlas(): HTMLCanvasElement {
+/** A square-ended bar with a pointed nose, white, pointing up (north). Tinted per vehicle through `mask`. With `pad`, the
+ *  same shape grown by `pad` icon pixels all round on a canvas that much larger: the edge drawn under it over imagery. */
+function drawAtlas(pad = 0): HTMLCanvasElement {
   const c = document.createElement('canvas');
-  c.width = ICON_W;
-  c.height = ICON_H;
+  c.width = ICON_W + 2 * pad;
+  c.height = ICON_H + 2 * pad;
   const ctx = c.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#fff';
+    ctx.translate(pad, pad);
+    ctx.fillStyle = ctx.strokeStyle = '#fff';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2 * pad;
     ctx.beginPath();
     ctx.moveTo(ICON_W / 2, 0);
     ctx.lineTo(ICON_W, NOSE);
@@ -137,10 +141,17 @@ function drawAtlas(): HTMLCanvasElement {
     ctx.lineTo(0, NOSE);
     ctx.closePath();
     ctx.fill();
+    if (pad) ctx.stroke();
   }
   return c;
 }
 const ICON_MAPPING = { bar: { x: 0, y: 0, width: ICON_W, height: ICON_H, mask: true } };
+// The edge over imagery: 4 icon pixels all round, which is 1 px on a 16 px glyph and 1.75 px on the 28 px train.
+const EDGE_PAD = 4;
+const EDGE_SCALE = (ICON_H + 2 * EDGE_PAD) / ICON_H; // grows the padded icon so the shape inside keeps its size
+const EDGE_MAPPING = { bar: { x: 0, y: 0, width: ICON_W + 2 * EDGE_PAD, height: ICON_H + 2 * EDGE_PAD, mask: true } };
+/** The outline of dots and shapes over imagery, in screen pixels. */
+const EDGE_DOT_PX = 1.5;
 
 /** Heading of a 2D shape: the chord over the glyph's length (in metres at this zoom) centred on the vehicle, so
  *  short wiggles of a dense path do not turn it. A vehicle without a path keeps its own bearing. */
@@ -157,6 +168,9 @@ export class VehicleBuffers {
   angles = new Float32Array(0);
   sizes = new Float32Array(0);
   colors = new Uint8Array(0);
+  /** The outline colour of each shape (`edgeRgb` and the vehicle's alpha), for the layer under the shapes over imagery. */
+  edgeColors = new Uint8Array(0);
+  edgeRgb: [number, number, number] = [0, 0, 0];
 
   /** `metresPerPixel` turns the glyph's pixel length into the path stretch its heading is measured over. */
   fill(vs: Vehicle[], metresPerPixel: number): void {
@@ -167,6 +181,7 @@ export class VehicleBuffers {
       this.angles = new Float32Array(cap);
       this.sizes = new Float32Array(cap);
       this.colors = new Uint8Array(cap * 4);
+      this.edgeColors = new Uint8Array(cap * 4);
     }
     this.count = vs.length;
     this.ids.length = vs.length;
@@ -183,6 +198,10 @@ export class VehicleBuffers {
       this.colors[i * 4 + 1] = c[1];
       this.colors[i * 4 + 2] = c[2];
       this.colors[i * 4 + 3] = Math.round(v.alpha * 255);
+      this.edgeColors[i * 4] = this.edgeRgb[0];
+      this.edgeColors[i * 4 + 1] = this.edgeRgb[1];
+      this.edgeColors[i * 4 + 2] = this.edgeRgb[2];
+      this.edgeColors[i * 4 + 3] = this.colors[i * 4 + 3];
     }
   }
 }
@@ -542,6 +561,8 @@ export class Vehicles {
   private selectedRise = [0, -SELECTED_LABEL_RISE] as [number, number];
   private selectedLabel: string | null = null;
   private atlas = drawAtlas();
+  private edgeAtlas = drawAtlas(EDGE_PAD);
+  private overImagery = false;
   private ink: [number, number, number] = tokenColor('--color-ink', [240, 243, 247]);
   private paper: [number, number, number] = tokenColor('--color-paper', [27, 30, 36]);
   private ringFor: Vehicle | undefined;
@@ -573,7 +594,14 @@ export class Vehicles {
     map.addControl(this.overlay);
     this.overlay.setProps({ effects: [this.lighting] });
     this.inkRing = [...this.ink, 255];
+    this.buffers.edgeRgb = tokenColor('--color-map-bg', [20, 23, 28]);
     this.outlineColor = [...this.ink, 255];
+  }
+
+  /** Over aerial imagery (true) dots, 2D shapes and the selection ring get a dark outline, so they read on bright ground.
+   *  The 3D models and the labels (which have their plate) are the same either way. Takes effect at the next `update`. */
+  setOverImagery(on: boolean): void {
+    this.overImagery = on;
   }
 
   /** Lights the 3D models from the sun over the map centre (`lng`, `lat`, which the caller already has) at `utcMs`;
@@ -640,27 +668,29 @@ export class Vehicles {
       this.outline.fill(this.outlineFor, this.mpp, hiddenFarRim(heightOf(kind) * heightBoost(kind, zoom), this.pitch), this.map.getBearing(), rimPx(kind, zoom, this.mpp));
     }
     const inkRing = this.inkRing;
-    const ring = new ScatterplotLayer<Vehicle>({
-      id: 'selected',
-      data: this.ringData,
+    const ringProps = {
       pickable: false,
-      radiusUnits: 'pixels',
+      radiusUnits: 'pixels' as const,
       radiusMinPixels: 0,
       billboard: true,
       parameters: { depthCompare: 'always' as const },
       filled: false,
       stroked: true,
       extensions: CONSTANT_PIXELS,
-      lineWidthUnits: 'pixels',
-      getLineWidth: 2,
+      lineWidthUnits: 'pixels' as const,
+      data: this.ringData,
       getPosition: this.positionOf,
       getRadius: this.ringRadius,
-      getLineColor: inkRing,
       updateTriggers: { getPosition: frame, getRadius: frame },
-    });
+    };
+    // over imagery the near-white ring gets a dark one under it, a pixel wider each side
+    const ringEdge = this.overImagery
+      ? [new ScatterplotLayer<Vehicle>({ ...ringProps, id: 'selected-edge', getLineWidth: 4, getLineColor: this.buffers.edgeRgb })]
+      : [];
+    const ring = new ScatterplotLayer<Vehicle>({ ...ringProps, id: 'selected', getLineWidth: 2, getLineColor: inkRing });
 
     if (this.lvl === 'dots') {
-      this.setLayers([...this.dotLayers(vs, frame), ring]);
+      this.setLayers([...this.dotLayers(vs, frame), ...ringEdge, ring]);
       return;
     }
 
@@ -668,7 +698,7 @@ export class Vehicles {
     this.selectedLabel = selected;
     this.placeLabels(zoom);
     this.setLayers([
-        ...(this.lvl === 'models' ? [...this.outlineLayers(frame, zoom), ...this.meshLayers(vs, frame, zoom)] : [this.shapeLayer(vs, frame)]),
+        ...(this.lvl === 'models' ? [...this.outlineLayers(frame, zoom), ...this.meshLayers(vs, frame, zoom)] : this.shapeLayers(vs, frame)),
         ...this.headlights(vs, frame, zoom),
         new TextLayer<Vehicle>({
           id: 'labels',
@@ -705,7 +735,7 @@ export class Vehicles {
           getAlignmentBaseline: 'center',
           updateTriggers: { getText: this.labels.version, getPosition: frame, getColor: frame, getBackgroundColor: frame, getPixelOffset: models && selected ? frame : selected },
         }),
-        ...(models ? [] : [ring]),
+        ...(models ? [] : [...ringEdge, ring]),
     ]);
   }
 
@@ -817,29 +847,34 @@ export class Vehicles {
     this.overlay.setProps({ layers: layers as never });
   }
 
-  private shapeLayer(vs: Vehicle[], frame: number) {
+  /** The 2D shapes, with a dark edge layer under them over imagery. */
+  private shapeLayers(vs: Vehicle[], frame: number) {
     const b = this.buffers;
     b.fill(vs, this.mpp);
-    return new IconLayer({
-      id: 'shapes',
-      data: {
-        length: b.count,
-        attributes: {
-          getPosition: { value: b.positions, size: 3 },
-          getAngle: { value: b.angles, size: 1 },
-          getSize: { value: b.sizes, size: 1 },
-          getColor: { value: b.colors, size: 4, normalized: true },
-        },
-      } as never,
-      pickable: false,
-      billboard: false, // lies flat on the map and turns with its heading; the extension keeps its length constant on screen
-      extensions: CONSTANT_PIXELS,
-      sizeUnits: 'pixels',
-      iconAtlas: this.atlas as unknown as string,
-      iconMapping: ICON_MAPPING,
-      getIcon: () => 'bar',
-      updateTriggers: { getPosition: frame, getAngle: frame, getSize: frame, getColor: frame },
-    });
+    const layer = (id: string, colors: Uint8Array, atlas: HTMLCanvasElement, mapping: typeof ICON_MAPPING, sizeScale: number) =>
+      new IconLayer({
+        id,
+        data: {
+          length: b.count,
+          attributes: {
+            getPosition: { value: b.positions, size: 3 },
+            getAngle: { value: b.angles, size: 1 },
+            getSize: { value: b.sizes, size: 1 },
+            getColor: { value: colors, size: 4, normalized: true },
+          },
+        } as never,
+        pickable: false,
+        billboard: false, // lies flat on the map and turns with its heading; the extension keeps its length constant on screen
+        extensions: CONSTANT_PIXELS,
+        sizeUnits: 'pixels',
+        sizeScale,
+        iconAtlas: atlas as unknown as string,
+        iconMapping: mapping,
+        getIcon: () => 'bar',
+        updateTriggers: { getPosition: frame, getAngle: frame, getSize: frame, getColor: frame },
+      });
+    const shapes = layer('shapes', b.colors, this.atlas, ICON_MAPPING, 1);
+    return this.overImagery ? [layer('shapes-edge', b.edgeColors, this.edgeAtlas, EDGE_MAPPING, EDGE_SCALE), shapes] : [shapes];
   }
 
   /** The selected vehicle's band: a flat path on the ground along the body centreline, in ink, `outlineWidthMetres` wide
@@ -1021,6 +1056,10 @@ export class Vehicles {
         id: 'core',
         getRadius: (v: Vehicle) => radiusFor(v.mode),
         getFillColor: colorWith(CORE_ALPHA),
+        // over imagery a dark edge (deck centres the stroke on the radius edge, so the dot gives up half of it)
+        ...(this.overImagery
+          ? { stroked: true, lineWidthUnits: 'pixels' as const, getLineWidth: EDGE_DOT_PX, getLineColor: this.buffers.edgeRgb }
+          : {}),
       }),
     ];
   }

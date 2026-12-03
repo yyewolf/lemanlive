@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { mount, onMount, unmount } from 'svelte';
   import { fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
   import { Vehicles } from './lib/vehicles';
   import { Live, type Status, type Vehicle } from './lib/live';
-  import { moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
+  import { basemapState, moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
+  import { applyBasemap, loadBasemap, saveBasemap, type Basemap } from './lib/basemap';
   import { createMap } from './lib/map';
   import { DETAIL_REFRESH_MS } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
@@ -12,6 +13,7 @@
   import { formatHash, parseHash, type Scene } from './lib/hash';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
+  import BasemapToggle from './BasemapToggle.svelte';
   import type { FeedStatus } from './lib/api';
 
   let container: HTMLDivElement;
@@ -88,6 +90,36 @@
     const linked = parseHash(location.hash);
     const map = createMap(container, linked.view ?? undefined);
     const vehicles = new Vehicles(map);
+
+    // The imagery toggle sits in the map's top right under the zoom buttons; the choice is remembered. applyBasemap waits for the style.
+    let basemap: Basemap = loadBasemap();
+    const toggleProps = $state({
+      value: basemap,
+      onchange: (b: Basemap) => {
+        basemap = toggleProps.value = b;
+        saveBasemap(b);
+        applyBasemap(map, b);
+        vehicles.setOverImagery(b === 'aerial');
+      },
+    });
+    let toggleApp: ReturnType<typeof mount> | undefined;
+    map.addControl(
+      {
+        onAdd: () => {
+          const el = document.createElement('div');
+          el.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+          toggleApp = mount(BasemapToggle, { target: el, props: toggleProps });
+          return el;
+        },
+        onRemove: () => {
+          if (toggleApp) void unmount(toggleApp);
+          toggleApp = undefined;
+        },
+      },
+      'top-right',
+    );
+    applyBasemap(map, basemap);
+    vehicles.setOverImagery(basemap === 'aerial');
     const cands: Candidate[] = [];
 
     // The panel's trip is pinned so it survives view changes, and refetched every 30 s.
@@ -209,6 +241,8 @@
         status: () => status,
         forceSilence: (seconds: number) => (forcedSilence = seconds),
         zoom: () => map.getZoom(),
+        // the basemap and whether each imagery layer is shown
+        basemap: () => basemapState(map, basemap),
         level: () => vehicles.level(),
         labels: () => vehicles.labelText(),
         labelPoints: () => vehicles.labelPoints(),
