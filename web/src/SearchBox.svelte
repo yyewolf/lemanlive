@@ -183,7 +183,7 @@
   }
   .search.open {
     width: var(--panel-w);
-    max-width: calc(100% - var(--target)); /* leaves the zoom column free */
+    max-width: calc(100% - 2 * (var(--target) + var(--rule-w))); /* leaves the zoom column and the locate button free */
     background: var(--color-paper);
   }
   @media (max-width: 35.99rem) /* 576 px: the status line is at the top (see StatusLine.svelte) */ {

@@ -62,7 +62,7 @@ test('the worker is served unhashed with no-cache and takes control of the page'
 });
 
 // The page's clock is faked so the 60 s of silence pass at once, through the app's own timers (no debug hook).
-test('offline, a reload still opens the app on the map already seen, then reads reconnecting, with no page error', async ({ page, context }) => {
+test('offline, a reload still opens the app on the map already seen, and reads reconnecting, with no page error', async ({ page, context }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.clock.install();
@@ -80,8 +80,8 @@ test('offline, a reload still opens the app on the map already seen, then reads 
   await expect(page.locator('#app > *').first()).toBeVisible();
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible({ timeout: 15_000 });
   expect(styleResponses).toEqual([{ status: 200, viaWorker: true }]);
-  // no server contact ever happens offline: after 60 s of silence the status reads reconnecting
-  await expect(page.getByRole('button', { name: /^Reconnecting…/ })).toHaveCount(0);
+  // the browser says it is offline: the status reads reconnecting at once, and goes on doing so
+  await expect(page.getByRole('button', { name: /^Reconnecting…/ })).toBeVisible();
   await page.clock.fastForward(61_000);
   await expect(page.getByRole('button', { name: /^Reconnecting…/ })).toBeVisible();
   expect(errors).toEqual([]);

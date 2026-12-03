@@ -75,6 +75,7 @@
   let showTripRef: (id: string) => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
+  let offline = $state(!navigator.onLine); // the browser knows before the stream's silence shows it
   const lastContact = () => (forcedSilence ? Date.now() - forcedSilence * 1000 : (liveRef?.lastContactAt() ?? 0));
 
   // The open panel's box, for follow's offset: read when the panel appears, resizes, ends its entrance animation, or the
@@ -676,8 +677,13 @@
       if (document.visibilityState === 'visible') live.wake();
     };
     document.addEventListener('visibilitychange', onVisible);
-    const onOnline = () => live.wake();
+    const onOnline = () => {
+      offline = false;
+      live.wake();
+    };
+    const onOffline = () => (offline = true);
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
 
     return () => {
       selectRef = () => {};
@@ -700,6 +706,7 @@
       cancelAnimationFrame(debugRaf);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       unsubStatus();
       unsubFeeds();
       live.destroy();
@@ -742,7 +749,7 @@
     routeRef?.open({ id: s.id, name: s.name });
   }}
 />
-<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
+<StatusLine status={forcedSilence || offline ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
 <div class="map" bind:this={container} tabindex="-1" role="region" aria-label="Map of running public transport vehicles"></div>
 {#if selectedId !== null}
   {#key selectedId}

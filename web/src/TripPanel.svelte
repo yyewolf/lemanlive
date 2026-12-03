@@ -82,9 +82,7 @@
       {/if}
       <dl>
         <div><dt>Status</dt><dd>{model.delay}</dd></div>
-        {#if model.operator}<div><dt>Operator</dt><dd>{model.operator}</dd></div>{/if}
       </dl>
-      <p class="note">Estimated position from the timetable and reported delays.</p>
       {#if earlier.length}
         <button class="earlier" onclick={() => (showEarlier = !showEarlier)} aria-expanded={showEarlier}>
           {showEarlier ? 'Hide earlier stops' : 'Show earlier stops'}
@@ -98,6 +96,13 @@
           </li>
         {/each}
       </ol>
+      <!-- after the stops: on a phone's short sheet these two lines took the place of the next stops -->
+      {#if model.operator}
+        <dl class="after">
+          <div><dt>Operator</dt><dd>{model.operator}</dd></div>
+        </dl>
+      {/if}
+      <p class="note">Estimated position from the timetable and reported delays.</p>
     </div>
   {/if}
 </div>
