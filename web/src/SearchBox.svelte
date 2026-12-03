@@ -42,6 +42,7 @@
     open = true;
     await tick();
     field?.focus();
+    field?.select(); // typing replaces an earlier search instead of adding to it
   }
   function hide() {
     open = false;

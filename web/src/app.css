@@ -62,6 +62,9 @@ body,
   overflow: clip;
   background: var(--color-map-bg);
   color: var(--color-ink);
+}
+/* on body, not html: a font size on the root would rescale every rem token above */
+body {
   font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
@@ -93,6 +96,9 @@ body,
 /* the locate button (lib/user-position-layer.ts): off, locating, on, or no position to be had. It sits beside the zoom
    buttons, not under them: an open panel covers what is below the compass, and this button is for then too. */
 .maplibregl-ctrl-top-right .maplibregl-ctrl-group.locate-ctrl { position: absolute; top: 0; right: calc(var(--target) + var(--rule-w)); }
+/* the Aerial toggle, beside the locate button for the same reason */
+.maplibregl-ctrl-top-right .maplibregl-ctrl-group.basemap-ctrl { position: absolute; top: 0; right: calc(2 * (var(--target) + var(--rule-w))); border-top: 0; }
+.maplibregl-ctrl-group.basemap-ctrl button { height: var(--target); }
 .maplibregl-ctrl-group button.locate { display: grid; place-items: center; padding: 0; color: var(--color-ink-2); }
 .locate .core, .locate .slash { display: none; }
 .locate[data-state='on'] { color: var(--color-position); }

@@ -118,12 +118,12 @@
   $effect(() => {
     if (picking) cancel?.focus();
   });
-  const FAILED: Record<JourneyError['kind'], string> = {
+  const FAILED: Record<JourneyError['kind'], string> = $derived({
     'unknown-stop': 'This stop is not in the timetable any more.',
-    'no-stop-near': 'There is no stop within 4 km of your position.',
+    'no-stop-near': `There is no stop within 4 km of ${source === 'chosen' ? 'the point you chose' : 'your position'}.`,
     invalid: 'The route could not be asked for.',
     failed: 'Could not load a route.',
-  };
+  });
 </script>
 
 <!-- A time on a later calendar day than the one asked for: "+1" to see, "next day" to hear. -->

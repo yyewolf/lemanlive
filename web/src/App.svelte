@@ -9,7 +9,7 @@
   import { basemapState, moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
   import { applyBasemap, loadBasemap, saveBasemap, type Basemap } from './lib/basemap';
   import { createMap } from './lib/map';
-  import { DETAIL_REFRESH_MS } from './lib/detail';
+  import { DETAIL_REFRESH_MS, tripTitle } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
   import { Selection, type SelectionState } from './lib/selection';
   import { CameraEases, DOUBLE_TAP_MS, DoubleTap, Follow, PendingFollow, endsFollow, findVehicle, followOffset, viewSender } from './lib/follow';
@@ -60,6 +60,16 @@
   // Journey planning (see lib/journey-route.ts): the open route, if any, and its controller. A "Route here" button
   // calls routeRef.open({ id, name }); that asks for the user's position, so only call it from the user's action.
   let route = $state<RouteState | null>(null);
+  // what the tab and a shared link are called: the thing that is open
+  const pageTitle = $derived.by(() => {
+    const open =
+      selectedId !== null
+        ? detail && `${tripTitle(detail.category, detail.line)} to ${detail.headsign}`
+        : stopId !== null
+          ? board?.name
+          : route && `Route to ${route.destination.name}`;
+    return open ? `${open} · LemanLive` : 'LemanLive';
+  });
   let routeRef: Route | undefined;
   let journeyEl = $state<HTMLElement>();
   let showTripRef: (id: string) => void = () => {};
@@ -143,7 +153,7 @@
       {
         onAdd: () => {
           const el = document.createElement('div');
-          el.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+          el.className = 'maplibregl-ctrl maplibregl-ctrl-group basemap-ctrl';
           toggleApp = mount(BasemapToggle, { target: el, props: toggleProps });
           return el;
         },
@@ -254,8 +264,18 @@
         }
         if (s.id !== null && s.id === showStop && s.detail) {
           showStop = null;
-          if (!map.getBounds().contains([s.detail.lon, s.detail.lat])) {
-            map.easeTo({ center: [s.detail.lon, s.detail.lat], duration: reduced.matches ? 0 : 600, animate: !reduced.matches });
+          // getBounds() of a tilted view reaches far past what is seen, and the panel covers part of the rest
+          const p = map.project([s.detail.lon, s.detail.lat]);
+          const box = panelBox.rect;
+          const w = container.clientWidth;
+          const h = container.clientHeight;
+          const sheet = box !== null && box.left <= 0 && box.right >= w;
+          const right = box !== null && !sheet ? box.left : w;
+          const bottom = sheet ? box!.top : h;
+          const m = 48;
+          if (p.x < m || p.y < m || p.x > right - m || p.y > bottom - m) {
+            const off = followOffset({ w, h }, box);
+            map.easeTo({ center: [s.detail.lon, s.detail.lat], offset: [off.x, off.y], duration: reduced.matches ? 0 : 600, animate: !reduced.matches });
           }
         }
       },
@@ -298,10 +318,15 @@
       select(id);
     };
     toggleFollowRef = () => {
-      pending.cancel();
+      const waiting = pending.cancel();
       if (follow.following()) follow.stop();
-      else if (selectedId !== null) follow.start(selectedId);
-      followed = follow.following() !== null;
+      else if (!waiting && selectedId !== null) {
+        if (findVehicle(live.vehicles(frozenMs ?? Date.now()), selectedId)) follow.start(selectedId);
+        // not on the map yet (it has not left): the follow starts when it is, however long that takes
+        else pending.arm(selectedId, Infinity);
+      }
+      followed = follow.following() !== null || pending.armed();
+      writeHashRef();
     };
     // Only the user's own gestures carry an originalEvent; our jumpTo/easeTo calls and the zoom buttons do not.
     // Moving the map away ends follow; rotating, tilting and zooming go on around the followed vehicle.
@@ -309,7 +334,10 @@
       map.on(type, (e) => {
         const ev = (e as { originalEvent?: unknown }).originalEvent;
         if (!ev) return;
-        if (pending.cancel()) writeHashRef(); // a link's follow is off once the user takes the map
+        if (pending.cancel()) {
+          writeHashRef(); // a follow that has not started is off once the user takes the map
+          followed = false;
+        }
         if (!follow.following() || !endsFollow(type, ev)) return;
         follow.userGesture();
         followed = false;
@@ -335,7 +363,10 @@
       if (routeRef?.takeClick({ lat: e.lngLat.lat, lon: e.lngLat.wrap().lng })) return;
       const now = performance.now();
       // a click is the user acting, even on the trip already selected: a link's pending follow is off
-      if (pending.cancel()) writeHashRef();
+      if (pending.cancel()) {
+        writeHashRef();
+        followed = follow.following() !== null;
+      }
       const twice = doubleTap.take(e.point.x, e.point.y, now, pickRadius());
       if (twice !== null && twice === selectedId) {
         if (follow.following() !== twice) follow.start(twice);
@@ -608,7 +639,10 @@
         if (pending.armed()) {
           const id = pending.poll(wall, (i) => i === selectedId && detailState === 'ready' && !!findVehicle(all, i));
           if (id !== null) follow.start(id);
-          else if (!pending.armed()) writeHash(); // expired: follow=1 leaves the URL
+          else if (!pending.armed()) {
+            writeHash(); // expired: follow=1 leaves the URL
+            followed = false;
+          }
         }
         const followId = follow.following();
         if (followId !== null && eases.running() && map.isMoving()) {
@@ -679,6 +713,10 @@
   });
 </script>
 
+<svelte:head>
+  <title>{pageTitle}</title>
+</svelte:head>
+
 <svelte:window
   onkeydown={(e) => {
     if (e.key === 'Escape' && route?.picking) {
@@ -694,6 +732,17 @@
   }}
 />
 
+<!-- before the map in the document, so the keyboard reaches them before the map's own controls -->
+<!-- the stop search; "Route" on a result takes the same path as the stop panel's "Route here" -->
+<SearchBox
+  onchoose={(s) => findStopRef(s)}
+  onroute={(s) => {
+    selectRef(null);
+    selectStopRef(null);
+    routeRef?.open({ id: s.id, name: s.name });
+  }}
+/>
+<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
 <div class="map" bind:this={container} tabindex="-1" role="region" aria-label="Map of running public transport vehicles"></div>
 {#if selectedId !== null}
   {#key selectedId}
@@ -765,16 +814,6 @@
   />
   {/key}
 {/if}
-<!-- the stop search; "Route" on a result takes the same path as the stop panel's "Route here" -->
-<SearchBox
-  onchoose={(s) => findStopRef(s)}
-  onroute={(s) => {
-    selectRef(null);
-    selectStopRef(null);
-    routeRef?.open({ id: s.id, name: s.name });
-  }}
-/>
-<StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
 
 <style>
   .map {
