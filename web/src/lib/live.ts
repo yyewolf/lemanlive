@@ -72,9 +72,17 @@ class Store<T> implements Readable<T> {
 }
 
 const DEBOUNCE_MS = 300;
-const PAD = 0.2;
+/** How much wider than the view the asked box is, on each side, as a fraction of the view. */
+const ASK_PAD = 0.15;
+/** The server answers (trips and stream) for the asked box grown by this much on each side: `Pad` in listTrips and
+ *  `streamPad` in internal/api. Together a pan of 41 % of the view needs no request. */
+const SERVER_PAD = 0.2;
 const REFETCH_MS = 5 * 60_000;
 const FRAME_GAP_MS = 30_000;
+/** Back from being away (see `catchUp`): a trips response younger than this is not asked for again. */
+const FRESH_MS = 30_000;
+/** ... and a request started less than this ago is the one that return already made. */
+const JOIN_MS = 2_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
 const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
@@ -111,6 +119,8 @@ export class Live {
   private trips = new Map<string, Tracked>();
   private offsetMs = 0;
   private pinned: string | null = null;
+  /** The geometries of the last trips response: the next one takes over those whose path it still has. */
+  private table: GeomTable | undefined;
   private formationOf: (id: string) => Formation | undefined = () => undefined;
   private lastContact: number;
   private lastFrame: number | null = null;
@@ -122,6 +132,9 @@ export class Live {
   private closeStream: (() => void) | undefined;
   private firstOpen = true;
   private inflight: AbortController | null = null;
+  private askedAt = 0; // when the request in flight started (client clock, ms)
+  private fetchedAt: number | null = null; // when the last trips response came
+  private streamOpen = false; // the current stream is connected
   private queued = false; // a refetch was requested while one was in flight
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
@@ -143,18 +156,34 @@ export class Live {
     this.timers.push(setInterval(() => this.reload(false), REFETCH_MS));
   }
 
-  /** Records the view; after 300 ms of quiet it refetches if the view needs it. */
+  /** Records the view; after 300 ms of quiet it refetches if the view needs it. The first view is applied at once:
+   *  nothing is on the map yet, so there is nothing to wait for. */
   setView(box: Box, zoom: number): void {
     if (this.destroyed) return;
     this.pending = { box, zoom };
     clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => this.applyView(), DEBOUNCE_MS);
+    if (this.view === null) this.applyView();
+    else this.debounce = setTimeout(() => this.applyView(), DEBOUNCE_MS);
   }
 
   /** Call on visibilitychange to visible and on "online". */
   wake(): void {
     if (this.destroyed) return;
     if (this.streamDead) this.reopenStream();
+    this.catchUp();
+  }
+
+  /**
+   * The page is back from being away (hidden, offline, or drawing no frames): what happened meanwhile may have been
+   * missed, so the trips are asked for again, replacing a request that may have hung. Not when nothing can have been
+   * missed: the last response is recent and the stream, which carries every change since, is connected (a stream
+   * that broke unnoticed refetches when it reopens). The visibility change and the first frame after it both come
+   * here; the second finds the request of the first and leaves it.
+   */
+  private catchUp(): void {
+    const now = this.clock();
+    if (this.inflight && now - this.askedAt < JOIN_MS) return;
+    if (this.streamOpen && this.fetchedAt !== null && now - this.fetchedAt < FRESH_MS) return;
     this.reload(true);
   }
 
@@ -229,7 +258,7 @@ export class Live {
    * rewritten by the next call, so a caller that keeps the list across frames must copy it.
    */
   vehicles(nowMs: number): Vehicle[] {
-    if (this.lastFrame !== null && nowMs - this.lastFrame > FRAME_GAP_MS) this.reload(true);
+    if (this.lastFrame !== null && nowMs - this.lastFrame > FRAME_GAP_MS) this.catchUp();
     this.lastFrame = nowMs;
 
     const silence = nowMs - this.lastContact;
@@ -286,7 +315,8 @@ export class Live {
     clearTimeout(this.reopenTimer);
     this.reopenTimer = undefined;
     this.streamDead = false;
-    this.closeStream = this.transport.openStream(box, zoom, this.handlers(++this.streamGen));
+    this.streamOpen = false;
+    this.closeStream = this.transport.openStream(asked(box), zoom, this.handlers(++this.streamGen));
   }
 
   /** Reopens a closed stream for the current view; its `open` event then refetches the trips. */
@@ -297,6 +327,7 @@ export class Live {
   }
 
   private onStreamError(closed: boolean): void {
+    this.streamOpen = false;
     if (!closed || this.destroyed || this.reopenTimer !== undefined) return;
     this.streamDead = true;
     const wait = RETRY_MS[Math.min(this.reopenFailures++, RETRY_MS.length - 1)];
@@ -325,14 +356,17 @@ export class Live {
     clearTimeout(this.retryTimer);
     const ctl = new AbortController();
     this.inflight = ctl;
+    this.askedAt = this.clock();
+    const box = asked(view.box);
     const timeout = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
     let ok = false;
     this.transport
-      .fetchTrips(view.box, view.zoom, ctl.signal)
+      .fetchTrips(box, view.zoom, ctl.signal)
       .then((res) => {
         if (this.inflight !== ctl) return; // superseded
         ok = true;
-        this.fetched = { padded: grow(view.box), zoom: view.zoom };
+        this.fetched = { padded: grow(box, SERVER_PAD), zoom: view.zoom };
+        this.fetchedAt = this.clock();
         this.touch(res.now);
         this.replaceTrips(res.trips, res.paths);
       })
@@ -358,7 +392,10 @@ export class Live {
         if (gen === this.streamGen) this.onStreamError(closed);
       },
       open: () => {
-        if (gen === this.streamGen) this.reopenFailures = 0;
+        if (gen === this.streamGen) {
+          this.reopenFailures = 0;
+          this.streamOpen = true;
+        }
         if (this.firstOpen) this.firstOpen = false;
         else this.reload(false); // the stream carries only changes
       },
@@ -404,7 +441,7 @@ export class Live {
   private replaceTrips(list: TripDTO[], paths?: string[]): void {
     const keep = this.pinned === null ? undefined : this.trips.get(this.pinned);
     this.trips.clear();
-    const table = new GeomTable(paths);
+    const table = (this.table = new GeomTable(paths, undefined, this.table));
     for (const dto of list) this.addTrip(dto, table);
     if (keep && this.pinned !== null && !this.trips.has(this.pinned)) this.trips.set(this.pinned, keep);
   }
@@ -474,10 +511,16 @@ function blended(t: Tracked, dist: number, nowMs: number): number {
 
 const lastArrival = (eff: Timing[]) => (eff.length ? eff[eff.length - 1].arr : -Infinity);
 
-function grow(b: Box): Box {
-  const w = (b.maxLon - b.minLon) * PAD;
-  const h = (b.maxLat - b.minLat) * PAD;
+function grow(b: Box, pad: number): Box {
+  const w = (b.maxLon - b.minLon) * pad;
+  const h = (b.maxLat - b.minLat) * pad;
   return { minLon: b.minLon - w, minLat: b.minLat - h, maxLon: b.maxLon + w, maxLat: b.maxLat + h };
+}
+
+/** The box asked of the server for a view: wider, and within the longitudes and latitudes the server accepts. */
+function asked(view: Box): Box {
+  const b = grow(view, ASK_PAD);
+  return { minLon: Math.max(-180, b.minLon), minLat: Math.max(-90, b.minLat), maxLon: Math.min(180, b.maxLon), maxLat: Math.min(90, b.maxLat) };
 }
 
 function inside(b: Box, outer: Box): boolean {

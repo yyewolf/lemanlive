@@ -21,6 +21,8 @@ export const POSITION_ZOOM = 14;
 export class PositionLayer {
   private marker: maplibregl.Marker | undefined;
   private button: HTMLButtonElement | undefined;
+  private why: HTMLElement | undefined; // the reason a press found no position, shown for a while
+  private whyTimer: ReturnType<typeof setTimeout> | undefined;
   private fix: { position: LatLon; accuracy: number } | null = null;
   private moved = false; // the user has moved the map themselves
   private destroyed = false;
@@ -53,7 +55,11 @@ export class PositionLayer {
           '<circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>' +
           '<circle class="core" cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path class="slash" d="M4 4l16 16"/></svg>';
         b.addEventListener('click', this.go);
-        el.append(b);
+        const why = (this.why = document.createElement('p'));
+        why.className = 'locate-why';
+        why.setAttribute('role', 'status');
+        why.hidden = true;
+        el.append(b, why);
         this.paint(this.position.state);
         return el;
       },
@@ -100,6 +106,7 @@ export class PositionLayer {
 
   destroy(): void {
     this.destroyed = true;
+    clearTimeout(this.whyTimer);
     this.unlisten();
     this.map.off('movestart', this.onMove);
     this.map.off('styledata', this.ring);
@@ -116,13 +123,24 @@ export class PositionLayer {
   // The button: back to where the user is, every time. It asks first when the position is not known. It does not hold
   // the camera there afterwards, and a second click does not turn anything off.
   private go = (): void => {
+    this.say('');
     void this.position.locate().then((s) => {
-      if (this.destroyed || s.status !== 'located') return;
+      if (this.destroyed) return;
+      // the button's title says why, but a touch screen never shows a title
+      if (s.status !== 'located') return this.say(LOCATE_LABEL[s.status].replace('Click to try', 'Try'));
       this.opts.ongo?.();
       // closer already: stay that close
       this.centre(s.position, !this.opts.reducedMotion?.(), Math.max(this.map.getZoom(), POSITION_ZOOM));
     });
   };
+
+  private say(text: string): void {
+    clearTimeout(this.whyTimer);
+    if (!this.why) return;
+    this.why.textContent = text;
+    this.why.hidden = text === '';
+    if (text) this.whyTimer = setTimeout(() => this.say(''), 8000);
+  }
 
   /** Bearing and pitch stay as they are. */
   private centre(at: LatLon, animate: boolean, zoom: number): void {

@@ -62,6 +62,9 @@ body,
   overflow: clip;
   background: var(--color-map-bg);
   color: var(--color-ink);
+}
+/* on body, not html: a font size on the root would rescale every rem token above */
+body {
   font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
@@ -93,6 +96,13 @@ body,
 /* the locate button (lib/user-position-layer.ts): off, locating, on, or no position to be had. It sits beside the zoom
    buttons, not under them: an open panel covers what is below the compass, and this button is for then too. */
 .maplibregl-ctrl-top-right .maplibregl-ctrl-group.locate-ctrl { position: absolute; top: 0; right: calc(var(--target) + var(--rule-w)); }
+/* the Aerial toggle, beside the locate button for the same reason */
+/* only where the panel is a side drawer (640 px and up, see TripPanel.svelte): a bottom sheet leaves the column free,
+   and a narrow screen has the status line along the top */
+@media (min-width: 640px) {
+  .maplibregl-ctrl-top-right .maplibregl-ctrl-group.basemap-ctrl { position: absolute; top: 0; right: calc(2 * (var(--target) + var(--rule-w))); border-top: 0; }
+  .maplibregl-ctrl-group.basemap-ctrl button { height: var(--target); }
+}
 .maplibregl-ctrl-group button.locate { display: grid; place-items: center; padding: 0; color: var(--color-ink-2); }
 .locate .core, .locate .slash { display: none; }
 .locate[data-state='on'] { color: var(--color-position); }
@@ -100,6 +110,14 @@ body,
 .locate[data-state='locating'] svg { animation: locate-wait 0.8s ease-in-out infinite alternate; }
 .locate[data-state='error'] { color: var(--color-muted); }
 .locate[data-state='error'] .slash { display: inline; }
+.locate-why {
+  position: absolute; top: calc(100% + var(--space-2)); right: 0;
+  width: max-content; max-width: min(18rem, calc(100vw - var(--target) - 5.5rem)); /* clear of the Search button on a phone */
+  margin: 0; padding: var(--space-2) var(--space-3);
+  background: var(--color-paper); border: var(--rule-w) solid var(--color-rule-strong);
+  color: var(--color-ink); font: var(--weight-regular) var(--text-sm) / var(--leading-body) var(--font-ui);
+  pointer-events: none;
+}
 @keyframes locate-wait { to { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
   .locate[data-state='locating'] svg { animation: none; opacity: 0.6; }

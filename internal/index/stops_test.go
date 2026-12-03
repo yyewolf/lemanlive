@@ -218,6 +218,17 @@ func TestStops_Search(t *testing.T) {
 		{"mairie lancy", []string{"Lancy, Mairie"}},
 		// every word must match
 		{"geneve hb", []string{}},
+		// nothing found as typed: the words people add for "station" are left out or put the feed's way
+		{"gare de zurich", []string{"Zürich HB"}},
+		{"zürich hauptbahnhof", []string{"Zürich HB"}},
+		{"bahnhof secheron", []string{"Genève-Sécheron"}},
+		// then one slip per word is forgiven: a letter missing, added, wrong or swapped
+		{"zurihc", []string{"Zürich HB"}},
+		{"secheon", []string{"Genève-Sécheron"}},
+		{"mairi lancey", []string{"Lancy, Mairie"}},
+		// short words are too easy to hit by accident
+		{"zur hx", []string{}},
+		{"xyzzy", []string{}},
 		{"", []string{}},
 		{" ,- ", []string{}},
 	}

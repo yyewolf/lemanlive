@@ -74,6 +74,58 @@ func TestListTrips_SharedPathsOnce(t *testing.T) {
 	}
 }
 
+// byIDDelays has delay data for the trips it names only.
+type byIDDelays map[string][][2]int32
+
+func (d byIDDelays) For(id string) ([][2]int32, bool, bool) { v, ok := d[id]; return v, false, ok }
+func (byIDDelays) FeedStatus(string) (time.Time, bool)      { return at(8, 8), true }
+
+// A trip whose scheduled end is past and that has no delay data is not sent
+// (the client would drop it on its first frame), nor is a path only it used.
+// With delay data it is judged by its delayed end, as before.
+func TestListTrips_SkipsTripsAlreadyOver(t *testing.T) {
+	a, pathAB, pathC := pathsAPI(t)
+	// a ends 08:10:00, c 08:06:00, b 08:12:00.
+	a.clock = func() time.Time { return at(8, 11) }
+	ids := func(r TripsResponse) string {
+		var out []string
+		for _, tr := range r.Trips {
+			out = append(out, tr.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	out, err := a.listTrips(nil, &tripsIn{BBox: "6.0,46.1,6.4,46.3", Zoom: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := out.Body
+	if got := ids(r); got != "b" {
+		t.Fatalf("trips = %q, want b", got)
+	}
+	if len(r.Paths) != 1 || r.Paths[0] != timetable.EncodePolyline(pathAB) || r.Trips[0].PathRef != 0 {
+		t.Errorf("paths = %q ref %d, want only b's", r.Paths, r.Trips[0].PathRef)
+	}
+
+	// c is 6 minutes late at its last stop: arrives 08:12, still running.
+	a.delays = byIDDelays{"c": {{0, 0}, {360, 360}}}
+	out, _ = a.listTrips(nil, &tripsIn{BBox: "6.0,46.1,6.4,46.3", Zoom: 12})
+	r = out.Body
+	if got := ids(r); got != "c,b" {
+		t.Fatalf("with c late: trips = %q, want c,b", got)
+	}
+	if len(r.Paths) != 2 || r.Paths[find(r, "c").PathRef] != timetable.EncodePolyline(pathC) {
+		t.Errorf("with c late: paths = %q", r.Paths)
+	}
+
+	// A trip ending in this very second is still sent.
+	a.delays = NoDelays{}
+	a.clock = func() time.Time { return at(8, 10) }
+	out, _ = a.listTrips(nil, &tripsIn{BBox: "6.0,46.1,6.4,46.3", Zoom: 12})
+	if got := ids(out.Body); got != "a,b" {
+		t.Errorf("at a's last arrival: trips = %q, want a,b", got)
+	}
+}
+
 func TestListTrips_WireShape(t *testing.T) {
 	a, _, _ := pathsAPI(t)
 	out, _ := a.listTrips(nil, &tripsIn{BBox: "6.0,46.1,6.4,46.3", Zoom: 12})

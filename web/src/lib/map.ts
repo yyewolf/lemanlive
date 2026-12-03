@@ -16,7 +16,8 @@ export function createMap(el: HTMLElement, view?: View): maplibregl.Map {
   const map = new maplibregl.Map({
     container: el,
     style: STYLE_URL,
-    center: view ? [view.lon, view.lat] : [6.19, 46.2],
+    // the default looks over Geneva and the lake's west end; a tall screen is too narrow for both, so it takes the city
+    center: view ? [view.lon, view.lat] : el.clientWidth < el.clientHeight ? [6.145, 46.2] : [6.19, 46.2],
     zoom: view?.zoom ?? 11.5,
     pitch: view?.pitch ?? 50,
     bearing: view?.bearing ?? -15,

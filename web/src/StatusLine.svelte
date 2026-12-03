@@ -86,7 +86,7 @@
           {#each feeds as f (f.id)}
             <li>
               <span class="feed-name">{f.name}</span>
-              <span class="feed-state">{realtimeText(f.realtime)}</span>
+              <span class="feed-state">{status === 'reconnecting' ? 'Reconnecting…' : realtimeText(f.realtime)}</span>
               <span class="feed-attr">{f.attribution}</span>
               {#if f.error}<span class="feed-error">Last update failed: {f.error}</span>{/if}
             </li>

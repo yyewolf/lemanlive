@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, Stop, StopBoard, StopsResponse } from './api';
 import { boardModel, nameShown, pickStop, stopShown, stopTier, StopsView } from './stops';
 
@@ -76,9 +76,14 @@ function view(answer: (b: Box, zoom: number) => StopsResponse | Promise<StopsRes
   const v = new StopsView({ fetchStops }, changed);
   return { v, fetchStops, changed };
 }
-const flush = () => new Promise((r) => setTimeout(r, 0));
+const flush = () => vi.advanceTimersByTimeAsync(0);
+/** Lets the 300 ms a view waits before it is asked for go by. */
+const quiet = () => vi.advanceTimersByTimeAsync(300);
 
 describe('StopsView', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
   it('asks for a box wider than the view and keeps the answer', async () => {
     const { v, fetchStops, changed } = view();
     v.setView(box(6, 46, 7, 46.5), 12);
@@ -101,6 +106,7 @@ describe('StopsView', () => {
     v.setView(box(6.1, 46.05, 7.1, 46.55), 12.4); // a small pan and zoom
     expect(fetchStops).toHaveBeenCalledTimes(1);
     v.setView(box(8, 47, 9, 47.5), 12); // far away
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(2);
   });
 
@@ -109,9 +115,11 @@ describe('StopsView', () => {
     v.setView(box(6, 46, 7, 46.5), 12);
     await flush();
     v.setView(box(6.2, 46.1, 6.6, 46.3), 13.2); // bus stops join
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(2);
     await flush();
     v.setView(box(6.2, 46.1, 6.6, 46.3), 10); // back to rail only: a wider box is needed anyway
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(3);
   });
 
@@ -120,6 +128,7 @@ describe('StopsView', () => {
     v.setView(box(6, 46, 7, 46.5), 12);
     await flush();
     v.setView(box(6.01, 46, 7.01, 46.5), 12);
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(2);
   });
 
@@ -128,10 +137,12 @@ describe('StopsView', () => {
     v.setView(box(6, 46, 7, 46.5), 12);
     await flush();
     v.setView(box(0, 40, 15, 50), 6);
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(1);
     expect(v.stops).toEqual([]);
     expect(changed).toHaveBeenCalledTimes(2);
     v.setView(box(6, 46, 7, 46.5), 12); // and back: asked again
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(2);
   });
 
@@ -140,6 +151,7 @@ describe('StopsView', () => {
     const { v, fetchStops } = view(() => new Promise<StopsResponse>((r) => resolvers.push(r)));
     v.setView(box(6, 46, 7, 46.5), 12);
     v.setView(box(8, 47, 9, 47.5), 12);
+    await quiet();
     expect(fetchStops.mock.calls[0][2]?.aborted).toBe(true);
     resolvers[0]({ stops: [stop('old', ['rail'])], truncated: false });
     await flush();
@@ -159,9 +171,36 @@ describe('StopsView', () => {
     await flush();
     fail = false;
     v.setView(box(6, 46, 7, 46.5), 12);
+    await quiet();
     expect(fetchStops).toHaveBeenCalledTimes(2);
     await flush();
     expect(v.stops.length).toBe(1);
+  });
+
+  it('asks for the first view at once, and for a later one after 300 ms without another', async () => {
+    const { v, fetchStops } = view();
+    v.setView(box(6, 46, 7, 46.5), 12);
+    expect(fetchStops).toHaveBeenCalledTimes(1);
+    await flush();
+    v.setView(box(8, 47, 9, 47.5), 12);
+    await vi.advanceTimersByTimeAsync(200);
+    v.setView(box(9, 47, 10, 47.5), 12);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(fetchStops).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchStops).toHaveBeenCalledTimes(2);
+    expect(fetchStops.mock.calls[1][0].minLon).toBeLessThan(9); // the last view, not the one in between
+    expect(fetchStops.mock.calls[1][0].minLon).toBeGreaterThan(8.5);
+  });
+
+  it('asks nothing after destroy', async () => {
+    const { v, fetchStops } = view();
+    v.setView(box(6, 46, 7, 46.5), 12);
+    await flush();
+    v.setView(box(8, 47, 9, 47.5), 12);
+    v.destroy();
+    await quiet();
+    expect(fetchStops).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the asked box inside the world', () => {

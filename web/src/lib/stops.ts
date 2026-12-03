@@ -47,6 +47,9 @@ const PAD = 0.3;
 const covers = (outer: Box, inner: Box) =>
   outer.minLon <= inner.minLon && outer.minLat <= inner.minLat && outer.maxLon >= inner.maxLon && outer.maxLat >= inner.maxLat;
 
+/** A view is asked for once the map has been still this long (the first one at once), as for the trips. */
+const DEBOUNCE_MS = 300;
+
 /**
  * The stops around the view. Stops do not move, so they are asked for only when the view leaves the box last answered
  * or the zoom crosses to another set of them, never on a timer. `onchange` runs when `stops` is replaced.
@@ -55,13 +58,31 @@ export class StopsView {
   stops: Stop[] = [];
   private have: { box: Box; band: number; truncated: boolean } | null = null;
   private ctl: AbortController | undefined;
+  private pending: { view: Box; zoom: number } | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private started = false;
 
   constructor(
     private deps: { fetchStops: (box: Box, zoom: number, signal?: AbortSignal) => Promise<StopsResponse> },
     private onchange: () => void,
   ) {}
 
+  /** Records the view; after 300 ms without another it is asked for if what is held does not cover it. The first
+   *  view is taken at once: nothing is drawn yet. */
   setView(view: Box, zoom: number): void {
+    this.pending = { view, zoom };
+    clearTimeout(this.timer);
+    if (!this.started) {
+      this.started = true;
+      this.apply();
+    } else this.timer = setTimeout(() => this.apply(), DEBOUNCE_MS);
+  }
+
+  private apply(): void {
+    const next = this.pending;
+    this.pending = null;
+    if (!next) return;
+    const { view, zoom } = next;
     const b = band(zoom);
     if (b === 0) {
       this.ctl?.abort();
@@ -100,6 +121,8 @@ export class StopsView {
   }
 
   destroy(): void {
+    clearTimeout(this.timer);
+    this.pending = null;
     this.ctl?.abort();
     this.ctl = undefined;
   }

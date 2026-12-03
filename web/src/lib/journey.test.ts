@@ -220,7 +220,7 @@ describe('legRows', () => {
     const j = journey([ride(cornavin, flon, min(5), min(40)), walk(flon, bus, min(40), 150, 140), ride(bus, ouchy, min(46), min(55), trip({ stops: 1 }))]);
     const rows = legRows(j, 'x');
     expect(rows.map((r) => r.kind)).toEqual(['ride', 'walk', 'ride', 'arrive']);
-    expect(rows[1]).toMatchObject({ title: 'Change · walk 3 min', detail: '140 m to Lausanne, Flon' });
+    expect(rows[1]).toMatchObject({ title: 'Change · 6 min', detail: 'Walk 3 min, 140 m to Lausanne, Flon' });
     expect(rows[2]).toMatchObject({ stops: '1 stop' });
   });
 

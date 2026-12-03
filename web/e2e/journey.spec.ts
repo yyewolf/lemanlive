@@ -170,7 +170,7 @@ test('says when there is no route, no stop nearby, or no such stop', async ({ pa
   expect(await drawn(page)).toMatchObject({ rides: 0, walks: 0 });
 
   await route(page, 'ANN', { lat: 47.5, lon: 8.5 }, 'Annemasse');
-  await expect(journeyPanel(page, 'Annemasse').getByText('There is no stop within 4 km of your position.')).toBeVisible();
+  await expect(journeyPanel(page, 'Annemasse').getByText('There is no stop within 4 km of the point you chose.')).toBeVisible();
 
   await route(page, 'NOPE', NEAR_CORNAVIN, 'Nowhere');
   await expect(journeyPanel(page, 'Nowhere').getByText('This stop is not in the timetable any more.')).toBeVisible();

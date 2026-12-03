@@ -732,16 +732,17 @@ test('night legibility: operator colours side by side after dark', async ({ page
   await snap(page, 'cache/screenshots/light-night-mixed.png');
 });
 
-test('stale trip in URL opens nothing', async ({ page }) => {
+test('stale trip in URL says the trip is gone and follows nothing', async ({ page }) => {
   await page.goto(`${baseURL}/?debug=1#map=13.00/46.2000/6.1500/0/0&trip=ch%3A19990101%3Agone&follow=1`);
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
   await page.waitForLoadState('networkidle');
-  await expect(tripPanel(page)).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('trip=');
-  expect(await page.evaluate(() => location.hash)).not.toContain('follow=');
+  await expect(tripPanel(page).getByText('This trip is no longer in the timetable.')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain('follow=');
+  await expect(tripPanel(page).getByRole('button', { name: 'Follow' })).toHaveAttribute('aria-pressed', 'false');
   expect(await page.evaluate(() => location.search)).toBe('?debug=1');
   expect(await page.evaluate(() => (window as any).__lemanlive.zoom() as number)).toBeCloseTo(13, 1);
-  expect(await page.evaluate(() => location.hash)).toMatch(/^#map=13\.00\/46\.2000\/6\.15\d\d\/0\/0$/);
+  await tripPanel(page).getByRole('button', { name: 'Close' }).click();
+  await expect.poll(() => page.evaluate(() => location.hash)).toMatch(/^#map=13\.00\/46\.2000\/6\.15\d\d\/0\/0$/);
 });
 
 test('a link reopens the selected trip', async ({ page }) => {

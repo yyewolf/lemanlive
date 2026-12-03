@@ -186,8 +186,9 @@ export function legRows(j: Journey, destination: string, at: number = j.dep): Pa
       const target = l.to.name || destination;
       rows.push({
         kind: 'walk',
-        title: `${between ? 'Change · walk' : 'Walk'} ${durationText(l.seconds)}`,
-        detail: `${distanceText(l.metres)} to ${target}`,
+        // a change on foot: the time between the two rides, as any other change shows; the walk is the detail
+        title: between ? `Change · ${durationText((next as RideLeg).dep - lastRide!.arr)}` : `Walk ${durationText(l.seconds)}`,
+        detail: `${between ? `Walk ${durationText(l.seconds)}, ` : ''}${distanceText(l.metres)} to ${target}`,
       });
       return;
     }

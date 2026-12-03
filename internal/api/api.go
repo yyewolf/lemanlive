@@ -178,5 +178,8 @@ func (a *API) serveFrontend(w http.ResponseWriter, r *http.Request) {
 	if name == "manifest.webmanifest" {
 		w.Header().Set("Content-Type", "application/manifest+json")
 	}
+	if a.servePrecompressed(w, r, name) {
+		return
+	}
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 }

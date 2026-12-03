@@ -23,3 +23,17 @@ describe('levelFor', () => {
     expect(levelFor(5, 'models')).toBe('dots');
   });
 });
+
+import { dotScale } from './zoom';
+
+describe('dotScale', () => {
+  it('shrinks dots and drops their glow far out, and is full size where shapes take over', () => {
+    expect(dotScale(4)).toEqual({ core: 0.35, glow: 1 });
+    expect(dotScale(12)).toEqual({ core: 1, glow: 2 });
+    const mid = dotScale(10);
+    expect(mid.core).toBeGreaterThan(0.35);
+    expect(mid.core).toBeLessThan(1);
+    expect(mid.glow).toBeGreaterThan(1);
+    expect(mid.glow).toBeLessThan(2);
+  });
+});
