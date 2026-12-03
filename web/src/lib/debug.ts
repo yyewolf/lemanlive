@@ -55,3 +55,18 @@ export function moveSynthetic(v: Vehicle, s: SyntheticSpec, elapsedSec: number, 
   v.lat = pose.lat;
   v.bearing = pose.bearing;
 }
+
+/** The basemap choice, per imagery layer `visible`, `none` or `absent` (not added yet), and how many of the style's own layers
+ *  are hidden: the debug hook's `basemap()`. */
+export function basemapState(
+  map: {
+    getLayer: (id: string) => unknown;
+    getLayoutProperty: (id: string, p: 'visibility') => unknown;
+    getStyle: () => { layers: { id: string }[] };
+  },
+  basemap: string,
+): { basemap: string; swisstopo: string; ign: string; hidden: number } {
+  const layer = (id: string) => (map.getLayer(id) ? String(map.getLayoutProperty(id, 'visibility') ?? 'visible') : 'absent');
+  const hidden = map.getStyle().layers.filter((l) => !l.id.startsWith('aerial-') && map.getLayoutProperty(l.id, 'visibility') === 'none').length;
+  return { basemap, swisstopo: layer('aerial-swisstopo'), ign: layer('aerial-ign'), hidden };
+}

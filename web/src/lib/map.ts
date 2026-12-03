@@ -1,10 +1,13 @@
 import * as maplibregl from 'maplibre-gl';
+import { loadIgnTile } from './basemap';
 import { MAX_PITCH, MAX_ZOOM, type View } from './hash';
 // maplibre-gl 6 loads its worker from a separate file next to the bundle; bundling
 // moves the bundle, so point it at the emitted copy.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 
 maplibregl.setWorkerUrl(workerUrl);
+// IGN orthophotos arrive through here, so that the white IGN sends where it has no photograph becomes transparent (see keyWhite).
+maplibregl.addProtocol('ign', async (params, abort) => ({ data: await loadIgnTile(params.url, abort.signal) }));
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
