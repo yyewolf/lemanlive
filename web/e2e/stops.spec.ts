@@ -172,3 +172,14 @@ test('on a phone the stop panel is a bottom sheet inside the screen', async ({ p
   expect(box.y + box.height).toBeLessThanOrEqual(740);
   await snap(page, 'cache/screenshots/stop-panel-phone.png');
 });
+
+test('the board is judged by the server clock, also before this device knows it', async ({ page }) => {
+  // no trips answer and no stream: the app never learns how far its clock is from the server's (the fixture's day is
+  // not today), and the departures must still not count as already gone
+  await page.route('**/api/trips?*', (route) => route.abort());
+  await page.route('**/api/stream?*', (route) => route.abort());
+  await page.goto(`${server.baseURL}/?debug=1#map=13.00/46.2102/6.1424/0/0&stop=${CORNAVIN}`);
+  const panel = stopPanel(page, 'Genève, gare Cornavin');
+  await expect(panel).toBeVisible({ timeout: 30_000 });
+  await expect(panel.getByRole('listitem')).toHaveCount(3);
+});

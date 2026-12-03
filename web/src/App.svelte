@@ -33,6 +33,11 @@
   let stopId = $state<string | null>(null);
   let board = $state<StopBoard | null>(null);
   let boardState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
+  // The board's own clock: the server's time in the answer plus the time since it came. A board can arrive before the
+  // server clock offset is known, and what has "already left" must not be judged by this device's clock.
+  let boardAtMs = $state(0);
+  let wallMs = $state(0);
+  const boardNow = $derived(board ? board.now + Math.max(0, wallMs - boardAtMs) / 1000 : 0);
   let formation = $state<Formation | null>(null); // the selected train's real cars
   let creditFormations = $state(false); // a formation has been shown: credit its source
   let nowSec = $state(0);
@@ -195,7 +200,10 @@
       refreshMs: DETAIL_REFRESH_MS,
     });
     const serverSec = () => live.serverNowMs(Date.now()) / 1000;
-    const clockTimer = setInterval(() => (nowSec = serverSec()), 1000); // also catches the server clock offset arriving after the panel opened
+    const clockTimer = setInterval(() => {
+      nowSec = serverSec();
+      wallMs = Date.now();
+    }, 1000); // also catches the server clock offset arriving after the panel opened
     nowSec = serverSec();
     let lastTap: { id: string; x: number; y: number } | undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -221,11 +229,11 @@
       pin: () => {},
       onState: (s) => {
         stopId = s.id;
+        if (s.phase === 'ready') boardAtMs = wallMs = Date.now(); // each ready state is a fresh answer
         board = s.detail;
         boardState = s.phase;
         // the ring is drawn at once when the stop is on the map, else when its board says where it is
         stopLayers.setSelected(s.id === null ? null : (s.detail ?? stopLayers.find(s.id) ?? null));
-        if (s.phase === 'ready') nowSec = serverSec();
         if (s.id !== null && s.id === restoringStop && (s.phase === 'gone' || s.phase === 'ready')) {
           restoringStop = null;
           if (s.phase === 'gone') selectStop(null); // an old link: leave the app with nothing selected
@@ -638,7 +646,7 @@
   <StopPanel
     {board}
     state={boardState}
-    {nowSec}
+    nowSec={boardNow}
     live={status === 'live'}
     {focusOnOpen}
     bind:el={panelEl}
