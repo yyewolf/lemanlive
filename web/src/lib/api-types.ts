@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/journeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Earliest-arrival journeys from a coordinate to a stop, on the timetable */
+        get: operations["plan-journeys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status": {
         parameters: {
             query?: never;
@@ -269,6 +286,66 @@ export interface components {
             /** Format: int64 */
             validUntil?: number;
         };
+        JourneyDTO: {
+            /** Format: int64 */
+            arr: number;
+            /** Format: int64 */
+            changes: number;
+            /** Format: int64 */
+            dep: number;
+            legs: components["schemas"]["JourneyLegDTO"][] | null;
+        };
+        JourneyLegDTO: {
+            /** Format: int64 */
+            arr: number;
+            /** Format: int64 */
+            dep: number;
+            from: components["schemas"]["PlaceDTO"];
+            /** @enum {string} */
+            kind: "walk" | "ride";
+            /** Format: int64 */
+            metres: number;
+            /** Format: int64 */
+            seconds: number;
+            to: components["schemas"]["PlaceDTO"];
+            trip?: components["schemas"]["LegTripDTO"];
+        };
+        JourneysResponse: {
+            /** Format: int64 */
+            at: number;
+            from: components["schemas"]["PlaceDTO"];
+            journeys: components["schemas"]["JourneyDTO"][] | null;
+            /** Format: double */
+            now: number;
+            to: components["schemas"]["PlaceDTO"];
+        };
+        LegTripDTO: {
+            /** Format: int64 */
+            alight: number;
+            /** Format: int32 */
+            arrDelay?: number;
+            /** Format: int64 */
+            board: number;
+            category: string;
+            color?: string;
+            /** Format: int32 */
+            depDelay?: number;
+            headsign: string;
+            id: string;
+            line: string;
+            mode: string;
+            operator: string;
+            /** Format: int64 */
+            stops: number;
+        };
+        PlaceDTO: {
+            id?: string;
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            name: string;
+        };
         StatusEvent: {
             feeds: components["schemas"]["FeedStatus"][] | null;
         };
@@ -373,6 +450,42 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "plan-journeys": {
+        parameters: {
+            query: {
+                /** @description origin as lat,lon */
+                from: string;
+                /** @description destination stop id; any platform of its station counts */
+                to: string;
+                /** @description earliest departure, RFC 3339; default now */
+                at?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneysResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-status": {
         parameters: {
             query?: never;
