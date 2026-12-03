@@ -441,22 +441,41 @@ describe('Live', () => {
     expect(live.vehicles(Date.now())).toHaveLength(0); // dropped for good
   });
 
-  it('refetches only when the view leaves the padded box', async () => {
+  it('asks for a box 15 % wider than the view on each side, for the trips and for the stream', async () => {
+    await start();
+    const asked = { minLon: 5.94, minLat: 46.07, maxLon: 6.46, maxLat: 46.33 };
+    for (const box of [tr.fetches[0].box, tr.streams[0].box]) {
+      expect(box.minLon).toBeCloseTo(asked.minLon, 9);
+      expect(box.minLat).toBeCloseTo(asked.minLat, 9);
+      expect(box.maxLon).toBeCloseTo(asked.maxLon, 9);
+      expect(box.maxLat).toBeCloseTo(asked.maxLat, 9);
+    }
+  });
+
+  it('keeps the asked box inside the valid longitudes and latitudes', async () => {
+    live.setView({ minLon: -179, minLat: -89, maxLon: 179, maxLat: 89 }, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches[0].box).toEqual({ minLon: -180, minLat: -90, maxLon: 180, maxLat: 90 });
+  });
+
+  it('refetches only when the view leaves the box the server answered for', async () => {
     await start();
     expect(tr.fetches).toHaveLength(1);
-    // pad is 0.08 deg of longitude per side: stay inside
-    live.setView({ ...view, minLon: 6.05, maxLon: 6.45 }, 12);
+    // the asked box is 0.52 deg wide and the server answers for 20 % more of it on each side: 0.164 deg of
+    // longitude around the view. Stay inside
+    live.setView({ ...view, minLon: 6.16, maxLon: 6.56 }, 12);
     await vi.advanceTimersByTimeAsync(300);
     expect(tr.fetches).toHaveLength(1);
-    // far outside
-    live.setView({ ...view, minLon: 6.3, maxLon: 6.7 }, 12);
+    // just outside
+    live.setView({ ...view, minLon: 6.17, maxLon: 6.57 }, 12);
     await vi.advanceTimersByTimeAsync(299);
     expect(tr.fetches).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(tr.fetches).toHaveLength(2);
-    expect(tr.fetches[1].box.minLon).toBe(6.3); // the request carries the current view
+    expect(tr.fetches[1].box.minLon).toBeCloseTo(6.17 - 0.06, 9); // the request is for the current view
     expect(tr.streams[0].closed).toBe(true);
     expect(tr.streams).toHaveLength(2);
+    expect(tr.streams[1].box).toEqual(tr.fetches[1].box);
   });
 
   it('refetches when the zoom crosses 9 or 11 but not otherwise', async () => {
@@ -518,7 +537,7 @@ describe('Live', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(tr.streams).toHaveLength(n + 1);
         expect(tr.streams[n - 1].closed).toBe(true);
-        expect(tr.streams[n].box).toEqual(view);
+        expect(tr.streams[n].box).toEqual(tr.streams[0].box);
       }
       const fetches = tr.fetches.length;
       tr.handlers.open!(); // reopened: now the refetch
@@ -574,6 +593,79 @@ describe('Live', () => {
     expect(tr.fetches).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(300_000);
     expect(tr.fetches.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('does not refetch on wake when the last trips response is under 30 s old and the stream is open', async () => {
+    await start();
+    tr.handlers.open!();
+    await vi.advanceTimersByTimeAsync(2_000);
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(28_000);
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2); // 30 s old: asked again
+  });
+
+  it('refetches on wake, however recent the response, when the stream is not open', async () => {
+    await start();
+    tr.handlers.open!();
+    tr.handlers.error!(false); // the browser is reconnecting
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2);
+    tr.handlers.open!(); // reconnected: the refetch every reopen makes
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(3);
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(3);
+  });
+
+  it('a new stream is not open until it says so', async () => {
+    await start();
+    tr.handlers.open!();
+    live.setView({ ...view, minLon: 9, maxLon: 9.4 }, 12);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(2);
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(3);
+  });
+
+  it('wake and the frame gap noticing the same return make one request, and abort none', async () => {
+    await start();
+    tr.handlers.open!();
+    live.vehicles(Date.now());
+    await vi.advanceTimersByTimeAsync(40_000); // the page was hidden: no frames
+    live.wake(); // visibilitychange
+    live.vehicles(Date.now()); // then the first frame, 40 s after the last
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(2);
+    expect((tr.fetchTrips.mock.calls[1] as unknown as [Box, number, AbortSignal])[2].aborted).toBe(false);
+    // the other order
+    await vi.advanceTimersByTimeAsync(40_000);
+    live.vehicles(Date.now());
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tr.fetches).toHaveLength(3);
+    expect((tr.fetchTrips.mock.calls[2] as unknown as [Box, number, AbortSignal])[2].aborted).toBe(false);
+  });
+
+  it('a request that has hung since before the page went away is replaced on wake', async () => {
+    await start();
+    let abortedOld = false;
+    tr.fetchTrips.mockImplementationOnce((_b: Box, _z: number, signal?: AbortSignal) => {
+      signal!.addEventListener('abort', () => (abortedOld = true));
+      return new Promise<TripsResponse>(() => {});
+    });
+    live.wake(); // starts the request that hangs
+    await vi.advanceTimersByTimeAsync(5_000);
+    live.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(abortedOld).toBe(true);
+    expect(tr.fetches).toHaveLength(2);
   });
 
   it('refetches after a gap of more than 30 s between frames', async () => {
