@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { JourneyError, dayMark, fetchJourneys, journeySummary, legRows, type GeoState, type Journey, type LatLon } from './lib/journey';
+  import { GEO_WHY, JourneyError, dayMark, fetchJourneys, journeySummary, legRows, type GeoState, type Journey, type LatLon } from './lib/journey';
 
   let {
     destination,
@@ -102,12 +102,11 @@
   const POSITION: Record<GeoState['status'], string> = {
     idle: 'Choose where this route starts.',
     locating: 'Finding your position… If the browser asks, allow it. You can also choose your start on the map.',
-    denied:
-      'The browser did not share your position. Allow location for this site (and for the browser itself in the system settings), or choose your start on the map.',
-    blocked: "Location is blocked for this site in the browser's settings. Allow it there, or choose your start on the map.",
-    insecure: 'Browsers only share your position with pages opened over https or on localhost, and this page is not. Choose your start on the map.',
-    unavailable: 'This browser cannot tell your position. Choose your start on the map.',
-    failed: 'Your position could not be found. Try again, or choose your start on the map.',
+    denied: `${GEO_WHY.denied} Allow location for this site (and for the browser itself in the system settings), or choose your start on the map.`,
+    blocked: `${GEO_WHY.blocked} Allow it there, or choose your start on the map.`,
+    insecure: `${GEO_WHY.insecure} Choose your start on the map.`,
+    unavailable: `${GEO_WHY.unavailable} Choose your start on the map.`,
+    failed: `${GEO_WHY.failed} Try again, or choose your start on the map.`,
     located: '',
   };
   // with a start the route is planned already: only a request under way or gone wrong is worth a line
