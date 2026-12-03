@@ -99,17 +99,21 @@ export function legible(rgb: Rgb, bg: Rgb = MAP_BG, min = MIN_CONTRAST): Rgb {
  * above (palette.test.ts parses app.css to keep the two in step).
  *
  * Every colour, whatever its source, is made `legible` against that background (contrast 3.0), and the defaults below
- * are chosen to pass without help, also at night (3D bodies times 0.6 on every channel: 2.0). Chosen for deutan and
- * protan vision too (Machado 2009 simulation, then CIEDE2000): least distance between any two colours, day / night:
- * normal 12.4 / 14.6, deutan 12.3 / 10.5, protan 12.3 / 10.4. Tritan vision is weaker (bus and boat, 5.7 / 4.9), not guarded.
- * Tram amber, bus sky blue, metro white, boat green, funicular lime; SBB red is a touch lighter than SBB's own #eb0000
- * so it keeps 2.0 at night.
+ * are chosen to pass without help, also at night (walls of 3D bodies times 0.6 on every channel: 2.0). Chosen for deutan and
+ * protan vision too (Machado 2009 simulation, then CIE76): least distance between any two colours, day / night:
+ * normal 36.5 / 24.1 (bus, SNCF slate), deutan 23.4 / 17.2 (rail, tram), protan 23.2 / 15.3 (tram, boat). Tritan vision is
+ * weaker (bus and boat), not guarded.
+ * Tram amber, bus sky blue, metro violet, boat green, funicular lime. Metro is not white: white is the ink of the labels,
+ * the selection band and the headlights. It was searched over the whole sRGB cube for the largest least distance to every
+ * other colour (and to the ink) under the three vision types, by day and at night, with contrast 3.0 and 2.0 at 0.6; this
+ * violet is the best of the hue circle, 28 or more from the Léman Express violet under every vision type at night. SBB red is a
+ * touch lighter than SBB's own #eb0000 so it keeps 2.0 at night.
  */
 export const MODE_COLORS: Record<Mode, string> = {
   rail: '#f50000', // SBB red: long-distance and regional rail
   tram: '#d2a45d',
   bus: '#80d8f0', // buses and trolleybuses
-  metro: '#f2f2f2',
+  metro: '#964bff', // not white: that is the ink
   boat: '#40d8a0',
   funicular: '#c8e850',
   cablecar: '#c8e850',

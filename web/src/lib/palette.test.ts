@@ -41,7 +41,7 @@ describe('vehicleColor', () => {
     expect(vehicleColor(trip({ mode: 'rail', line: 'S10', category: 'S', operator: 'Sihltal-Zürich-Uetliberg-Bahn' }))).toEqual([0xf5, 0, 0]);
     expect(by('tram')).toEqual([0xd2, 0xa4, 0x5d]);
     expect(by('bus')).toEqual([0x80, 0xd8, 0xf0]);
-    expect(by('metro')).toEqual([0xf2, 0xf2, 0xf2]);
+    expect(by('metro')).toEqual([0x96, 0x4b, 0xff]);
     expect(by('boat', 'CGN SA')).toEqual([0x40, 0xd8, 0xa0]);
     expect(by('funicular')).toEqual([0xc8, 0xe8, 0x50]);
     expect(by('cablecar')).toEqual([0xc8, 0xe8, 0x50]);
@@ -74,10 +74,9 @@ describe('palette separation', () => {
   ];
   const pairs = all.flatMap(([a, ca], i) => all.slice(i + 1).map(([b, cb]) => [a, ca, b, cb] as const));
 
-  // Least CIE76 distance between any two colours, measured: by day normal 31.6 (bus, metro), deutan 23.4, protan 19.6;
-  // at x0.6 normal 21.0, deutan 15.5, protan 13.0. (CIEDE2000: day / night normal 12.4 / 14.6, deutan 12.3 / 10.5,
-  // protan 12.3 / 10.4.) The thresholds sit just under the minima. Tritan vision (rare) is not guarded: bus and boat
-  // come to 10.5 / 7.6.
+  // Least CIE76 distance between any two colours, measured: by day normal 36.5 (bus, SNCF), deutan 23.4 (rail, tram), protan 23.2
+  // (tram, boat); at x0.6 normal 24.1, deutan 17.2, protan 15.3. The thresholds are the ones the palette has always had.
+  // Tritan vision (rare) is not guarded.
   for (const [kind, min] of [['normal', 20], ['deutan', 15], ['protan', 12.5]] as const) {
     for (const [scale, when] of [[1, 'by day'], [NIGHT, 'under the night fill light (x0.6)']] as const) {
       it(`every pair differs by at least ${min} (CIE76) ${when}, ${kind} vision`, () => {
@@ -90,6 +89,21 @@ describe('palette separation', () => {
       });
     }
   }
+
+  describe('metro is not the ink', () => {
+  it('is far from the ink colour and from white under every vision type, by day and at the night light', () => {
+    const INK: [number, number, number] = [240, 243, 247]; // the token's fallback; the real one is within 3 of it
+    for (const kind of ['normal', 'deutan', 'protan'] as const) {
+      for (const scale of [1, NIGHT]) {
+        const m = lab(parseHex(MODE_COLORS.metro), SIM[kind], scale);
+        for (const [name, other] of [['ink', INK], ['white', [255, 255, 255]]] as const) {
+          const o = lab([...other], SIM[kind], 1); // the ink is not dimmed: it is label text
+          expect(Math.hypot(m[0] - o[0], m[1] - o[1], m[2] - o[2]), `metro vs ${name}, ${kind} at x${scale}`).toBeGreaterThanOrEqual(50);
+        }
+      }
+    }
+  });
+  });
 });
 
 describe('legibility on the basemap', () => {
