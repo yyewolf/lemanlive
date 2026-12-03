@@ -16,6 +16,14 @@ The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapsh
 
 LemanLive is a PWA: "Install" or "Add to Home Screen" in a browser puts it on a phone or desktop. A service worker keeps the app shell, the map style and the tiles already viewed (bounded: about 3000 tiles), so with no network the app still opens, to the map you saw, with the status "Reconnecting…" and the vehicles faded out after 60 s. Nothing live works offline: trips, delays and the stream always come from the server and are never cached, and tiles not seen before stay blank. The worker is only built into production builds. After a new deploy the next visit loads the new shell.
 
+## Your position
+
+Opened plainly (no view, trip, stop or route in the URL: a first visit, or the installed app), LemanLive asks the browser for your position and, when it answers, centres the map there at zoom 14. It does not move the map if you moved it or selected something first, or if you are outside Switzerland and its neighbours (longitude 5.5 to 11, latitude 45.3 to 48.3). A refusal or a failure leaves the default view, without a message. Opened from a link, the map stays where the link put it and the browser is never made to prompt: the position is only read if the permission is already granted.
+
+Once known, the position is a blue dot with an accuracy circle. It follows the device (`watchPosition` without high accuracy, stopped while the page is hidden). The sight button beside the zoom buttons goes back to it at any time, asking first if needed; it does not lock the map there. Its tooltip says why when there is no position: browsers only share it on https or localhost, and the first request is tried a second time with low accuracy for computers without GPS.
+
+The same position is where "Route here" starts from, unless you chose a start on the map. It is never sent to the server except as the `from` of a route you ask for, and never written to the URL: a route's `from=` is only written for a start chosen on the map. The map view in the URL (`map=`) is the view you see, so a link copied right after the app centred on you does point there.
+
 The icons in `web/public/` are rendered from `web/public/icon.svg`; after editing it, run `pnpm -C web icons` and commit the PNGs.
 
 ## Development
