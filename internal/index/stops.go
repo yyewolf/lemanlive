@@ -53,16 +53,18 @@ func StopModesForZoom(zoom float64) ModeSet {
 
 // Station is what a rider calls a stop: the platforms of one place under one
 // name. GTFS has one stop per platform; the map and the departure board show
-// the station.
+// the station. A stop in front of a rail station ("Genève, gare Cornavin" by
+// "Genève") is part of that station: see forecourts.
 type Station struct {
 	// ID is the Didok number when the feed has one (it is the same for every
 	// platform and does not change between timetable versions), else the
 	// parent_station id, else the stop's own id.
 	ID, Name string
-	Lon, Lat float64 // the middle of its platforms
-	Modes    ModeSet // modes of the trips that call here
-	Weight   int32   // departures over the snapshot's days: how busy it is
-	fold     string  // Name folded for search
+	Lon, Lat float64  // the middle of its platforms
+	Modes    ModeSet  // modes of the trips that call here
+	Weight   int32    // departures over the snapshot's days: how busy it is
+	fold     string   // Name folded for search
+	alias    []string // folded names of the stops merged into it
 }
 
 // Departure is one scheduled departure from a station.
@@ -93,7 +95,11 @@ type Stops struct {
 	stations []Station // busiest first
 	byID     map[string]int32
 	of       []int32 // snapshot stop -> station
-	days     []serviceDay
+
+	// Station i is made of the snapshot stops mem[memOff[i]:memOff[i+1]], its
+	// own platforms before the stops merged into it.
+	memOff, mem []int32
+	days        []serviceDay
 
 	// Station i departs at deps[off[i]:off[i+1]], ascending by time of day.
 	off  []int32
@@ -184,10 +190,27 @@ func NewStops(s *timetable.Snapshot) *Stops {
 	}
 	slices.SortFunc(x.days, func(a, b serviceDay) int { return cmp.Compare(a.day, b.day) })
 
+	// A stop in front of a rail station becomes part of it: its modes, its
+	// departures and its name for search. The rail station keeps its own id,
+	// name and place.
+	into := forecourts(x.stations)
+	for a, h := range into {
+		if int(h) == a {
+			continue
+		}
+		host, part := &x.stations[h], &x.stations[a]
+		host.Modes |= part.Modes
+		host.Weight += part.Weight
+		host.alias = append(host.alias, part.fold)
+		counts[h] += counts[a]
+	}
+
 	// Busiest first, so a capped list keeps the stations that matter.
-	order := make([]int32, len(x.stations))
-	for i := range order {
-		order[i] = int32(i)
+	order := make([]int32, 0, len(x.stations))
+	for i, h := range into {
+		if int(h) == i {
+			order = append(order, int32(i))
+		}
 	}
 	slices.SortFunc(order, func(a, b int32) int {
 		if c := cmp.Compare(x.stations[b].Weight, x.stations[a].Weight); c != 0 {
@@ -196,15 +219,39 @@ func NewStops(s *timetable.Snapshot) *Stops {
 		return cmp.Compare(x.stations[a].ID, x.stations[b].ID)
 	})
 	sorted := make([]Station, len(order))
-	newOf := make([]int32, len(order))
+	newOf := make([]int32, len(into))
 	x.off = make([]int32, len(order)+1)
 	for to, from := range order {
 		sorted[to] = x.stations[from]
 		newOf[from] = int32(to)
-		x.byID[sorted[to].ID] = int32(to)
 		x.off[to+1] = x.off[to] + counts[from]
 	}
+	for a, h := range into {
+		newOf[a] = newOf[h]
+	}
+	// The id of a merged stop stays known, so an old link finds the station.
+	for id, n := range x.byID {
+		x.byID[id] = newOf[n]
+	}
 	x.stations = sorted
+
+	x.memOff = make([]int32, len(order)+1)
+	for _, n := range of {
+		x.memOff[newOf[n]+1]++
+	}
+	for i := range order {
+		x.memOff[i+1] += x.memOff[i]
+	}
+	x.mem = make([]int32, len(of))
+	at := slices.Clone(x.memOff[:len(order)])
+	for _, own := range []bool{true, false} {
+		for i, n := range of {
+			if (into[n] == n) == own {
+				x.mem[at[newOf[n]]] = int32(i)
+				at[newOf[n]]++
+			}
+		}
+	}
 	for i := range of {
 		of[i] = newOf[of[i]]
 	}
@@ -244,7 +291,8 @@ func (x *Stops) Len() int { return len(x.stations) }
 // Station returns station i; the result must not be modified.
 func (x *Stops) Station(i int) *Station { return &x.stations[i] }
 
-// ByID finds a station by its id.
+// ByID finds a station by its id, or by the id a stop merged into it would
+// have had on its own.
 func (x *Stops) ByID(id string) (int, bool) {
 	i, ok := x.byID[id]
 	return int(i), ok
@@ -252,6 +300,12 @@ func (x *Stops) ByID(id string) (int, bool) {
 
 // Of returns the station of a snapshot stop (an index into Snapshot.Stops).
 func (x *Stops) Of(stop uint32) int { return int(x.of[stop]) }
+
+// Members returns the snapshot stops of a station, its own platforms first;
+// the result must not be modified.
+func (x *Stops) Members(station int) []int32 {
+	return x.mem[x.memOff[station]:x.memOff[station+1]]
+}
 
 // InBox returns up to limit stations inside box (edges included) that have
 // one of modes, busiest first. truncated says that more were left out.
@@ -308,7 +362,8 @@ func (x *Stops) Departures(station int, from, to int64) []Departure {
 
 // Search returns up to limit stations whose name matches q, best first.
 // Case, accents and punctuation do not matter and every word of q must be in
-// the name. A name that starts with q comes before one where the words of q
+// the name; a station is also found under the names of the stops merged into
+// it. A name that starts with q comes before one where the words of q
 // start words, which comes before one that only contains them; within each,
 // rail stations first, then the busiest.
 func (x *Stops) Search(q string, limit int) []int {
@@ -323,7 +378,13 @@ func (x *Stops) Search(q string, limit int) []int {
 	}
 	var hits []hit
 	for i := range x.stations {
-		if tier := matchTier(x.stations[i].fold, fq, words); tier >= 0 {
+		tier := matchTier(x.stations[i].fold, fq, words)
+		for _, a := range x.stations[i].alias {
+			if t := matchTier(a, fq, words); t >= 0 && (tier < 0 || t < tier) {
+				tier = t
+			}
+		}
+		if tier >= 0 {
 			hits = append(hits, hit{tier, int32(i)})
 		}
 	}

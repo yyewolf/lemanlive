@@ -76,7 +76,7 @@ func (a *API) getTrip(_ context.Context, in *tripIn) (*tripOut, error) {
 	t0 := dto.T0
 	d := TripDetail{TripDTO: dto, PositionNote: "estimated position", StopList: make([]StopDetail, len(t.Stops))}
 	for k, s := range t.Stops {
-		sd := StopDetail{ID: st.stops.Station(st.stops.Of(s.Stop)).ID, Name: st.snap.Stops[s.Stop].Name,Arr: t0 + int64(s.Arr), Dep: t0 + int64(s.Dep)}
+		sd := StopDetail{ID: st.stops.Station(st.stops.Of(s.Stop)).ID, Name: st.snap.Stops[s.Stop].Name, Arr: t0 + int64(s.Arr), Dep: t0 + int64(s.Dep)}
 		if delays != nil {
 			sd.ArrDelay, sd.DepDelay = delays[k][0], delays[k][1]
 		}

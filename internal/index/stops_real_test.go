@@ -1,8 +1,10 @@
 package index
 
 import (
+	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,6 +109,70 @@ func TestStopsReal(t *testing.T) {
 	t.Logf("%d of %d platforms are more than 500 m from their station's middle; the farthest is %.0f m at %s", far, len(snap.Stops), worstD, worst)
 	if far*200 > len(snap.Stops) {
 		t.Errorf("%d platforms far from their station: the grouping is wrong", far)
+	}
+
+	// The stops merged into a rail station: the well-known forecourts must be
+	// in, and stops that only carry the station in their name must stay out.
+	// LEMANLIVE_MERGE_DUMP=<file> writes every merge, to read the rule's work.
+	type merge struct {
+		host, name string
+		metres     float64
+	}
+	merged := map[string]merge{} // by the absorbed stop's own station id
+	hosts := map[string]bool{}
+	for i := range snap.Stops {
+		st := &snap.Stops[i]
+		c := x.Station(x.Of(uint32(i)))
+		if key := stationKey(st); key != c.ID {
+			d := timetable.Haversine([2]float64{st.Lon, st.Lat}, [2]float64{c.Lon, c.Lat})
+			merged[key] = merge{c.Name, st.Name, d}
+			hosts[c.ID] = true
+			if got, ok := x.ByID(key); !ok || got != x.Of(uint32(i)) {
+				t.Fatalf("the merged stop %s (%s) is not found by its id", key, st.Name)
+			}
+		}
+	}
+	t.Logf("%d stops' stations merged into %d rail stations", len(merged), len(hosts))
+	if len(merged) < 800 || len(merged) > 1300 {
+		t.Errorf("%d merges: the rule changed its reach (about 1000 when written)", len(merged))
+	}
+	if out := os.Getenv("LEMANLIVE_MERGE_DUMP"); out != "" {
+		var b strings.Builder
+		for key, m := range merged {
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%.0f\n", m.host, m.name, key, m.metres)
+		}
+		if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ host, stop string }{
+		{"Genève", "Genève, gare Cornavin"},
+		{"Lausanne", "Lausanne, gare"},
+		{"Bern", "Bern, Bahnhof"},
+		{"Zürich HB", "Zürich, Bahnhofplatz/HB"},
+		{"Basel SBB", "Basel, Bahnhof SBB"},
+		{"Lugano", "Lugano, Stazione"},
+		{"Luzern", "Luzern, Bahnhof"},
+		{"Nyon", "Nyon, gare"},
+	} {
+		got := x.Search(c.stop, 3)
+		if len(got) == 0 || x.Station(got[0]).Name != c.host {
+			t.Errorf("search %q does not lead to %s: the forecourt is not merged", c.stop, c.host)
+			continue
+		}
+		s := x.Station(got[0])
+		if s.Modes&^ModeSetOf(gtfs.ModeRail) == 0 {
+			t.Errorf("%s has only trains after the merge (%b)", c.host, s.Modes)
+		}
+		if m := x.Members(got[0]); len(m) == 0 || snap.Stops[m[0]].Name != c.host {
+			t.Errorf("%s: the first member is not a rail platform", c.host)
+		}
+	}
+	for _, name := range []string{"Zürich, Sihlquai/HB", "Genève, Bel-Air", "Lausanne, Bel-Air"} {
+		got := x.Search(name, 1)
+		if len(got) == 0 || x.Station(got[0]).Name != name {
+			t.Errorf("%q is not a station of its own any more", name)
+		}
 	}
 
 	for _, z := range []float64{8, 11, 13} {
