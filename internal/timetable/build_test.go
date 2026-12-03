@@ -242,3 +242,15 @@ func TestBuildFeed_KeepsDidok(t *testing.T) {
 		t.Errorf("Didok of a stop without one = %q, want empty", got)
 	}
 }
+
+func TestBuildFeed_KeepsParentAndPlatform(t *testing.T) {
+	fd := build(t, threeDays...)
+	tr := tripsByGTFS(fd, "t_rail")["ch:20261202:t_rail"]
+	first := fd.Stops[tr.Stops[0].Stop]
+	if first.Parent != "ParentGE" || first.Platform != "3" {
+		t.Errorf("first stop parent %q platform %q, want ParentGE and 3", first.Parent, first.Platform)
+	}
+	if s := fd.Stops[tr.Stops[1].Stop]; s.Parent != "" || s.Platform != "" {
+		t.Errorf("a stop without them has parent %q platform %q", s.Parent, s.Platform)
+	}
+}

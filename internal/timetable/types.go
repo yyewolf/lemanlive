@@ -11,6 +11,8 @@ import (
 type Stop struct {
 	ID, Name string
 	Didok    string // UIC/Didok number, matches the real-time stop_id; may be empty
+	Parent   string // parent_station: the station this platform belongs to; may be empty
+	Platform string // platform_code, e.g. "7" or "A"; may be empty
 	Lat, Lon float64
 }
 

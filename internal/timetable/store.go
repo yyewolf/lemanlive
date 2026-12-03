@@ -18,7 +18,7 @@ import (
 )
 
 // CacheVersion is bumped whenever the snapshot.gob layout changes.
-const CacheVersion = 4
+const CacheVersion = 5
 
 const (
 	rebuildHour, rebuildMinute = 3, 30

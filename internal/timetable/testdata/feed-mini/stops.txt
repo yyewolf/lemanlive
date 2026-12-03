@@ -1,5 +1,5 @@
 ﻿stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station,platform_code,original_stop_id,didok
-"GE","Genève, gare Cornavin","46.2102","6.1424","","","","","8501008"
+"GE","Genève, gare Cornavin","46.2102","6.1424","","ParentGE","3","","8501008"
 "LPR","Lancy-Pont-Rouge","46.1856","6.1247","","","","","8501009"
 "ANN","Annemasse","46.1994","6.2364","","","","","8501010"
 "EV","Genève-Eaux-Vives","46.2006","6.1621","","","","",""
