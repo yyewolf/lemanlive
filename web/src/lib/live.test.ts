@@ -65,8 +65,8 @@ const expected = (distSec: number) => {
 let tr: FakeTransport;
 let live: Live;
 const start = async (zoom = 12) => {
-  live.setView(view, zoom);
-  await vi.advanceTimersByTimeAsync(300);
+  live.setView(view, zoom); // the first view is applied at once
+  await vi.advanceTimersByTimeAsync(0);
 };
 
 beforeEach(() => {
@@ -221,7 +221,7 @@ describe('Live', () => {
     for (const zoom of [8, 12]) {
       live = new Live(tr, () => Date.now());
       live.setView(view, zoom);
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(0);
       const v = live.vehicles(Date.now())[0];
       const want = 7000 - trainLength(dimsFor('rail', 'IC')) / 2;
       expect(v.drawDist).toBeCloseTo(want, 6);
@@ -263,8 +263,7 @@ describe('Live', () => {
       ];
       await start();
       const frame = (at: number) => {
-        // the 300 ms debounce in start() ran before the trips response set the clock offset
-        vi.setSystemTime(new Date((T0 + at) * 1000 + 300));
+        vi.setSystemTime(new Date((T0 + at) * 1000));
         return live.vehicles(Date.now())[0];
       };
       let v = frame(250);
@@ -298,7 +297,7 @@ describe('Live', () => {
       tr.trips = [trip({ category: 'IC', path: PATH2, stops: [[0, 0, 0], [200, 300, cusp], [500, 500, g.length]] })];
       await start();
       return (at: number) => {
-        vi.setSystemTime(new Date((T0 + at) * 1000 + 300));
+        vi.setSystemTime(new Date((T0 + at) * 1000));
         return live.vehicles(Date.now())[0];
       };
     };
@@ -460,14 +459,25 @@ describe('Live', () => {
     expect(tr.fetches).toHaveLength(3);
   });
 
-  it('debounces rapid setView calls', async () => {
+  it('applies the first view at once, with no debounce', async () => {
     live.setView(view, 12);
-    await vi.advanceTimersByTimeAsync(200);
-    live.setView(view, 12);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(tr.fetches).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(100);
+    expect(tr.streams).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(0);
     expect(tr.fetches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(tr.fetches).toHaveLength(1); // and not a second time once the debounce would have run
+  });
+
+  it('debounces rapid setView calls after the first', async () => {
+    await start();
+    const far = { ...view, minLon: 7.3, maxLon: 7.7 };
+    live.setView(far, 12);
+    await vi.advanceTimersByTimeAsync(200);
+    live.setView(far, 12);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(tr.fetches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tr.fetches).toHaveLength(2);
   });
 
   it('refetches when the stream reopens, not on its first open', async () => {

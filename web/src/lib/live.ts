@@ -143,12 +143,14 @@ export class Live {
     this.timers.push(setInterval(() => this.reload(false), REFETCH_MS));
   }
 
-  /** Records the view; after 300 ms of quiet it refetches if the view needs it. */
+  /** Records the view; after 300 ms of quiet it refetches if the view needs it. The first view is applied at once:
+   *  nothing is on the map yet, so there is nothing to wait for. */
   setView(box: Box, zoom: number): void {
     if (this.destroyed) return;
     this.pending = { box, zoom };
     clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => this.applyView(), DEBOUNCE_MS);
+    if (this.view === null) this.applyView();
+    else this.debounce = setTimeout(() => this.applyView(), DEBOUNCE_MS);
   }
 
   /** Call on visibilitychange to visible and on "online". */
