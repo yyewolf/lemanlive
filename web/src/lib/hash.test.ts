@@ -117,6 +117,33 @@ describe('hash', () => {
     expect(parseHash('#stop=s&trip=t')).toEqual({ view: null, trip: 't', stop: null, follow: false });
   });
 
+  it('carries the open route: its destination, and its start only when one is given', () => {
+    const to = 'Parentch:1:sloid:1120';
+    const s: Scene = { ...none, route: { to, from: { lat: 46.21014, lon: 6.142649 } } };
+    expect(formatHash(s)).toBe('#route=Parentch%3A1%3Asloid%3A1120&from=46.21014,6.14265');
+    expect(parseHash(formatHash(s)).route).toEqual({ to, from: { lat: 46.21014, lon: 6.14265 } });
+    expect(formatHash({ ...none, route: { to: 'a', from: null } })).toBe('#route=a');
+    expect(parseHash('#route=a').route).toEqual({ to: 'a', from: null });
+    // beside a trip or a stop, after them
+    expect(formatHash({ view: null, trip: 't', stop: null, follow: true, route: { to: 'a', from: null } })).toBe('#trip=t&follow=1&route=a');
+    expect(parseHash('#stop=s&route=a&from=-1.5,2')).toEqual({ view: null, trip: null, stop: 's', follow: false, route: { to: 'a', from: { lat: -1.5, lon: 2 } } });
+  });
+
+  it('a hash without a route has none, and a start without a route means nothing', () => {
+    expect(parseHash('#trip=a').route).toBeUndefined();
+    expect(parseHash('#from=46.2,6.1').route).toBeUndefined();
+    expect(formatHash({ ...none, route: null })).toBe('');
+  });
+
+  it('drops an unusable route or start', () => {
+    expect(parseHash('#route=').route).toBeUndefined();
+    expect(parseHash('#route=..').route).toBeUndefined();
+    expect(parseHash('#route=a%00').route).toBeUndefined();
+    for (const from of ['x', '46.2', '46.2,6.1,3', '91,6', '46,181', '46.2,', ',6.1', '1e2,6', 'NaN,6']) {
+      expect(parseHash(`#route=a&from=${from}`).route).toEqual({ to: 'a', from: null });
+    }
+  });
+
   it('a repeated key keeps the first', () => {
     expect(parseHash('#trip=a&trip=b').trip).toBe('a');
   });

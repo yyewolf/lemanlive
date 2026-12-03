@@ -100,8 +100,47 @@ export function delayText(sec: number | undefined): string {
   return m === 0 ? '' : m > 0 ? `+${m} min` : `−${-m} min`;
 }
 
-export function journeySummary(j: Journey): { times: string; duration: string; changes: string } {
-  return { times: `${clockTime(j.dep)} – ${clockTime(j.arr)}`, duration: durationText(j.arr - j.dep), changes: changesText(j) };
+const civil = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit' });
+/** The Swiss calendar day of unix seconds, as a day number. */
+const dayNumber = (sec: number): number => {
+  const [y, m, d] = civil.format(sec * 1000).split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 86_400_000;
+};
+
+/** How many calendar days (Swiss time) `sec` falls after the day of `ref`; never negative. */
+export const dayOffset = (sec: number, ref: number): number => Math.max(0, Math.round(dayNumber(sec) - dayNumber(ref)));
+
+/** What to show beside a time that falls on a later day than the one asked for: "+1" to see, "next day" to hear. */
+export function dayMark(days: number): { text: string; label: string } | null {
+  if (days <= 0) return null;
+  return { text: `+${days}`, label: days === 1 ? 'next day' : `${days} days later` };
+}
+
+export type Summary = {
+  /** "08:02 – 08:44" */
+  times: string;
+  dep: string;
+  arr: string;
+  /** calendar days after the asked time's day (see `dayOffset`); 0 on the same day */
+  depDay: number;
+  arrDay: number;
+  duration: string;
+  changes: string;
+};
+
+/** `at` is the asked departure time (unix seconds) the day marks count from; the journey's own departure without it. */
+export function journeySummary(j: Journey, at: number = j.dep): Summary {
+  const dep = clockTime(j.dep);
+  const arr = clockTime(j.arr);
+  return {
+    times: `${dep} – ${arr}`,
+    dep,
+    arr,
+    depDay: dayOffset(j.dep, at),
+    arrDay: dayOffset(j.arr, at),
+    duration: durationText(j.arr - j.dep),
+    changes: changesText(j),
+  };
 }
 
 const css = (c: Rgb) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
@@ -113,7 +152,7 @@ export function legColor(t: LegTrip): Rgb {
   return vehicleColor({ color: t.color, mode: t.mode, line: t.line, category: t.category, operator: t.operator });
 }
 
-export type RowStop = { time: string; name: string; /** "+2 min", or empty */ delay: string };
+export type RowStop = { time: string; /** days after the asked day */ day: number; name: string; /** "+2 min", or empty */ delay: string };
 export type PanelRow =
   | { kind: 'walk'; title: string; detail: string }
   | { kind: 'change'; title: string }
@@ -130,13 +169,13 @@ export type PanelRow =
       color: string;
       ink: string;
     }
-  | { kind: 'arrive'; time: string; name: string };
+  | { kind: 'arrive'; time: string; day: number; name: string };
 
 /** A walk between two rides this short (same station, platforms a few metres apart) reads as a plain change. */
 const PLATFORM_WALK = { seconds: 60, metres: 50 };
 
 /** The rows of the panel for one journey: walks, rides, the changes between rides and the arrival at `destination`. */
-export function legRows(j: Journey, destination: string): PanelRow[] {
+export function legRows(j: Journey, destination: string, at: number = j.dep): PanelRow[] {
   const rows: PanelRow[] = [];
   let lastRide: RideLeg | undefined;
   j.legs.forEach((l, i) => {
@@ -163,15 +202,15 @@ export function legRows(j: Journey, destination: string): PanelRow[] {
       tripId: t.id,
       title: tripTitle(t.category, t.line),
       headsign: t.headsign,
-      board: { time: clockTime(l.dep), name: l.from.name, delay: delayText(t.depDelay) },
-      alight: { time: clockTime(l.arr), name: l.to.name, delay: delayText(t.arrDelay) },
+      board: { time: clockTime(l.dep), day: dayOffset(l.dep, at), name: l.from.name, delay: delayText(t.depDelay) },
+      alight: { time: clockTime(l.arr), day: dayOffset(l.arr, at), name: l.to.name, delay: delayText(t.arrDelay) },
       stops: t.stops === 0 ? 'Non-stop' : t.stops === 1 ? '1 stop' : `${t.stops} stops`,
       color: css(rgb),
       ink: contrast(WHITE, rgb) >= contrast(BLACK, rgb) ? '#fff' : '#000',
     });
     lastRide = l;
   });
-  rows.push({ kind: 'arrive', time: clockTime(j.arr), name: destination });
+  rows.push({ kind: 'arrive', time: clockTime(j.arr), day: dayOffset(j.arr, at), name: destination });
   return rows;
 }
 
@@ -296,11 +335,26 @@ export async function fetchShapes(
 
 export type GeoState =
   | { status: 'idle' } // never asked
-  | { status: 'unavailable' } // the browser has no geolocation (or the page is not served securely)
+  | { status: 'unavailable' } // the browser has no geolocation
+  | { status: 'insecure' } // the page is not on https or localhost: browsers refuse there, without a prompt
   | { status: 'locating' }
-  | { status: 'denied' } // the user or the browser refused
+  | { status: 'denied' } // refused: by the user just now, or by the browser or the system without asking
+  | { status: 'blocked' } // refused, and the browser says the site is blocked in its settings
   | { status: 'failed' } // no fix: timed out, or the position is not available
   | { status: 'located'; position: LatLon; /** metres */ accuracy: number };
+
+/** What the Geolocator needs to know of the page, read from the browser when left out. */
+export type GeoEnv = {
+  /** `window.isSecureContext`; only an explicit false stops the request */
+  secure?: boolean;
+  /** `navigator.permissions`, or null where there is none */
+  permissions?: Pick<Permissions, 'query'> | null;
+};
+
+// A first, precise request: a phone's GPS answers it well. A computer without one (Firefox on Linux asks a network
+// service, which is slow or fails) often does not, so a second request takes any coarse fix, up to ten minutes old.
+const PRECISE: PositionOptions = { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 };
+const COARSE: PositionOptions = { enableHighAccuracy: false, timeout: 20_000, maximumAge: 10 * 60_000 };
 
 /**
  * The browser's position, asked for only when `locate` is called: call it from the user's request for a route, never on
@@ -309,11 +363,17 @@ export type GeoState =
 export class Geolocator {
   state: GeoState = { status: 'idle' };
   private pending: Promise<GeoState> | undefined;
+  private secure: boolean;
+  private permissions: Pick<Permissions, 'query'> | null;
 
   constructor(
     private geo: Geolocation | null | undefined = typeof navigator === 'undefined' ? null : navigator.geolocation,
     private onchange: (s: GeoState) => void = () => {},
-  ) {}
+    env: GeoEnv = {},
+  ) {
+    this.secure = env.secure ?? (typeof window === 'undefined' ? true : window.isSecureContext !== false);
+    this.permissions = env.permissions !== undefined ? env.permissions : typeof navigator === 'undefined' ? null : (navigator.permissions ?? null);
+  }
 
   private set(s: GeoState): GeoState {
     this.state = s;
@@ -321,19 +381,41 @@ export class Geolocator {
     return s;
   }
 
-  /** Asks the browser once; callers during the request share its answer. Never rejects. */
+  /** Asks the browser; callers during the request share its answer. Never rejects. */
   locate(): Promise<GeoState> {
     if (this.pending) return this.pending;
+    // checked first: on such a page the API is there but every request is refused, in Chromium without any prompt
+    if (!this.secure) return Promise.resolve(this.set({ status: 'insecure' }));
     if (!this.geo) return Promise.resolve(this.set({ status: 'unavailable' }));
     const geo = this.geo;
     this.set({ status: 'locating' });
     this.pending = new Promise<GeoState>((resolve) => {
+      const found = (p: GeolocationPosition) =>
+        resolve(this.set({ status: 'located', position: { lat: p.coords.latitude, lon: p.coords.longitude }, accuracy: p.coords.accuracy }));
+      const refusedOr = (e: GeolocationPositionError, otherwise: () => void) => {
+        if (e.code === e.PERMISSION_DENIED) void this.refusal().then((status) => resolve(this.set({ status })));
+        else otherwise();
+      };
       geo.getCurrentPosition(
-        (p) => resolve(this.set({ status: 'located', position: { lat: p.coords.latitude, lon: p.coords.longitude }, accuracy: p.coords.accuracy })),
-        (e) => resolve(this.set({ status: e.code === e.PERMISSION_DENIED ? 'denied' : 'failed' })),
-        { enableHighAccuracy: true, timeout: 15_000, maximumAge: 30_000 },
+        found,
+        (e) =>
+          refusedOr(e, () =>
+            geo.getCurrentPosition(found, (e2) => refusedOr(e2, () => resolve(this.set({ status: 'failed' }))), COARSE),
+          ),
+        PRECISE,
       );
     }).finally(() => (this.pending = undefined));
     return this.pending;
+  }
+
+  /** After a refusal: `blocked` when the browser says the site is denied in its settings, else `denied`. Browsers differ
+   *  here (Firefox keeps "prompt" unless the refusal was remembered), so this only sharpens the message. */
+  private async refusal(): Promise<'denied' | 'blocked'> {
+    try {
+      const p = await this.permissions?.query({ name: 'geolocation' });
+      return p?.state === 'denied' ? 'blocked' : 'denied';
+    } catch {
+      return 'denied';
+    }
   }
 }

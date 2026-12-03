@@ -1,7 +1,19 @@
 /** The shareable part of the app's state, kept in the URL hash: `#map=zoom/lat/lon/bearing/pitch&trip=<id>&follow=1`, or
- *  `&stop=<id>` in place of the trip: one or the other is selected, never both (a hash with both keeps the trip). */
+ *  `&stop=<id>` in place of the trip: one or the other is selected, never both (a hash with both keeps the trip).
+ *
+ *  An open route adds `&route=<stop id>`, the stop it leads to, and `&from=<lat>,<lon>` when the user chose its start on
+ *  the map. A start the browser located is never written: the URL gets shared, and where someone stands is theirs to
+ *  tell. A link without `from` therefore opens the route with no start, and asks for one. */
 export type View = { zoom: number; lat: number; lon: number; bearing: number; pitch: number };
-export type Scene = { view: View | null; trip: string | null; stop: string | null; follow: boolean };
+export type RouteLink = { to: string; from: { lat: number; lon: number } | null };
+export type Scene = {
+  view: View | null;
+  trip: string | null;
+  stop: string | null;
+  follow: boolean;
+  /** left out by `parseHash` when the hash has no route */
+  route?: RouteLink | null;
+};
 
 // The map's limits (map.ts builds the map with these, so the parser cannot drift from it) and Web Mercator latitude.
 export const MAX_ZOOM = 22;
@@ -39,6 +51,12 @@ export function formatHash(s: Scene): string {
   } else if (s.stop !== null) {
     parts.push(`stop=${encodeURIComponent(s.stop)}`);
   }
+  if (s.route) {
+    parts.push(`route=${encodeURIComponent(s.route.to)}`);
+    const f = s.route.from;
+    // five decimals are about a metre
+    if (f) parts.push(`from=${fixed(clamp(f.lat, -MAX_LAT, MAX_LAT), 5)},${fixed(clamp(f.lon, -MAX_LON, MAX_LON), 5)}`);
+  }
   return parts.length ? `#${parts.join('&')}` : '';
 }
 
@@ -63,6 +81,14 @@ function parseId(v: string): string | null {
   }
 }
 
+function parseFrom(v: string): { lat: number; lon: number } | null {
+  const p = v.split(',');
+  if (p.length !== 2 || !p.every((x) => NUMBER.test(x))) return null;
+  const [lat, lon] = p.map(Number);
+  if (Math.abs(lat) > MAX_LAT || Math.abs(lon) > MAX_LON) return null;
+  return { lat, lon };
+}
+
 /** Reads the hash as typed by a user or found in a link: anything unusable falls back to "nothing". Never throws. */
 export function parseHash(hash: string): Scene {
   const seen = new Map<string, string>();
@@ -75,5 +101,8 @@ export function parseHash(hash: string): Scene {
   const view = parseView(seen.get('map') ?? '');
   const trip = parseId(seen.get('trip') ?? '');
   const stop = trip === null ? parseId(seen.get('stop') ?? '') : null;
-  return { view, trip, stop, follow: trip !== null && seen.get('follow') === '1' };
+  const scene: Scene = { view, trip, stop, follow: trip !== null && seen.get('follow') === '1' };
+  const to = parseId(seen.get('route') ?? '');
+  if (to !== null) scene.route = { to, from: parseFrom(seen.get('from') ?? '') };
+  return scene;
 }

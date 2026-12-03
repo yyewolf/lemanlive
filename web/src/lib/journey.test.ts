@@ -3,6 +3,8 @@ import {
   Geolocator,
   JourneyError,
   changesText,
+  dayMark,
+  dayOffset,
   clockTime,
   delayText,
   distanceText,
@@ -149,7 +151,33 @@ describe('formatting', () => {
   });
   it('summarises a journey', () => {
     const j = journey([walk(origin, cornavin, min(2), 180, 150), ride(cornavin, renens, min(5), min(37))]);
-    expect(journeySummary(j)).toEqual({ times: '08:02 – 08:37', duration: '35 min', changes: 'Direct' });
+    expect(journeySummary(j)).toEqual({ times: '08:02 – 08:37', dep: '08:02', arr: '08:37', depDay: 0, arrDay: 0, duration: '35 min', changes: 'Direct' });
+  });
+  it('counts the calendar days from the asked time, in Swiss time', () => {
+    expect(dayOffset(T8, T8)).toBe(0);
+    expect(dayOffset(min(15 * 60 + 59), T8)).toBe(0); // 23:59
+    expect(dayOffset(min(16 * 60), T8)).toBe(1); // 00:00
+    expect(dayOffset(min(40 * 60), T8)).toBe(2);
+    expect(dayOffset(T8, min(16 * 60))).toBe(0); // never negative
+    // asked at 23:30 UTC, which is already the next day in Zurich
+    expect(dayOffset(Date.UTC(2026, 11, 2, 23, 40) / 1000, Date.UTC(2026, 11, 2, 23, 30) / 1000)).toBe(0);
+    // the 23-hour day of the spring clock change is still one day
+    expect(dayOffset(Date.UTC(2027, 2, 28, 12) / 1000, Date.UTC(2027, 2, 27, 12) / 1000)).toBe(1);
+  });
+  it('labels a later day', () => {
+    expect(dayMark(0)).toBeNull();
+    expect(dayMark(1)).toEqual({ text: '+1', label: 'next day' });
+    expect(dayMark(2)).toEqual({ text: '+2', label: '2 days later' });
+  });
+  it('marks a journey that leaves or arrives on a later day than asked', () => {
+    const night = journey([ride(cornavin, renens, min(15 * 60 + 50), min(16 * 60 + 30))]); // 23:50 to 00:30
+    expect(journeySummary(night, T8)).toMatchObject({ dep: '23:50', arr: '00:30', depDay: 0, arrDay: 1 });
+    expect(journeySummary(night, min(16 * 60 + 10))).toMatchObject({ depDay: 0, arrDay: 0 });
+    const rows = legRows(night, 'Renens VD', T8);
+    expect(rows[0]).toMatchObject({ board: { time: '23:50', day: 0 }, alight: { time: '00:30', day: 1 } });
+    expect(rows[1]).toMatchObject({ kind: 'arrive', time: '00:30', day: 1 });
+    // without an asked time the journey's own departure is the reference
+    expect(legRows(night, 'x')[0]).toMatchObject({ board: { day: 0 }, alight: { day: 1 } });
   });
 });
 
@@ -341,15 +369,86 @@ describe('Geolocator', () => {
     expect(seen).toEqual(['locating', 'located']);
   });
 
-  it('reports a refusal as denied and anything else as failed', async () => {
+  const refused = { code: 1, PERMISSION_DENIED: 1 } as GeolocationPositionError;
+  const timedOut = { code: 3, PERMISSION_DENIED: 1 } as GeolocationPositionError;
+  const noFix = { code: 2, PERMISSION_DENIED: 1 } as GeolocationPositionError;
+  const permissions = (state: string | Error) =>
+    ({ query: async () => (state instanceof Error ? Promise.reject(state) : { state }) }) as unknown as Permissions;
+
+  it('reports a refusal as denied, without trying again', async () => {
     const { geo, calls } = fakeGeo();
     const g = new Geolocator(geo);
-    let done = g.locate();
-    calls[0].fail({ code: 1, PERMISSION_DENIED: 1 } as GeolocationPositionError);
+    const done = g.locate();
+    calls[0].fail(refused);
     expect((await done).status).toBe('denied');
-    done = g.locate();
-    calls[1].fail({ code: 3, PERMISSION_DENIED: 1 } as GeolocationPositionError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('asks precisely first, then once more coarsely and accepting an older fix', async () => {
+    const { geo, calls } = fakeGeo();
+    const seen: GeoState['status'][] = [];
+    const g = new Geolocator(geo, (s) => seen.push(s.status));
+    const done = g.locate();
+    expect(calls[0].options).toMatchObject({ enableHighAccuracy: true });
+    calls[0].fail(timedOut);
+    await Promise.resolve();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].options?.enableHighAccuracy).toBe(false);
+    expect(calls[1].options?.maximumAge).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(calls[1].options?.timeout).toBeGreaterThanOrEqual(15_000);
+    expect(g.state.status).toBe('locating');
+    calls[1].ok(fix(46.2, 6.1, 1500));
+    expect(await done).toEqual({ status: 'located', position: { lat: 46.2, lon: 6.1 }, accuracy: 1500 });
+    expect(seen).toEqual(['locating', 'located']);
+  });
+
+  it('fails only when the coarse request fails too', async () => {
+    const { geo, calls } = fakeGeo();
+    const g = new Geolocator(geo);
+    const done = g.locate();
+    calls[0].fail(noFix);
+    await Promise.resolve();
+    calls[1].fail(timedOut);
     expect((await done).status).toBe('failed');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a refusal of the coarse request is a refusal', async () => {
+    const { geo, calls } = fakeGeo();
+    const g = new Geolocator(geo);
+    const done = g.locate();
+    calls[0].fail(timedOut);
+    await Promise.resolve();
+    calls[1].fail(refused);
+    expect((await done).status).toBe('denied');
+  });
+
+  it('does not ask on a page that is not served securely: the browser would refuse without a word', async () => {
+    const { geo, calls } = fakeGeo();
+    const g = new Geolocator(geo, undefined, { secure: false });
+    expect((await g.locate()).status).toBe('insecure');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('tells a refusal stored in the browser settings from one given just now', async () => {
+    let { geo, calls } = fakeGeo();
+    let done = new Geolocator(geo, undefined, { secure: true, permissions: permissions('denied') }).locate();
+    calls[0].fail(refused);
+    expect((await done).status).toBe('blocked');
+
+    ({ geo, calls } = fakeGeo());
+    done = new Geolocator(geo, undefined, { secure: true, permissions: permissions('prompt') }).locate();
+    calls[0].fail(refused);
+    expect((await done).status).toBe('denied');
+  });
+
+  it('does without the Permissions API when it is missing or throws', async () => {
+    for (const p of [null, permissions(new TypeError('not supported'))]) {
+      const { geo, calls } = fakeGeo();
+      const done = new Geolocator(geo, undefined, { secure: true, permissions: p }).locate();
+      calls[0].fail(refused);
+      expect((await done).status).toBe('denied');
+    }
   });
 
   it('is unavailable without the browser API', async () => {
