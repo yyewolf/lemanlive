@@ -730,9 +730,13 @@ describe('selection band at the models level', () => {
     const sel = Array.from((layer('car-railcar-head')!.props.data as { attributes: { getColor: { value: Uint8Array } } }).attributes.getColor.value.slice(0, 4));
     expect(sel).toEqual(plain);
     expect(sel).toEqual([235, 0, 0, 255]);
-    const first = (layer('outline')!.props as { data: unknown }).data;
+    type Data = { attributes: { getPath: { value: Float64Array } }; startIndices: Uint32Array };
+    const first = (layer('outline')!.props as { data: Data }).data;
     vehicles.update([t], 17, 'ic');
-    expect((layer('outline')!.props as { data: unknown }).data).toBe(first); // same data object, same array
+    const again = (layer('outline')!.props as { data: Data }).data;
+    expect(again).not.toBe(first); // deck re-reads the points of a new data object
+    expect(again.attributes.getPath.value).toBe(first.attributes.getPath.value); // from the same array
+    expect(again.startIndices).toBe(first.startIndices);
     vehicles.update([t], 14, 'ic'); // back to a ring
     expect(layer('outline')).toBeUndefined();
     expect(layer('selected')).toBeTruthy();

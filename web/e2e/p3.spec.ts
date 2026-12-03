@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { repo, startFixtureServer, STYLE } from './fixture';
@@ -26,7 +27,7 @@ async function pixels(page: Page) {
   }, png);
 }
 
-type Spec = { id: string; mode: string; category: string; line: string; dy: number; mid?: number };
+type Spec = { id: string; mode: string; category: string; line: string; dy: number; mid?: number; operator?: string };
 
 /** Opens the app, waits for the fixture, and injects the given vehicles heading east on straight 600 m paths south of the fixture's vehicle. */
 async function stage(page: Page, specs: Spec[], iso: string) {
@@ -43,7 +44,7 @@ async function stage(page: Page, specs: Spec[], iso: string) {
       const l = (window as any).__lemanlive;
       for (const s of specs) {
         const y = c.lat + s.dy / 111195.0802;
-        l.inject({ id: s.id, mode: s.mode, category: s.category, line: s.line, operator: 'SBB', path: [[c.lon, y], [c.lon + 600 / kx, y]], mid: s.mid ?? 300 });
+        l.inject({ id: s.id, mode: s.mode, category: s.category, line: s.line, operator: s.operator ?? 'SBB', path: [[c.lon, y], [c.lon + 600 / kx, y]], mid: s.mid ?? 300 });
       }
       l.setTime(iso);
       l.freeze(true);
@@ -180,3 +181,172 @@ for (const [iso, when] of [
     await shot(page, `p3-e2e-roofs-${iso.includes('T23') ? 'night' : 'day'}.png`);
   });
 }
+
+// Screenshots for a look at the result (into cache/screenshots/real2) and the measured on-screen sizes of the same bodies.
+test.describe('screenshots', () => {
+  test.use({ deviceScaleFactor: 2 });
+  const day = '2026-12-02T11:30:00+01:00';
+  const night = '2026-12-02T23:00:00+01:00';
+  const clip = async (page: Page, name: string, cx: number, cy: number, w: number, h: number) =>
+    page.screenshot({ path: path.join(repo, 'cache/screenshots/real2', name), clip: { x: Math.max(0, cx - w / 2), y: Math.max(0, cy - h / 2), width: w, height: h } });
+  const centreOf = (page: Page) => page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 2 }));
+
+  const trio: Spec[] = [
+    { id: 's-tram', mode: 'tram', category: 'T', line: '15', dy: 0 },
+    { id: 's-bus', mode: 'bus', category: 'B', line: '3', dy: 30 },
+    { id: 's-ic', mode: 'rail', category: 'IC', line: 'IC5', dy: 60 },
+  ];
+
+  test('p3: tram, bus and an 8-car train at zoom 15.8 (shapes) and 16.2 (models), flat and pitched', async ({ page }) => {
+    const { c, kx } = await stage(page, trio, day);
+    const out: string[] = [];
+    for (const [zoom, pitch, name] of [[15.8, 0, 'p3-z158-shapes.png'], [16.2, 0, 'p3-z16-models.png'], [16.2, 50, 'p3-z16-models-p50.png']] as const) {
+      await look(page, c, kx, 30, zoom, pitch);
+      const centre = await centreOf(page);
+      await clip(page, name, centre.x, centre.y, 640, 300);
+      if (pitch === 0) {
+        const level = await page.evaluate(() => (window as any).__lemanlive.level());
+        for (const s of trio) {
+          const rgb = await page.evaluate((id) => (window as any).__lemanlive.vehicles().find((v: any) => v.id === id).rgb as number[], s.id);
+          // only this vehicle's row, to keep the labels and the others out
+          const img = await pixels(page);
+          const at = await page.evaluate(([lon, lat]) => (window as any).__lemanlive.project(lon, lat) as { x: number; y: number }, [c.lon + 300 / kx, c.lat + s.dy / M] as const);
+          const m = await img.evaluate(
+            (d, [cx, cy, r0, g0, b0, scale]) => {
+              let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+              for (let y = Math.round((cy - 14) * scale); y <= Math.round((cy + 14) * scale); y++)
+                for (let x = 0; x < d.width; x++) {
+                  const i = (y * d.width + x) * 4;
+                  if (Math.abs(d.data[i] - r0) < 30 && Math.abs(d.data[i + 1] - g0) < 30 && Math.abs(d.data[i + 2] - b0) < 30) {
+                    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+                  }
+                }
+              return x1 < 0 ? null : { w: (x1 - x0 + 1) / scale, h: (y1 - y0 + 1) / scale };
+            },
+            [at.x, at.y, rgb[0], rgb[1], rgb[2], await page.evaluate(() => devicePixelRatio)] as const,
+          );
+          out.push(`${level} z${zoom} ${s.id}: ${m ? `${m.w.toFixed(1)} x ${m.h.toFixed(1)} px` : 'not found'}`);
+        }
+      }
+    }
+    writeFileSync(path.join(repo, 'cache/screenshots/real2/p3-sizes.txt'), out.join('\n') + '\n');
+  });
+
+  test('p3: the selected train and bus at zoom 17, flat and pitched', async ({ page }) => {
+    const { c, kx } = await stage(
+      page,
+      [
+        { id: 'k-ic', mode: 'rail', category: 'IC', line: 'IC5', dy: 0 },
+        { id: 'k-bus', mode: 'bus', category: 'B', line: '3', dy: 40 },
+        { id: 'k-tram', mode: 'tram', category: 'T', line: '15', dy: -40 },
+      ],
+      day,
+    );
+    for (const [id, pitch, dy, name] of [
+      ['k-ic', 0, 0, 'p3-selected-train-z17.png'],
+      ['k-ic', 50, 0, 'p3-selected-train-z17-p50.png'],
+      ['k-bus', 0, 40, 'p3-selected-bus-z17.png'],
+    ] as const) {
+      await look(page, c, kx, dy, 17, pitch);
+      await page.evaluate((i) => (window as any).__lemanlive.markSelected(i), id);
+      await settled(page);
+      const centre = await centreOf(page);
+      await clip(page, name, centre.x, centre.y, id === 'k-bus' ? 400 : 640, 300);
+    }
+  });
+
+  test('p3: a selected train running up the screen, and one turned by the map bearing', async ({ page }) => {
+  const { c, kx } = await stage(page, [], day);
+  await page.evaluate(
+    ([c, kx]) => {
+      const l = (window as any).__lemanlive;
+      l.inject({ id: 'n-ic', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: [[c.lon, c.lat], [c.lon, c.lat + 600 / 111195.0802]], mid: 300 });
+      l.inject({ id: 'n-bus', mode: 'bus', category: 'B', line: '3', operator: 'TPG', path: [[c.lon + 40 / kx, c.lat], [c.lon + 40 / kx, c.lat + 600 / 111195.0802]], mid: 300 });
+      l.setTime('2026-12-02T11:30:00+01:00');
+    },
+    [c, kx] as const,
+  );
+  for (const [id, bearing, name] of [['n-ic', 0, 'p3-selected-north-z17.png'], ['n-bus', 0, 'p3-selected-north-bus-z17.png'], ['n-ic', 35, 'p3-selected-turned-z17.png']] as const) {
+    await page.evaluate(([c, bearing]) => (window as any).__lemanlive.camera({ lon: c.lon + 20 / 111195.0802 / 0.69, lat: c.lat + 300 / 111195.0802, zoom: 17, pitch: 0, bearing }), [c, bearing] as const);
+    await page.evaluate((i) => (window as any).__lemanlive.markSelected(i), id);
+    await settled(page);
+    const centre = await centreOf(page);
+    await clip(page, name, centre.x, centre.y, 500, 700);
+  }
+});
+
+test('p3: roofs at night, and the metro beside every other mode, day and night', async ({ page }) => {
+    const rows: Spec[] = [
+      { id: 'm-ic', mode: 'rail', category: 'IC', line: 'IC5', dy: 0 },
+      { id: 'm-lex', mode: 'rail', category: 'R', line: 'RL4', dy: 22 },
+      { id: 'm-ter', mode: 'rail', category: 'TER', line: 'C13', dy: 44, operator: 'SNCF' },
+      { id: 'm-tram', mode: 'tram', category: 'T', line: '15', dy: 66 },
+      { id: 'm-metro', mode: 'metro', category: 'M', line: 'm2', dy: 88 },
+      { id: 'm-bus', mode: 'bus', category: 'B', line: '3', dy: 110 },
+      { id: 'm-boat', mode: 'boat', category: '', line: 'M1', dy: 132 },
+      { id: 'm-funi', mode: 'funicular', category: 'F', line: 'F1', dy: 154 },
+    ];
+    const { c, kx } = await stage(page, rows, night);
+    await look(page, c, kx, 77, 17.2);
+    const centre = await centreOf(page);
+    await clip(page, 'p3-night-roofs.png', centre.x, centre.y, 700, 520);
+    await clip(page, 'p3-metro-night.png', centre.x, centre.y, 700, 520);
+    await page.evaluate((iso) => (window as any).__lemanlive.setTime(iso), day);
+    await settled(page);
+    await clip(page, 'p3-metro.png', centre.x, centre.y, 700, 520);
+    // the glyphs are 28 px long and their labels 18 px high: spread the rows to 3.5 times as far apart
+    await page.evaluate(
+      ([c, kx, rows]) => {
+        const l = (window as any).__lemanlive;
+        for (const s of rows) {
+          const y = c.lat + (s.dy * 3.5) / 111195.0802;
+          l.inject({ id: s.id, mode: s.mode, category: s.category, line: s.line, operator: s.operator ?? 'SBB', path: [[c.lon, y], [c.lon + 600 / kx, y]], mid: 300 });
+        }
+      },
+      [c, kx, rows] as const,
+    );
+    await look(page, c, kx, 77 * 3.5, 15.8); // shapes
+    await clip(page, 'p3-metro-shapes.png', centre.x, centre.y, 500, 640);
+  });
+});
+
+test('a moving selected train keeps its band: ink on both sides all along the body, frame after frame', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+  const c = await page.evaluate(() => {
+    const v = (window as any).__lemanlive.vehicles()[0];
+    return { lon: v.lon, lat: v.lat - 0.01 };
+  });
+  const kx = M * Math.cos((c.lat * Math.PI) / 180);
+  for (const pitch of [0, 50]) {
+    await page.evaluate(
+      ([c, kx, pitch]) => {
+        const l = (window as any).__lemanlive;
+        l.inject({ id: 'mv', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: [[c.lon, c.lat], [c.lon + 3000 / kx, c.lat]], mid: 300, speed: 40 });
+        l.setTime('2026-12-02T11:30:00+01:00');
+        l.markSelected('mv');
+        l.camera({ lon: c.lon + 330 / kx, lat: c.lat, zoom: 17, pitch });
+      },
+      [c, kx, pitch] as const,
+    );
+    // let it run, stop its clock, and look: the band must be where the cars are, not where they were
+    for (let k = 0; k < 3; k++) {
+      await page.waitForTimeout(700);
+      await page.evaluate(() => (window as any).__lemanlive.freeze(true));
+      const mid = await page.evaluate(() => (window as any).__lemanlive.drawnPoint('mv') as { lon: number; lat: number });
+      await page.evaluate(([m, pitch]) => (window as any).__lemanlive.camera({ lon: m.lon, lat: m.lat, zoom: 17, pitch }), [mid, pitch] as const);
+      await settled(page);
+      const band = await page.evaluate(() => (window as any).__lemanlive.outline() as { points: number[][] });
+      const body = await page.evaluate((ps) => ps.map((p) => (window as any).__lemanlive.project(p[0], p[1]) as { x: number; y: number }), band.points.slice(2, 8));
+      let withInk = 0;
+      for (const p of body) {
+        const col = await column(page, p.x, p.y, red);
+        if (col.inkAbove >= 1 && col.inkBelow >= 1) withInk++;
+      }
+      expect(withInk, `pitch ${pitch}, step ${k}`).toBeGreaterThanOrEqual(5);
+      await page.evaluate(() => (window as any).__lemanlive.freeze(false));
+    }
+    await page.evaluate(() => (window as any).__lemanlive.markSelected(null));
+  }
+});

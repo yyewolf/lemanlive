@@ -553,6 +553,7 @@ export class Vehicles {
   // the selected vehicle's band at the models level: one path, its points in a reused array (see Outline)
   private outline = new Outline();
   private outlineFor: Vehicle | undefined;
+  private outlineStarts = new Uint32Array(2); // [0, point count]
   private outlineData: { length: number; startIndices: Uint32Array; attributes: { getPath: { value: Float64Array; size: number } } } | undefined;
   private outlineColor: [number, number, number, number] = [0, 0, 0, 255];
   // created once; setSun changes their fields in place (DirectionalLight keeps its direction as a plain field and the
@@ -848,14 +849,13 @@ export class Vehicles {
     const v = this.outlineFor;
     if (!v) return [];
     const o = this.outline;
-    const d = this.outlineData;
-    if (!d || d.startIndices[1] !== o.count || d.attributes.getPath.value !== o.points) {
-      this.outlineData = {
-        length: 1,
-        startIndices: Uint32Array.of(0, o.count),
-        attributes: { getPath: { value: o.points, size: 2 } },
-      };
-    }
+    // a new data object each frame (deck re-reads the points of a changed `data`); the array behind it is the reused one
+    this.outlineData = {
+      length: 1,
+      startIndices: this.outlineStarts,
+      attributes: { getPath: { value: o.points, size: 2 } },
+    };
+    this.outlineStarts[1] = o.count;
     this.outlineColor[3] = Math.round(v.alpha * 255);
     const width = outlineWidthMetres(kindFor(v.mode), zoom, this.mpp, o.far);
     return [
