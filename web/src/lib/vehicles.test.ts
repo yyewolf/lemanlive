@@ -6,7 +6,7 @@ import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
-import { CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
+import { bodyHalfWidthPx, CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
@@ -371,6 +371,27 @@ describe('fillCandidates at the models level', () => {
     const out: Cand[] = [];
     expect(fillCandidates([{ ...ic('x', 0), alpha: 0.04 }], project, out, true)).toBe(0);
     expect(fillCandidates([{ ...ic('x', 0), alpha: 0.05 }], project, out, true)).toBe(9);
+  });
+});
+
+describe('the drawn body width', () => {
+  it('half the drawn width in pixels: at least 3 px up to zoom 16.8, then the real width', () => {
+    // railcar 2.9 m: at zoom 16 boosted to 6 px (the 2x cap is not reached), at 18 true scale
+    expect(bodyHalfWidthPx('rail', 16, 46.4)).toBeCloseTo(3.0, 6); // 2.9 x 1.7041 / 0.82363 / 2
+    expect(bodyHalfWidthPx('rail', 16.4, 46.4)).toBeCloseTo(3.0, 6);
+    expect(bodyHalfWidthPx('rail', 18, 46.4)).toBeCloseTo(2.9 / 2 / 0.20590808, 4); // 7.04 px
+    expect(bodyHalfWidthPx('tram', 16, 46.4)).toBeCloseTo((2.4 * 2) / 0.82363232 / 2, 4); // capped at 2x: 2.91 px
+    expect(bodyHalfWidthPx('boat', 18, 46.4)).toBeCloseTo(9 / 2 / 0.20590808, 4);
+  });
+
+  it('candidates at the models level carry that reach, and none otherwise', () => {
+    const project = (lon: number, lat: number) => ({ x: lon, y: lat });
+    const out: { id: string; reach?: number }[] = [];
+    const reach = (mode: string) => (mode === 'boat' ? 45 : 3);
+    fillCandidates([{ id: 'b', lon: 1, lat: 2, mode: 'boat', alpha: 1 }], project, out as never, true, reach);
+    expect(out[0].reach).toBe(45);
+    fillCandidates([{ id: 'b', lon: 1, lat: 2, mode: 'boat', alpha: 1 }], project, out as never, false);
+    expect(out[0].reach).toBeUndefined();
   });
 });
 

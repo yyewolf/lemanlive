@@ -413,11 +413,11 @@ test('dots below zoom 12, oriented shapes above, with hysteresis', async ({ page
   expect(await at(12.2, 'z12.2')).toBe('shapes');
   expect(await at(11.9, 'z11.9-shapes')).toBe('shapes'); // within the hysteresis band
   expect(await at(13, 'z13')).toBe('shapes');
-  expect(await at(15.7, 'z15.7')).toBe('models');
+  expect(await at(16.3, 'z16.3')).toBe('models');
   expect(await at(11.5, 'z11.5')).toBe('dots');
 });
 
-test('3D models from zoom 15.5: the fixture train and a synthetic train on a curve', async ({ page }) => {
+test('3D models from zoom 16: the fixture train and a synthetic train on a curve', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 750 });
   await page.goto(`${baseURL}/?debug=1`);
   await expect
@@ -437,7 +437,7 @@ test('3D models from zoom 15.5: the fixture train and a synthetic train on a cur
     await shot(name);
     return page.evaluate(() => (window as any).__lemanlive.level() as string);
   };
-  expect(await at(15.7, 0, 'fixture-z15.7')).toBe('models');
+  expect(await at(16.3, 0, 'fixture-z16.3')).toBe('models');
   expect(await at(17, 50, 'fixture-z17-pitched')).toBe('models');
 
   // a long-distance train and a tram on a quarter circle of 180 m, heading north then east
@@ -716,8 +716,8 @@ test('3D scene holds 20 fps in software WebGL', async ({ page }) => {
   await page.evaluate(() => {
     const l = (window as any).__lemanlive;
     const v = l.vehicles()[0];
-    l.camera({ lon: v.lon, lat: v.lat, zoom: 16 }); // models start at 15.5 (15.65 coming from shapes)
-    l.setZoom(16);
+    l.camera({ lon: v.lon, lat: v.lat, zoom: 16.3 }); // models start at 16 (16.15 coming from shapes)
+    l.setZoom(16.3);
   });
   await settled(page);
   expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
@@ -758,10 +758,10 @@ test('no vehicle jumps across zoom levels', async ({ page }) => {
       return { level: l.level() as string, pts: list.map((id) => l.drawnPoint(id) as { lon: number; lat: number }) };
     }, ids);
   };
-  // each threshold up and down; the hysteresis band 11.85..12.15 and 15.35..15.65 keeps the level it had
+  // each threshold up and down; the hysteresis band 11.85..12.15 and 15.85..16.15 keeps the level it had
   const steps: [number, string][] = [
     [11.5, 'dots'], [11.9, 'dots'], [12.2, 'shapes'], [11.9, 'shapes'], [11.8, 'dots'], [12.2, 'shapes'],
-    [15.4, 'shapes'], [15.7, 'models'], [15.4, 'models'], [15.3, 'shapes'], [15.7, 'models'], [12.2, 'shapes'],
+    [15.9, 'shapes'], [16.3, 'models'], [15.9, 'models'], [15.8, 'shapes'], [16.3, 'models'], [12.2, 'shapes'],
   ];
   let base: { lon: number; lat: number }[] | undefined;
   for (const [z, level] of steps) {
@@ -798,8 +798,8 @@ test('the level switch never drops or doubles a vehicle', async ({ page }) => {
     const l = (window as any).__lemanlive;
     const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const zs: number[] = [];
-    for (let z = 11; z <= 16; z += 0.05) zs.push(z);
-    for (let z = 16; z >= 11; z -= 0.05) zs.push(z);
+    for (let z = 11; z <= 17; z += 0.05) zs.push(z);
+    for (let z = 17; z >= 11; z -= 0.05) zs.push(z);
     const out: { z: number; level: string; dots: number; shapes: number; models: number; vehicles: number; cars: number }[] = [];
     for (const z of zs) {
       l.setZoom(z);
@@ -909,8 +909,8 @@ test('a trip restored on load does not take focus; a click does', async ({ page 
   await expect(panel.getByRole('heading')).toBeFocused();
 });
 
-// Measurement only (E2E_PERF=1): 300 moving 3D vehicles at zoom 15.7 (models from 15.5); prints layer count, fps and JS heap growth.
-test('perf: 300 moving models at zoom 15.7', async ({ page }) => {
+// Measurement only (E2E_PERF=1): 300 moving 3D vehicles at zoom 16.3 (models from 16); prints layer count, fps and JS heap growth.
+test('perf: 300 moving models at zoom 16.3', async ({ page }) => {
   test.skip(!process.env.E2E_PERF, 'measurement run only');
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1100, height: 750 });
@@ -942,7 +942,7 @@ test('perf: 300 moving models at zoom 15.7', async ({ page }) => {
         mid: 150, speed: 12,
       });
     }
-    l.camera({ ...c, zoom: 15.7 });
+    l.camera({ ...c, zoom: 16.3 });
   });
   await page.waitForTimeout(4000); // warm up: shaders, buffers, tiles (time is the thing measured here)
   // heap sampled every 50 ms for 10 s: the net change, and the sum of the rises (roughly what was allocated between collections)
@@ -968,7 +968,7 @@ test('perf: 300 moving models at zoom 15.7', async ({ page }) => {
 });
 
 // Screenshots for review only (E2E_SHOTS=1; E2E_SHOT_PREFIX names them, default "final-").
-test('screenshots: trains day and night, mixed liveries, parallel tracks at 15.8 and 15.2, shapes at 13', async ({ page }) => {
+test('screenshots: trains day and night, mixed liveries, parallel tracks at 16.2 and 15.8, shapes at 13', async ({ page }) => {
   test.skip(!process.env.E2E_SHOTS, 'screenshot run only');
   const prefix = process.env.E2E_SHOT_PREFIX ?? 'final-';
   const shot = async (name: string) => {
@@ -1008,7 +1008,7 @@ test('screenshots: trains day and night, mixed liveries, parallel tracks at 15.8
   await page.evaluate(() => (window as any).__lemanlive.setTime('2026-12-02T18:30:00+01:00'));
   await shot('train-night');
 
-  // two long-distance trains on parallel tracks 5 m apart, at zoom 15.8 (models) and 15.2 (shapes), pitched, daytime
+  // two long-distance trains on parallel tracks 5 m apart, at zoom 16.2 (models) and 15.8 (shapes), pitched, daytime
   const p0 = { lon: c.lon + 0.01, lat: c.lat - 0.01 };
   await page.evaluate(([p, kx, mDeg]) => {
     const l = (window as any).__lemanlive;
@@ -1016,10 +1016,10 @@ test('screenshots: trains day and night, mixed liveries, parallel tracks at 15.8
     l.inject({ id: 'f-par-a', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: track(0), mid: 250 });
     l.inject({ id: 'f-par-b', mode: 'rail', category: 'RE', line: 'RE33', operator: 'SBB', path: track(5), mid: 350 });
     l.setTime('2026-12-02T11:30:00+01:00');
-    l.camera({ lon: p.lon + 300 / kx, lat: p.lat, zoom: 15.8, pitch: 45, bearing: 20 });
+    l.camera({ lon: p.lon + 300 / kx, lat: p.lat, zoom: 16.2, pitch: 45, bearing: 20 });
   }, [p0, kx, mDeg] as const);
   await shot('z16-parallel');
-  await page.evaluate(() => (window as any).__lemanlive.setZoom(15.2));
+  await page.evaluate(() => (window as any).__lemanlive.setZoom(15.8));
   await shot('z155-shapes');
 
   // shapes at zoom 13: a dense, slightly noisy curve with a few vehicles on it

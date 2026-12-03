@@ -7,7 +7,7 @@ import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
 import { chordBearing, type PathGeom, type Pose } from './path';
 import { carDistances, carLengthOn, carScale } from './chain';
-import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
+import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, widthOf, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
 import { lighten, radiusFor } from './palette';
 import { levelFor, type Level } from './zoom';
 import { Declutter } from './declutter';
@@ -404,6 +404,12 @@ export class Labels {
   }
 }
 
+/** Half the drawn body width of a mode's vehicle in screen pixels at the models level (real width times the boost). */
+export function bodyHalfWidthPx(mode: Mode, zoom: number, lat: number): number {
+  const kind = kindFor(mode);
+  return (widthOf(kind) * widthBoost(kind, zoom)) / metresPerPixel(zoom, lat) / 2;
+}
+
 type PickVehicle = Pick<Vehicle, 'id' | 'lon' | 'lat' | 'mode' | 'alpha'> &
   Partial<Pick<Vehicle, 'dims' | 'geom' | 'drawDist' | 'legLo' | 'legHi'>>;
 
@@ -422,15 +428,17 @@ function pointAlong(geom: PathGeom, dist: number, project: (lon: number, lat: nu
  * body is the polyline from the front end (half a car ahead of the first car centre) through every car centre to the
  * rear end (half a car behind the last), one segment candidate per stretch, so a click anywhere on the train, between
  * its cars too, is at the distance to the body's centreline. `pickNearest` counts a vehicle once however many of its
- * stretches are near.
+ * stretches are near. `reachOf` (models level) gives a mode's half drawn width in pixels, stored as the candidate's `reach`.
  */
 export function fillCandidates(
   vs: PickVehicle[],
   project: (lon: number, lat: number) => { x: number; y: number },
   out: Candidate[],
   cars = false,
+  reachOf?: (mode: Mode) => number,
 ): number {
   let n = 0;
+  let reach: number | undefined;
   const put = (id: string, rank: number, x: number, y: number, x2?: number, y2?: number) => {
     const c = out[n];
     if (c) {
@@ -440,14 +448,16 @@ export function fillCandidates(
       c.x2 = x2;
       c.y2 = y2;
       c.rank = rank;
+      c.reach = reach;
     } else {
-      out[n] = { id, x, y, x2, y2, rank };
+      out[n] = { id, x, y, x2, y2, rank, reach };
     }
     n++;
   };
   for (const v of vs) {
     if (v.alpha < 0.05) continue;
     const rank = MODE_RANK[v.mode];
+    reach = cars && reachOf ? reachOf(v.mode) : undefined;
     if (cars && v.dims && v.geom && v.dims.cars > 1) {
       if (carDist.d.length < v.dims.cars) carDist.d = new Float64Array(v.dims.cars);
       const k = carDistances(v.drawDist ?? 0, v.geom.length, v.dims, carDist.d);
@@ -524,6 +534,8 @@ export class Vehicles {
   private lists: [Vehicle[], Vehicle[]] = [[], []];
   private current: Vehicle[] = this.lists[0];
   private mpp = 1; // metres per pixel at the map centre, shapes level
+  private zoom = 0; // the last update's zoom and the map centre's latitude, for the body widths
+  private mpLat = 46.4;
   private labels = new Labels();
   private declutter = new Declutter();
   private projector = new ScreenProjector();
@@ -600,6 +612,8 @@ export class Vehicles {
 
   update(vs: Vehicle[], zoom: number, selected: string | null): void {
     this.lvl = levelFor(zoom, this.seen ? this.lvl : null);
+    this.zoom = zoom;
+    this.mpLat = this.map.getCenter().lat;
     this.seen = true;
     const frame = ++this.frame;
     const list = this.lists[frame & 1];
@@ -866,12 +880,14 @@ export class Vehicles {
 
   /** Screen points of the vehicles drawn last, for picking. Returns how many were written to `out`. */
   candidates(map: MapLibreMap, out: Candidate[]): number {
-    return fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out, this.lvl === 'models');
+    return fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out, this.lvl === 'models', this.reachOf);
   }
 
   destroy(map: MapLibreMap): void {
     map.removeControl(this.overlay);
   }
+
+  private reachOf = (mode: Mode) => bodyHalfWidthPx(mode, this.zoom, this.mpLat);
 
   private ringRadius = (v: Vehicle) => ringRadiusPx(this.lvl, v.mode);
 

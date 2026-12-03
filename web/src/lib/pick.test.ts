@@ -115,4 +115,12 @@ describe('segment candidates (the body of a train)', () => {
     expect(pickNearest(c, 50, 0, 16, tap)).toBe('b');
     expect(pickNearest(c, 50, 0, 16, { id: 'b', x: 50, y: 0 })).toBe('a');
   });
+
+  it('a wide body is hit anywhere within half its drawn width, whatever the base radius', () => {
+    const wide = [{ id: 'boat', x: 100, y: 130, rank: 1, reach: 40 }];
+    expect(pickNearest(wide, 100, 100, 16)).toBe('boat'); // 30 px from the centreline, reach 40
+    expect(pickNearest(wide, 100, 89.9, 16)).toBeNull(); // 40.1 px
+    expect(pickNearest(wide, 100, 90, 16)).toBe('boat'); // 40 px
+    expect(pickNearest([{ id: 'a', x: 100, y: 130, rank: 0, reach: 3 }], 100, 100, 16)).toBeNull(); // a thin body keeps the base radius
+  });
 });
