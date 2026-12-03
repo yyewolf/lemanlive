@@ -12,6 +12,12 @@ make build    # frontend build, then bin/lemanlive
 
 The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2.2 GB of RAM during a rebuild with the track graph (measured peak resident size of the whole server); set `GOMEMLIMIT` on smaller hosts. `/healthz` returns 200 once that start-up load is done.
 
+## Install
+
+LemanLive is a PWA: "Install" or "Add to Home Screen" in a browser puts it on a phone or desktop. A service worker keeps the app shell, the map style and the tiles already viewed (bounded: about 3000 tiles), so with no network the app still opens, to the map you saw, with the status "Reconnecting…" and the vehicles faded out after 60 s. Nothing live works offline: trips, delays and the stream always come from the server and are never cached, and tiles not seen before stay blank. The worker is only built into production builds. After a new deploy the next visit loads the new shell.
+
+The icons in `web/public/` are rendered from `web/public/icon.svg`; after editing it, run `pnpm -C web icons` and commit the PNGs.
+
 ## Development
 
 Frontend checks run from `web/`: `pnpm -C web test` (unit), `pnpm -C web check` (types), `pnpm -C web e2e` (Playwright, offline, against a fixture feed). A plain `e2e` run writes nothing outside Playwright's own output directory. Two environment variables switch on extra runs:
