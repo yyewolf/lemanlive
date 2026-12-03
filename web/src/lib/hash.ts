@@ -1,6 +1,7 @@
-/** The shareable part of the app's state, kept in the URL hash: `#map=zoom/lat/lon/bearing/pitch&trip=<id>&follow=1`. */
+/** The shareable part of the app's state, kept in the URL hash: `#map=zoom/lat/lon/bearing/pitch&trip=<id>&follow=1`, or
+ *  `&stop=<id>` in place of the trip: one or the other is selected, never both (a hash with both keeps the trip). */
 export type View = { zoom: number; lat: number; lon: number; bearing: number; pitch: number };
-export type Scene = { view: View | null; trip: string | null; follow: boolean };
+export type Scene = { view: View | null; trip: string | null; stop: string | null; follow: boolean };
 
 // The map's limits (map.ts builds the map with these, so the parser cannot drift from it) and Web Mercator latitude.
 export const MAX_ZOOM = 22;
@@ -8,7 +9,7 @@ export const MAX_PITCH = 60;
 const MAX_LAT = 85;
 const MAX_LON = 180;
 const MAX_BEARING = 360;
-const MAX_TRIP_LENGTH = 300;
+const MAX_ID_LENGTH = 300;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
@@ -35,6 +36,8 @@ export function formatHash(s: Scene): string {
   if (s.trip !== null) {
     parts.push(`trip=${encodeURIComponent(s.trip)}`);
     if (s.follow) parts.push('follow=1');
+  } else if (s.stop !== null) {
+    parts.push(`stop=${encodeURIComponent(s.stop)}`);
   }
   return parts.length ? `#${parts.join('&')}` : '';
 }
@@ -48,11 +51,12 @@ function parseView(v: string): View | null {
   return { zoom, lat, lon, bearing, pitch };
 }
 
-function parseTrip(v: string): string | null {
+/** A trip or stop id. */
+function parseId(v: string): string | null {
   try {
     const id = decodeURIComponent(v);
-    // "." and ".." would change the path of /api/trips/<id>
-    if (id === '' || id === '.' || id === '..' || id.length > MAX_TRIP_LENGTH || /[\u0000-\u001f\u007f]/.test(id)) return null;
+    // "." and ".." would change the path of /api/trips/<id> or /api/stops/<id>
+    if (id === '' || id === '.' || id === '..' || id.length > MAX_ID_LENGTH || /[\u0000-\u001f\u007f]/.test(id)) return null;
     return id;
   } catch {
     return null; // malformed percent-escape
@@ -69,6 +73,7 @@ export function parseHash(hash: string): Scene {
     if (!seen.has(key)) seen.set(key, part.slice(eq + 1));
   }
   const view = parseView(seen.get('map') ?? '');
-  const trip = parseTrip(seen.get('trip') ?? '');
-  return { view, trip, follow: trip !== null && seen.get('follow') === '1' };
+  const trip = parseId(seen.get('trip') ?? '');
+  const stop = trip === null ? parseId(seen.get('stop') ?? '') : null;
+  return { view, trip, stop, follow: trip !== null && seen.get('follow') === '1' };
 }

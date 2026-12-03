@@ -2,28 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { formatHash, parseHash, type Scene } from './hash';
 
 const view = { zoom: 14.5, lat: 46.2101, lon: 6.1426, bearing: -15, pitch: 50 };
-const none: Scene = { view: null, trip: null, follow: false };
+const none: Scene = { view: null, trip: null, stop: null, follow: false };
 
 describe('hash', () => {
   it('round-trips a scene', () => {
-    const s = { view, trip: 'ch:20261202:.ojp-91-71A.1.TA.236.j26', follow: true };
+    const s = { view, trip: 'ch:20261202:.ojp-91-71A.1.TA.236.j26', stop: null, follow: true };
     expect(formatHash(s)).toBe('#map=14.50/46.2101/6.1426/-15/50&trip=ch%3A20261202%3A.ojp-91-71A.1.TA.236.j26&follow=1');
     expect(parseHash(formatHash(s))).toEqual(s);
   });
 
   it('formats rounding and omits what is absent', () => {
-    expect(formatHash({ view: { zoom: 11.504, lat: 46.21014, lon: 6.14266, bearing: -14.6, pitch: 49.5 }, trip: null, follow: false })).toBe(
+    expect(formatHash({ view: { zoom: 11.504, lat: 46.21014, lon: 6.14266, bearing: -14.6, pitch: 49.5 }, trip: null, stop: null, follow: false })).toBe(
       '#map=11.50/46.2101/6.1427/-15/50',
     );
-    expect(formatHash({ view: { ...view, bearing: -0.2, lat: -0.00001 }, trip: null, follow: false })).toBe('#map=14.50/0.0000/6.1426/0/50');
-    expect(formatHash({ view: null, trip: 'a', follow: false })).toBe('#trip=a');
+    expect(formatHash({ view: { ...view, bearing: -0.2, lat: -0.00001 }, trip: null, stop: null, follow: false })).toBe('#map=14.50/0.0000/6.1426/0/50');
+    expect(formatHash({ view: null, trip: 'a', stop: null, follow: false })).toBe('#trip=a');
     expect(formatHash(none)).toBe('');
-    expect(formatHash({ view: null, trip: null, follow: true })).toBe('');
+    expect(formatHash({ view: null, trip: null, stop: null, follow: true })).toBe('');
   });
 
   it('encodes ids with colons, slashes, spaces and ampersands, and decodes them back', () => {
     const trip = 'ch:2026/12 02:a&b=c#d?e%f';
-    const h = formatHash({ view: null, trip, follow: false });
+    const h = formatHash({ view: null, trip, stop: null, follow: false });
     expect(h).toBe('#trip=ch%3A2026%2F12%2002%3Aa%26b%3Dc%23d%3Fe%25f');
     expect(parseHash(h).trip).toBe(trip);
   });
@@ -32,6 +32,7 @@ describe('hash', () => {
     expect(parseHash('trip=x&map=13/46.2/6.15/0/0&foo=bar')).toEqual({
       view: { zoom: 13, lat: 46.2, lon: 6.15, bearing: 0, pitch: 0 },
       trip: 'x',
+      stop: null,
       follow: false,
     });
   });
@@ -70,8 +71,8 @@ describe('hash', () => {
   });
 
   it('keeps a good trip when the view is bad, and the reverse', () => {
-    expect(parseHash('#map=x&trip=a%3Ab')).toEqual({ view: null, trip: 'a:b', follow: false });
-    expect(parseHash('#map=13/46/6/0/0&trip=%E0%A4%A')).toEqual({ view: { zoom: 13, lat: 46, lon: 6, bearing: 0, pitch: 0 }, trip: null, follow: false });
+    expect(parseHash('#map=x&trip=a%3Ab')).toEqual({ view: null, trip: 'a:b', stop: null, follow: false });
+    expect(parseHash('#map=13/46/6/0/0&trip=%E0%A4%A')).toEqual({ view: { zoom: 13, lat: 46, lon: 6, bearing: 0, pitch: 0 }, trip: null, stop: null, follow: false });
   });
 
   it('rejects a trip that is empty, malformed, too long or has control characters', () => {
@@ -94,6 +95,28 @@ describe('hash', () => {
     expect(parseHash('#trip=a&follow=0').follow).toBe(false);
   });
 
+  it('carries the selected stop like a trip', () => {
+    const s = { view, trip: null, stop: '8501008', follow: false };
+    expect(formatHash(s)).toBe('#map=14.50/46.2101/6.1426/-15/50&stop=8501008');
+    expect(parseHash(formatHash(s))).toEqual(s);
+    const odd = 'Parentch:1:sloid:87057/a b';
+    expect(parseHash(formatHash({ view: null, trip: null, stop: odd, follow: false })).stop).toBe(odd);
+  });
+
+  it('a stop never follows, and is checked like a trip', () => {
+    expect(formatHash({ view: null, trip: null, stop: 'a', follow: true })).toBe('#stop=a');
+    expect(parseHash('#stop=a&follow=1')).toEqual({ view: null, trip: null, stop: 'a', follow: false });
+    expect(parseHash('#stop=').stop).toBeNull();
+    expect(parseHash('#stop=..').stop).toBeNull();
+    expect(parseHash('#stop=a%00').stop).toBeNull();
+    expect(parseHash('#stop=' + 'a'.repeat(301)).stop).toBeNull();
+  });
+
+  it('a trip and a stop cannot both be selected: the trip wins', () => {
+    expect(formatHash({ view: null, trip: 't', stop: 's', follow: false })).toBe('#trip=t');
+    expect(parseHash('#stop=s&trip=t')).toEqual({ view: null, trip: 't', stop: null, follow: false });
+  });
+
   it('a repeated key keeps the first', () => {
     expect(parseHash('#trip=a&trip=b').trip).toBe('a');
   });
@@ -107,7 +130,7 @@ describe('hash', () => {
       [11.5, 46.20005, 6.19995, -14.5, 49.5],
     ];
     for (const [zoom, lat, lon, bearing, pitch] of cases) {
-      const once = formatHash({ view: { zoom, lat, lon, bearing, pitch }, trip: null, follow: false });
+      const once = formatHash({ view: { zoom, lat, lon, bearing, pitch }, trip: null, stop: null, follow: false });
       const back = parseHash(once);
       expect(back.view, once).not.toBeNull();
       expect(formatHash(back), once).toBe(once);
