@@ -1,5 +1,6 @@
 import * as maplibregl from 'maplibre-gl';
 import { journeyFeatures, type JourneyGeometry, type LatLon } from './journey';
+import { zoomToHold, type Padding } from './screen';
 import { tokenColor } from './token';
 
 const SOURCE = 'journey';
@@ -55,10 +56,11 @@ export class JourneyLayer {
   /**
    * Moves the camera so the whole journey shows, clear of `padding` pixels on each side (the open panel, the controls).
    * MapLibre fits a box as if the map were seen from straight above; on a tilted map the near and far corners then fall
-   * off the screen. So the fitted camera is tried, and zoomed out a quarter level at a time until the corners of the
-   * journey's box are inside the padding. The trying happens between two frames: nothing of it is drawn.
+   * off the screen. So the fitted camera is zoomed out a quarter level at a time until the corners of the journey's box
+   * are inside the padding. That zoom is worked out without moving the map (`zoomToHold`): the map moves once, to
+   * the camera found, so whoever listens to its moves (the trips and stops of the view, the URL) hears of one.
    */
-  fit(g: JourneyGeometry, padding: { top: number; right: number; bottom: number; left: number }, animate: boolean): void {
+  fit(g: JourneyGeometry, padding: Padding, animate: boolean): void {
     const map = this.map;
     const [w, s, e, n] = g.bounds;
     if (!Number.isFinite(w + s + e + n)) return;
@@ -77,18 +79,10 @@ export class JourneyLayer {
       [e, s],
       [e, n],
     ];
-    const inside = () =>
-      corners.every((c) => {
-        const p = map.project(c);
-        return p.x >= padding.left && p.x <= box.clientWidth - padding.right && p.y >= padding.top && p.y <= box.clientHeight - padding.bottom;
-      });
-    const from = { center: map.getCenter(), zoom: map.getZoom() };
-    let zoom = cam.zoom;
-    map.jumpTo({ center: cam.center, zoom });
-    for (let i = 0; i < 16 && zoom > 1 && !inside(); i++) map.jumpTo({ center: cam.center, zoom: (zoom -= 0.25) });
-    if (!animate) return;
-    map.jumpTo(from);
-    map.easeTo({ center: cam.center, zoom, duration: 800 });
+    const center = maplibregl.LngLat.convert(cam.center);
+    const zoom = zoomToHold(corners, center, cam.zoom, map.getBearing(), map.getPitch(), box.clientWidth, box.clientHeight, padding);
+    if (animate) map.easeTo({ center, zoom, duration: 800 });
+    else map.jumpTo({ center, zoom });
   }
 
   /** What is on the map now: the debug hook's `journey()`. */
