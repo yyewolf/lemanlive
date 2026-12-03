@@ -347,6 +347,44 @@ func TestHandlerFrontendAndGzip(t *testing.T) {
 	}
 }
 
+func TestFrontendCacheHeaders(t *testing.T) {
+	a := New(loadedStore(t), NoDelays{}, func() time.Time { return at(8, 10) })
+	a.SetFrontend(fstest.MapFS{
+		"index.html":           {Data: []byte("<html>app</html>")},
+		"sw.js":                {Data: []byte("sw")},
+		"manifest.webmanifest": {Data: []byte("{}")},
+		"icon-192.png":         {Data: []byte("png")},
+		"assets/app-abc.js":    {Data: []byte("js")},
+	})
+	srv := a.Handler()
+	const immutable = "public, max-age=31536000, immutable"
+	for _, c := range []struct{ path, cache, ctype string }{
+		{"/sw.js", "no-cache", ""},
+		{"/manifest.webmanifest", "no-cache", "application/manifest+json"},
+		{"/assets/app-abc.js", immutable, ""},
+		{"/", "no-cache", ""},
+		{"/some/route", "no-cache", ""},
+		{"/icon-192.png", "", ""},
+	} {
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, httptest.NewRequest("GET", c.path, nil))
+		if rr.Code != 200 || rr.Header().Get("Cache-Control") != c.cache {
+			t.Errorf("%s: %d Cache-Control %q, want %q", c.path, rr.Code, rr.Header().Get("Cache-Control"), c.cache)
+		}
+		if c.ctype != "" && rr.Header().Get("Content-Type") != c.ctype {
+			t.Errorf("%s: Content-Type %q, want %q", c.path, rr.Header().Get("Content-Type"), c.ctype)
+		}
+	}
+	// a stale page asking for a deleted hashed file must not get the HTML fallback
+	for _, p := range []string{"/assets/gone-123.js", "/assets/gone.css", "/assets/nested/gone.woff2"} {
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, httptest.NewRequest("GET", p, nil))
+		if rr.Code != 404 || strings.Contains(rr.Body.String(), "<html") {
+			t.Errorf("%s: %d %q", p, rr.Code, rr.Body)
+		}
+	}
+}
+
 func TestGzipSkipsEventStream(t *testing.T) {
 	h := gzipJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
