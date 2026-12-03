@@ -22,6 +22,9 @@ export function createMap(el: HTMLElement, view?: View): maplibregl.Map {
     bearing: view?.bearing ?? -15,
     maxZoom: MAX_ZOOM,
     maxPitch: MAX_PITCH,
+    // MapLibre's default turns the map like a wheel around its centre: the same drag turns it one way above the
+    // centre and the other way below, and many degrees per pixel close to it. Linear is the same anywhere.
+    dragRotate: { around: 'center', movement: 'linear' },
     attributionControl: false,
   });
   map.addControl(new maplibregl.AttributionControl({ compact: false }));

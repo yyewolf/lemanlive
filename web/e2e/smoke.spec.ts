@@ -440,6 +440,32 @@ test('rotating, tilting and zooming keep follow; the vehicle stays put', async (
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('a right-button drag turns the map the same way and as much anywhere on it', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await vehicleOnScreen(page);
+  const size = page.viewportSize()!;
+  // 60 px to the right, at a height on the map: the bearing it adds
+  const turn = async (y: number) => {
+    const before = (await camera(page)).bearing;
+    await page.mouse.move(size.width / 2 - 30, y);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(size.width / 2 + 30, y, { steps: 6 });
+    await page.waitForTimeout(300); // held still before the release: no inertia
+    await page.mouse.up({ button: 'right' });
+    await still(page);
+    const turned = async () => ((((await camera(page)).bearing - before + 180) % 360) + 360) % 360 - 180; // the bearing wraps at 180
+    await expect.poll(turned).not.toBe(0); // the URL is written a little after the map stops
+    await page.waitForTimeout(500);
+    return turned();
+  };
+  const top = await turn(60);
+  const middle = await turn(size.height / 2);
+  const bottom = await turn(size.height - 60);
+  expect(middle).toBeGreaterThan(30);
+  expect(Math.abs(top - middle)).toBeLessThan(2);
+  expect(Math.abs(bottom - middle)).toBeLessThan(2);
+});
+
 test.describe('touch', () => {
   test.use({ hasTouch: true });
   test('a double tap on a vehicle follows it and does not zoom', async ({ page }) => {
