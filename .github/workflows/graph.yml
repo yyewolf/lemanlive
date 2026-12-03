@@ -1,0 +1,68 @@
+name: Track graph
+
+# Builds graph.bin from the Geofabrik extracts every week and publishes it on a
+# rolling release named after the file format (graph-v1, graph-v2, ...), so a
+# server keeps finding a graph it can read after a format change.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays; Geofabrik refreshes the extracts daily
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: graph
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # upload to the release
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Download the OpenStreetMap extracts
+        run: |
+          mkdir -p osm
+          for f in europe/switzerland-latest.osm.pbf europe/france/rhone-alpes-latest.osm.pbf; do
+            curl -fsSL --retry 3 -o "osm/$(basename "$f")" "https://download.geofabrik.de/$f"
+            curl -fsSL --retry 3 -o "osm/$(basename "$f").md5" "https://download.geofabrik.de/$f.md5"
+          done
+          (cd osm && md5sum -c ./*.md5)
+      - name: Build the graph
+        run: go run ./cmd/railgraph -o out/graph.bin osm/switzerland-latest.osm.pbf osm/rhone-alpes-latest.osm.pbf
+      - name: Checksum
+        id: info
+        run: |
+          (cd out && sha256sum graph.bin > graph.bin.sha256)
+          echo "format=$(grep -oP 'FormatVersion uint32 = \K[0-9]+' internal/railgraph/file.go)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/graph.bin
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: graph-v${{ steps.info.outputs.format }}
+          NOTES: |
+            Track graph, file format ${{ steps.info.outputs.format }}, built ${{ steps.info.outputs.date }} from commit ${{ github.sha }}.
+            Data © OpenStreetMap contributors (ODbL), extracts from Geofabrik: Switzerland and Rhône-Alpes.
+
+            Put graph.bin at LEMANLIVE_GRAPH (/cache/graph.bin in Docker) and restart the server.
+            Verify: gh attestation verify graph.bin --repo ${{ github.repository }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Track graph (format ${TAG#graph-v})" --notes "$NOTES" --latest=false
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber out/graph.bin out/graph.bin.sha256

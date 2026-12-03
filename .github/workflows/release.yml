@@ -1,0 +1,39 @@
+name: Release
+
+# Push a tag such as v1.2.0 to release. The binaries and the image are built and
+# attested inside reusable workflows, so the provenance names those workflows as
+# the signer and a caller cannot alter the build steps (SLSA Build Level 3).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  binaries:
+    needs: ci
+    uses: ./.github/workflows/release-binaries.yml
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # sign the provenance
+      attestations: write
+
+  image:
+    needs: ci
+    uses: ./.github/workflows/release-image.yml
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # sign the image and the provenance
+      attestations: write
