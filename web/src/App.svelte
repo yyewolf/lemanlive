@@ -1,6 +1,6 @@
 <script lang="ts">
   import { mount, onMount, unmount } from 'svelte';
-  import { fetchFormation, fetchStatus, fetchStop, fetchStops, fetchTrip, fetchTrips, openStream, type StopBoard, type TripDetail } from './lib/api';
+  import { fetchFormation, fetchStatus, fetchStop, fetchStops, fetchTrip, fetchTrips, openStream, type Stop, type StopBoard, type TripDetail } from './lib/api';
   import { Formations, type Formation } from './lib/formation';
   import { Vehicles } from './lib/vehicles';
   import { StopLayers } from './lib/stoplayer';
@@ -17,6 +17,7 @@
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
   import StopPanel from './StopPanel.svelte';
+  import SearchBox from './SearchBox.svelte';
   import BasemapToggle from './BasemapToggle.svelte';
   import JourneyPanel from './JourneyPanel.svelte';
   import { Route, type RouteState } from './lib/journey-route';
@@ -50,6 +51,7 @@
   let selectRef: (id: string | null) => void = () => {};
   let selectStopRef: (id: string | null) => void = () => {};
   let openStopRef: (id: string) => void = () => {};
+  let findStopRef: (stop: Stop) => void = () => {};
   let openTripRef: (id: string) => void = () => {};
   let writeHashRef: () => void = () => {};
   // Journey planning (see lib/journey-route.ts): the open route, if any, and its controller. A "Route here" button
@@ -279,6 +281,11 @@
     openStopRef = (id) => {
       showStop = id;
       selectStop(id);
+    };
+    // from the search: the stop may be anywhere in the country, so the map goes to it, close enough to show the streets around
+    findStopRef = (s) => {
+      map.easeTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 14), duration: reduced.matches ? 0 : 800, animate: !reduced.matches });
+      selectStop(s.id);
     };
     // from a stop's departures: the trip may not be among those the view holds (it has not left yet, or runs elsewhere)
     openTripRef = (id) => {
@@ -607,6 +614,7 @@
       selectRef = () => {};
       selectStopRef = () => {};
       openStopRef = () => {};
+      findStopRef = () => {};
       openTripRef = () => {};
       writeHashRef = () => {};
       window.removeEventListener('hashchange', onHashChange);
@@ -712,6 +720,15 @@
   />
   {/key}
 {/if}
+<!-- the stop search; "Route" on a result takes the same path as the stop panel's "Route here" -->
+<SearchBox
+  onchoose={(s) => findStopRef(s)}
+  onroute={(s) => {
+    selectRef(null);
+    selectStopRef(null);
+    routeRef?.open({ id: s.id, name: s.name });
+  }}
+/>
 <StatusLine status={forcedSilence ? 'reconnecting' : status} {ready} {feeds} {lastContact} error={loadError} formations={creditFormations} />
 
 <style>

@@ -252,7 +252,7 @@ test('tapping a dot opens the trip panel', async ({ page }) => {
   // an empty click closes it as well
   await page.mouse.click(point!.x, point!.y);
   await expect(panel).toBeVisible();
-  await page.mouse.click(5, 5);
+  await page.mouse.click(5, 120); // the left edge, under the Search button
   await expect(panel).toHaveCount(0);
 });
 
