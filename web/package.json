@@ -10,6 +10,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.sw.json",
     "test": "vitest run",
     "e2e": "playwright test",
+    "icons": "node scripts/icons.mjs",
     "gen:api": "openapi-typescript http://localhost:8080/openapi.json -o src/lib/api-types.ts"
   },
   "dependencies": {
