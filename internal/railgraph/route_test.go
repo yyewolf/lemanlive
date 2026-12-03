@@ -579,3 +579,31 @@ func TestLeg_TurnVerdictIndependentOfApproach(t *testing.T) {
 		t.Fatal(pathLen(pts), want)
 	}
 }
+
+// busAndRoad is a bus-route road 0-1-2 bending 300 m north, and a plain road
+// 0-3-2 straight between its ends that runs on 1 km east to node 4.
+func busAndRoad() *Graph {
+	return mkGraph([]geo.Point{m(0, 0), m(500, 300), m(1000, 0), m(500, 0), m(2000, 0)},
+		[]EdgeIn{{0, 1, KindBus, false}, {1, 2, KindBus, false}, {0, 3, KindRoad, false}, {3, 2, KindRoad, false}, {2, 4, KindRoad, false}})
+}
+
+func TestLeg_BusKeepsToRouteWaysWhenTheyConnect(t *testing.T) {
+	pts, res := NewRouter(busAndRoad()).Leg(m(0, 5), m(1000, 5), KindBus)
+	if res != LegRouted || minDist(pts, m(500, 300)) > 1 {
+		t.Fatal(res, pts)
+	}
+}
+
+func TestLeg_BusFallsBackToOtherRoads(t *testing.T) {
+	r := NewRouter(busAndRoad())
+	// the second stop is on a road no bus relation covers
+	a, b := m(0, 5), m(1900, 5)
+	pts, res := r.Leg(a, b, KindBus)
+	if res != LegRouted || math.Abs(pathLen(pts)-1900) > 5 {
+		t.Fatal(res, pathLen(pts), pts)
+	}
+	// rail never takes a road
+	if _, res := r.Leg(a, b, KindsFor(gtfs.ModeRail)); res == LegRouted {
+		t.Fatal(res)
+	}
+}

@@ -44,20 +44,29 @@ func build(t *testing.T, srcs []Source) (*Graph, Stats) {
 
 func TestFromOSM_KeepsOnlyWantedWays(t *testing.T) {
 	g, st := build(t, mini())
-	if st.RailWays != 5 || st.BusWays != 11 || st.Nodes != 33 || st.MissingNodes != 0 {
+	if st.RailWays != 5 || st.BusWays != 11 || st.RoadWays != 1 || st.Nodes != 35 || st.MissingNodes != 0 {
 		t.Fatalf("stats %+v", st)
 	}
 	if st.Nodes != len(g.Lat) || st.Edges != len(g.To) {
 		t.Fatalf("stats %+v disagree with graph", st)
 	}
-	// residential (not in a relation) and abandoned rail leave no nodes
-	for _, c := range [][2]float64{{46.47, 6.6}, {46.46, 6.6}} {
-		la, lo := int32(math.Round(c[0]*1e7)), int32(math.Round(c[1]*1e7))
-		for n := range g.Lat {
-			if g.Lat[n] == la && g.Lon[n] == lo {
-				t.Fatalf("unwanted way node %v kept", c)
-			}
+	// abandoned rail and a service road no route runs on leave no nodes
+	for _, c := range [][2]float64{{46.46, 6.6}, {46.37, 6.6}} {
+		if hasNodeAt(g, c[0], c[1]) {
+			t.Fatalf("unwanted way node %v kept", c)
 		}
+	}
+}
+
+func TestFromOSM_RoadOutsideRelationsIsRoadNotBus(t *testing.T) {
+	g, _ := build(t, mini())
+	a, b := nodeAt(t, g, 46.47, 6.6), nodeAt(t, g, 46.47, 6.601) // residential, in no relation
+	if kindOf(g, a, b) != KindRoad || kindOf(g, b, a) != KindRoad {
+		t.Fatalf("kinds %v %v", kindOf(g, a, b), kindOf(g, b, a))
+	}
+	a, b = nodeAt(t, g, 46.49, 6.6), nodeAt(t, g, 46.49, 6.601) // primary in a bus relation
+	if kindOf(g, a, b) != KindBus {
+		t.Fatalf("kind %v", kindOf(g, a, b))
 	}
 }
 
@@ -223,5 +232,18 @@ func TestFromOSM_RailKindsAlwaysTwoWay(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestFromOSM_RoadOnlyNodesComeLast(t *testing.T) {
+	// The router's arrays cover the edges up to the last one that is not a
+	// plain road: the nodes only plain roads use must not sit among the others.
+	g, _ := build(t, mini())
+	a, b := nodeAt(t, g, 46.47, 6.6), nodeAt(t, g, 46.47, 6.601) // residential, in no relation
+	if n := uint32(len(g.Lat)); a < n-2 || b < n-2 {
+		t.Fatalf("road-only nodes at %d and %d of %d", a, b, n)
+	}
+	if want := int(g.Off[len(g.Lat)-2]); g.core != want {
+		t.Fatalf("core %d, want %d of %d edges", g.core, want, len(g.To))
 	}
 }

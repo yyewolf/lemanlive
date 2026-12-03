@@ -41,7 +41,7 @@ func XMLSource(path string) Source {
 }
 
 // Stats counts what FromOSM kept.
-type Stats struct{ Nodes, Edges, RailWays, BusWays, MissingNodes int }
+type Stats struct{ Nodes, Edges, RailWays, BusWays, RoadWays, MissingNodes int }
 
 var railKinds = map[string]Kinds{
 	"rail":         KindRail,
@@ -56,6 +56,27 @@ var railKinds = map[string]Kinds{
 var notRoad = map[string]bool{
 	"platform": true, "footway": true, "pedestrian": true, "steps": true,
 	"path": true, "cycleway": true, "corridor": true, "elevator": true,
+}
+
+// roads lists the highway values kept as KindRoad when no bus relation runs
+// on the way. Service roads, tracks and the like are left out: they are more
+// than a third of all road segments and a bus is rarely on one; a service
+// road is kept when it is tagged for buses (see busTagged).
+var roads = map[string]bool{
+	"motorway": true, "motorway_link": true, "trunk": true, "trunk_link": true,
+	"primary": true, "primary_link": true, "secondary": true, "secondary_link": true,
+	"tertiary": true, "tertiary_link": true, "unclassified": true, "residential": true,
+	"living_street": true, "busway": true, "bus_guideway": true,
+}
+
+// busTagged says whether a way is tagged as open to buses.
+func busTagged(tags osm.Tags) bool {
+	for _, k := range []string{"bus", "psv"} {
+		if v := tags.Find(k); v == "yes" || v == "designated" {
+			return true
+		}
+	}
+	return false
 }
 
 // busDirection is 1 for forward only, -1 for reverse only, 0 for two-way.
@@ -82,8 +103,9 @@ func busDirection(tags osm.Tags) int8 {
 type keptWay struct {
 	start, end int
 	rail       Kinds // rail-family kind, 0 if none
-	bus        bool
-	dir        int8 // bus direction: 1 forward only, -1 reverse only, 0 both
+	bus        bool  // in a bus route relation
+	road       bool  // another road a bus can use
+	dir        int8  // bus and road direction: 1 forward only, -1 reverse only, 0 both
 }
 
 // scan runs fn over every object of every source, one source at a time.
@@ -130,7 +152,7 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 		return nil, st, fmt.Errorf("relations pass: %w", err)
 	}
 
-	// Pass 2: keep rail ways and bus-relation road ways.
+	// Pass 2: keep rail ways, bus-relation road ways and the other roads a bus can use.
 	var (
 		ways []keptWay
 		refs []int64
@@ -145,21 +167,27 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 		_, inRel := busWays[int64(w.ID)]
 		hw := w.Tags.Find("highway")
 		bus := inRel && hw != "" && !notRoad[hw]
-		if rail == 0 && !bus {
+		road := !bus && (roads[hw] || hw == "service" && busTagged(w.Tags))
+		if rail == 0 && !bus && !road {
 			return
 		}
 		if _, dup := seen[int64(w.ID)]; dup {
 			return
 		}
 		seen[int64(w.ID)] = struct{}{}
-		kw := keptWay{start: len(refs), rail: rail, bus: bus}
+		kw := keptWay{start: len(refs), rail: rail, bus: bus, road: road}
 		for _, n := range w.Nodes {
 			refs = append(refs, int64(n.ID))
 		}
 		kw.end = len(refs)
-		if bus {
+		if bus || road {
 			kw.dir = busDirection(w.Tags)
+		}
+		if bus {
 			st.BusWays++
+		}
+		if road {
+			st.RoadWays++
 		}
 		if rail != 0 {
 			st.RailWays++
@@ -195,17 +223,33 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 		return nil, st, fmt.Errorf("nodes pass: %w", err)
 	}
 
-	// Compact to the nodes that exist.
-	idx := make([]uint32, len(ids))
-	var cl, co []int32
-	for i := range ids {
-		if !found[i] {
-			st.MissingNodes++
+	// Compact to the nodes that exist, those of rail and bus-route ways first:
+	// their edges then come first too, and only a search over the other roads
+	// reaches past them (see Graph.core).
+	core := make([]bool, len(ids))
+	for _, w := range ways {
+		if w.rail == 0 && !w.bus {
 			continue
 		}
-		idx[i] = uint32(len(cl))
-		cl = append(cl, lat[i])
-		co = append(co, lon[i])
+		for _, id := range refs[w.start:w.end] {
+			core[sort.Search(len(ids), func(i int) bool { return ids[i] >= id })] = true
+		}
+	}
+	idx := make([]uint32, len(ids))
+	var cl, co []int32
+	for _, first := range []bool{true, false} {
+		for i := range ids {
+			if core[i] != first {
+				continue
+			}
+			if !found[i] {
+				st.MissingNodes++
+				continue
+			}
+			idx[i] = uint32(len(cl))
+			cl = append(cl, lat[i])
+			co = append(co, lon[i])
+		}
 	}
 
 	var edges []EdgeIn
@@ -223,12 +267,16 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 			if w.rail != 0 {
 				edges = append(edges, EdgeIn{From: a, To: b, Kind: w.rail})
 			}
-			if w.bus {
+			if w.bus || w.road {
 				from, to := a, b
 				if w.dir < 0 {
 					from, to = b, a
 				}
-				edges = append(edges, EdgeIn{From: from, To: to, Kind: KindBus, OneWay: w.dir != 0})
+				kind := KindBus
+				if w.road {
+					kind = KindRoad
+				}
+				edges = append(edges, EdgeIn{From: from, To: to, Kind: kind, OneWay: w.dir != 0})
 			}
 		}
 	}

@@ -79,8 +79,9 @@ func (r *Router) getScratch() *scratch {
 		r.free = r.free[:n-1]
 		return s
 	}
-	// Searches run on directed edges (see Leg).
-	n := len(r.g.To)
+	// Searches run on directed edges (see Leg); all but the road fallback stay
+	// within the first g.core of them.
+	n := r.g.core
 	return &scratch{stamp: make([]uint32, n), dist: make([]float32, n), prev: make([]uint32, n)}
 }
 
@@ -127,23 +128,96 @@ type heapItem struct {
 	from uint32 // node before the state's node (edge states only)
 }
 
-// scratch holds per-search arrays of 12 bytes per state. A state's dist and
-// prev are valid when its stamp is gen (reached) or gen+1 (settled).
+// scratch holds the per-search state of each directed edge. A state's dist and
+// prev are valid once it is reached; it is settled when popped. Searches that
+// stay off KindRoad use the arrays, 12 bytes per edge of the graph's core,
+// where a state is reached when its stamp is gen and settled when it is gen+1.
+// The road fallback ranges over every edge, four times as many, and runs for
+// a few legs in a hundred, so it keeps its states in a map instead.
 type scratch struct {
-	stamp []uint32
-	dist  []float32
-	prev  []uint32
-	gen   uint32
-	heap  []heapItem
+	stamp  []uint32
+	dist   []float32
+	prev   []uint32
+	gen    uint32
+	sparse map[uint32]cell // the states of a search over KindRoad; nil otherwise
+	cells  map[uint32]cell // the map, kept between searches
+	heap   []heapItem
 }
 
-func (s *scratch) reset() {
+type cell struct {
+	dist    float32
+	prev    uint32
+	settled bool
+}
+
+func (s *scratch) reset(sparse bool) {
+	s.heap = s.heap[:0]
+	s.sparse = nil
+	if sparse {
+		if s.cells == nil {
+			s.cells = make(map[uint32]cell)
+		}
+		clear(s.cells)
+		s.sparse = s.cells
+		return
+	}
 	s.gen += 2
 	if s.gen >= math.MaxUint32-1 { // about to wrap: stamps are ambiguous, clear once
 		clear(s.stamp)
 		s.gen = 2
 	}
-	s.heap = s.heap[:0]
+}
+
+// reached says whether st has a cost, and that cost and whether it is settled.
+func (s *scratch) reached(st uint32) (dist float32, settled, ok bool) {
+	if s.sparse != nil {
+		c, ok := s.sparse[st]
+		return c.dist, c.settled, ok
+	}
+	switch s.stamp[st] {
+	case s.gen:
+		return s.dist[st], false, true
+	case s.gen + 1:
+		return s.dist[st], true, true
+	}
+	return 0, false, false
+}
+
+func (s *scratch) isSettled(st uint32) bool {
+	_, settled, _ := s.reached(st)
+	return settled
+}
+
+func (s *scratch) reach(st uint32, dist float32, prev uint32) {
+	if s.sparse != nil {
+		s.sparse[st] = cell{dist: dist, prev: prev}
+		return
+	}
+	s.stamp[st], s.dist[st], s.prev[st] = s.gen, dist, prev
+}
+
+func (s *scratch) settle(st uint32) {
+	if s.sparse != nil {
+		c := s.sparse[st]
+		c.settled = true
+		s.sparse[st] = c
+		return
+	}
+	s.stamp[st] = s.gen + 1
+}
+
+func (s *scratch) prevOf(st uint32) uint32 {
+	if s.sparse != nil {
+		return s.sparse[st].prev
+	}
+	return s.prev[st]
+}
+
+func (s *scratch) distOf(st uint32) float32 {
+	if s.sparse != nil {
+		return s.sparse[st].dist
+	}
+	return s.dist[st]
 }
 
 func (s *scratch) push(it heapItem) {
@@ -210,7 +284,22 @@ type seed struct {
 // Consecutive points are never equal: a zero-length leg is the one
 // projected point. On anything but LegRouted, pts is nil and the caller draws a
 // straight line.
+//
+// A bus leg (ks == KindBus) is first searched over the roads of bus route
+// relations only, which keeps it on the streets buses really use. Where that
+// fails (a stop no relation passes, or relations that do not join up) it is
+// searched again over those and every other road (KindRoad).
 func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
+	pts, res = r.leg(a, b, ks)
+	if res != LegRouted && ks == KindBus {
+		if p, rs := r.leg(a, b, KindBus|KindRoad); rs == LegRouted {
+			return p, rs
+		}
+	}
+	return pts, res
+}
+
+func (r *Router) leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
 	g := r.g
 	radius := Radius(ks)
 	if ks == 0 || radius == 0 {
@@ -264,13 +353,13 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 
 	s := r.getScratch()
 	defer r.putScratch(s)
-	s.reset()
+	s.reset(ks&KindRoad != 0)
 
 	relax := func(st uint32, cost float32, prev, from uint32) {
-		if s.stamp[st] == s.gen && cost >= s.dist[st] {
+		if d, settled, ok := s.reached(st); ok && (settled || cost >= d) {
 			return
 		}
-		s.stamp[st], s.dist[st], s.prev[st] = s.gen, cost, prev
+		s.reach(st, cost, prev)
 		s.push(heapItem{cost + h(g.To[st]), st, from})
 	}
 	var seeds []seed
@@ -298,9 +387,9 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	}
 	// srcOf walks back from a settled state to the seed that started its path.
 	srcOf := func(st uint32) (states []uint32, src int) {
-		for ; ; st = s.prev[st] {
+		for ; ; st = s.prevOf(st) {
 			states = append(states, st)
-			if s.prev[st] == noPrev {
+			if s.prevOf(st) == noPrev {
 				break
 			}
 		}
@@ -329,7 +418,7 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 	var settled int64
 	for len(s.heap) > 0 {
 		it := s.pop()
-		if s.stamp[it.n] == s.gen+1 {
+		if s.isSettled(it.n) {
 			continue
 		}
 		if float64(it.f) > bound {
@@ -340,7 +429,7 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			break
 		}
 		st, n := it.n, g.To[it.n]
-		s.stamp[st] = s.gen + 1
+		s.settle(st)
 		settled++
 		for j, d := range dsts {
 			var along float64
@@ -353,7 +442,7 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			default:
 				continue
 			}
-			c := s.dist[st] + float32(along+snapPenalty*d.Dist)
+			c := s.distOf(st) + float32(along+snapPenalty*d.Dist)
 			if c >= best {
 				continue
 			}
@@ -377,8 +466,8 @@ func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			if g.Kind[e]&ks == 0 {
 				continue
 			}
-			if s.stamp[e] != s.gen+1 && moveOK(st, it.from, n, g.To[e], g.Len[e]) {
-				relax(e, s.dist[st]+g.Len[e], st, n)
+			if !s.isSettled(e) && moveOK(st, it.from, n, g.To[e], g.Len[e]) {
+				relax(e, s.distOf(st)+g.Len[e], st, n)
 			}
 		}
 	}

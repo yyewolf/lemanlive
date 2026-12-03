@@ -19,7 +19,8 @@ const (
 	KindTram
 	KindSubway
 	KindFunicular
-	KindBus
+	KindBus  // a road some bus or trolleybus route relation runs on
+	KindRoad // any other road a bus can drive on: the fallback where no relation covers a stop
 )
 
 // KindsFor returns the allowed kinds for a mode; 0 means "always straight".
@@ -51,6 +52,12 @@ type Graph struct {
 	Kind     []Kinds   // per directed edge
 	Len      []float32 // metres, computed at Load/Finish, not stored
 	Comp     []uint32  // weakly connected component per node, computed at Load/Finish
+
+	// core is one past the last directed edge with a kind other than KindRoad,
+	// computed at Load/Finish. FromOSM numbers the nodes of rail and bus-route
+	// ways first, so those edges fill a short prefix and a search that does not
+	// use KindRoad needs scratch for that prefix only (see Router).
+	core int
 
 	// grid maps a cell to the directed edges (by index) of the undirected
 	// edges crossing it.
@@ -137,6 +144,13 @@ func (g *Graph) Finish() {
 	for n := range g.Comp {
 		g.Comp[n] = find(uint32(n))
 	}
+	g.core = 0
+	for e := len(g.Kind) - 1; e >= 0; e-- {
+		if g.Kind[e]&^KindRoad != 0 {
+			g.core = e + 1
+			break
+		}
+	}
 }
 
 func (g *Graph) hasEdge(from, to uint32) bool {
@@ -179,8 +193,9 @@ type edgeHit struct {
 // nearEdges returns up to limit edges within radius metres of p that allow
 // some kind of ks in at least one direction, nearest first. Hits projecting
 // onto the same node count once (see edgeHit.AtNode), and hits of one
-// short-edged switch share a slot; hits whose projections merely coincide, like tracks
-// crossing on a bridge, are all kept. Up to limit slots are filled.
+// short-edged switch, or of one track (an edge and its end nodes), share a
+// slot; hits whose projections merely coincide, like tracks crossing on a
+// bridge, are all kept. Up to limit slots are filled.
 func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []edgeHit {
 	const mPerDeg = 111195.0802
 	dLat := radius / mPerDeg
@@ -205,6 +220,10 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 	// 2 m of it (the short edges and nodes of one switch), is kept, as it may
 	// offer other headings, but does not take a slot: a parallel track a few
 	// metres away still gets one. Tracks crossing without a shared node do.
+	// Nor does a hit on an end node of an edge a kept hit projects into: it is
+	// that same track one edge on, however far along. Otherwise each track of
+	// a station took two slots (the edge beside the stop and the next edge's
+	// node), and four slots reached only the two nearest tracks.
 	kept := hits[:0]
 	slots := 0
 	for _, h := range hits {
@@ -213,6 +232,7 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 			dup = dup || h.AtNode && k.AtNode && h.N == k.N
 			shared := h.From == k.From || h.From == k.To || h.To == k.From || h.To == k.To
 			free = free || shared && geo.Haversine(h.Q, k.Q) <= 2
+			free = free || h.AtNode && !k.AtNode && (h.N == k.From || h.N == k.To)
 		}
 		switch {
 		case dup:

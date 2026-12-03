@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"lemanlive/internal/geo"
@@ -237,5 +238,29 @@ func TestNearEdges_ShortSwitchTakesOneSlot(t *testing.T) {
 	}
 	if !parallel {
 		t.Fatalf("%+v", hits)
+	}
+}
+
+func TestNearEdges_EndNodeOfHitEdgeTakesNoSlot(t *testing.T) {
+	// five parallel tracks 4 m apart, each with a node 5 m east of the stop:
+	// the stop projects into one edge of each track and onto that node for the
+	// next edge. The node belongs to the track already hit, so four slots
+	// reach four tracks, not two.
+	var pts []geo.Point
+	var edges []EdgeIn
+	for k := 0; k < 5; k++ {
+		y, n := float64(4*k), uint32(3*k)
+		pts = append(pts, m(-500, y), m(5, y), m(500, y))
+		edges = append(edges, EdgeIn{n, n + 1, KindRail, false}, EdgeIn{n + 1, n + 2, KindRail, false})
+	}
+	hits := mkGraph(pts, edges).nearEdges(m(0, -2), 150, KindRail, 4)
+	var inside []float64
+	for _, h := range hits {
+		if !h.AtNode {
+			inside = append(inside, math.Round(h.Dist))
+		}
+	}
+	if !slices.Equal(inside, []float64{2, 6, 10, 14}) {
+		t.Fatalf("tracks hit at %v, want 2 6 10 14: %+v", inside, hits)
 	}
 }

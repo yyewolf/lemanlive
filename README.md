@@ -10,7 +10,7 @@ make test     # Go tests (and frontend tests once web/package.json exists)
 make build    # frontend build, then bin/lemanlive
 ```
 
-The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2.2 GB of RAM during a rebuild with the track graph (measured peak resident size of the whole server); set `GOMEMLIMIT` on smaller hosts. `/healthz` returns 200 once that start-up load is done.
+The first start downloads the Swiss GTFS feed (about 280 MB) and builds a snapshot in `cache/`; later starts load the cache. The host needs about 2.8 GB of RAM during a rebuild with the track graph (2.2 GB measured as the peak resident size of the whole server with the earlier, smaller graph, plus about 0.6 GB for the roads it holds now); set `GOMEMLIMIT` on smaller hosts. `/healthz` returns 200 once that start-up load is done.
 
 ## Install
 
@@ -57,7 +57,7 @@ The base map is OpenFreeMap (OpenStreetMap data). The Aerial button switches to 
 
 ## Track and road geometry
 
-Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Without it they move in straight lines between stops; the server starts and works either way.
+Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Trains, trams and the like run on the railway ways of their kind. A bus is routed over the roads that OpenStreetMap bus route relations run on; where that fails (a stop no relation passes, or relations that do not join up) the leg is routed again over every road a bus can drive on (motorway down to residential, and service roads tagged for buses). Without it they move in straight lines between stops; the server starts and works either way.
 
 Download the extracts (Switzerland is about 553 MB, Rhône-Alpes about 535 MB, which covers the Geneva and Annemasse area):
 
@@ -71,11 +71,11 @@ The graph is written to `./cache/graph.bin`, or to `LEMANLIVE_GRAPH` if set. Aft
 
 Measured with the two extracts above on a 12-core machine:
 
-- Graph build: about 27 s, about 0.8 GB of RAM, a 42 MB file (2.5 million nodes, 4.5 million edges).
-- Graph load at server start: 1 to 2 s.
+- Graph build: about 35 s, about 1.4 GB of RAM, a 161 MB file (9.5 million nodes, 18.3 million edges; about three quarters of them are the roads outside bus relations).
+- Graph load at server start: about 4 s; the loaded graph holds about 400 MiB.
 - Timetable rebuild of the Swiss feed (about 650,000 trips over three days): 13 to 23 s without the graph and 17 to 33 s with it. Routing every trip takes 6 to 11 s on two workers.
-- Memory: the whole server peaked at 2.1 GiB resident (`VmHWM`) over a start with no snapshot cache, a full routed rebuild and the cache write, with routing on two workers. In the real-feed test the peak heap of a routed rebuild was 256 to 325 MiB above the same rebuild without routing (budget: 800 MiB); the resident growth is larger, about 700 MiB, because the Go runtime keeps freed pages. Before routing was limited to two workers the server peaked at 3.2 GB.
-- Quality: about 98.4 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 93 % of bus legs between Swiss stops follow a road (74 % of all bus legs). Rail routes never turn by more than 120 degrees at a junction and never reverse between two stops; a leg that would need either stays a straight line.
+- Memory: the whole server peaked at 2.1 GiB resident (`VmHWM`) over a start with no snapshot cache, a full routed rebuild and the cache write, with routing on two workers. In the real-feed test the peak heap of a routed rebuild was about 700 MiB above the same rebuild without routing (budget: 800 MiB), most of it the graph itself; the resident growth is larger, about 1.3 GiB, because the Go runtime keeps freed pages. The 2.1 GiB figure was measured before the graph held the roads outside bus relations (it was 42 MB then); expect about 0.6 GiB more. Before routing was limited to two workers the server peaked at 3.2 GB.
+- Quality: about 98.4 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 97.8 % of bus legs between Swiss stops follow a road (78.5 % of all bus legs; 92.8 % and 74 % over bus-relation roads alone). Rail routes never turn by more than 120 degrees at a junction and never reverse between two stops; a leg that would need either stays a straight line.
 - Payload: a `/api/trips` response for the Geneva view (`bbox=6.0,46.15,6.3,46.3&zoom=12`, 08:00, about 1,400 trips, 353 distinct paths) is about 287 KB gzipped (1.1 MB raw), down from about 740 KB (1.85 MB raw); the 400 KB target is met. A zoom-13 window over central Geneva went from 533 KB to 198 KB gzipped. Each distinct encoded path is sent once in `paths` and a trip names it with `pathRef` (a list response has no inline `path`; SSE `trip` events and `GET /api/trips/{id}` keep it inline). Stop distances are whole metres (at most 0.5 m off). Decoding the response on the client takes about 25 ms instead of 59 ms, because each distinct path is decoded once and its geometry is shared.
 - `GET /api/status` lists, per feed, `geometry`: leg counts by routing outcome (`routed`, `no_match`, `no_path`, `too_long`, `straight_mode`) and the number of distinct `paths`.
 
