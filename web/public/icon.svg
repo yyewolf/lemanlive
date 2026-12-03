@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0c0f16"/>
+  <!-- a line with three stops and a vehicle between the first two; the mark lies inside the central 80 % (a maskable icon is cropped to that circle) -->
+  <path d="M126 331 L276 181 H386" fill="none" stroke="#eef0f4" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="126" cy="331" r="32" fill="#0c0f16" stroke="#eef0f4" stroke-width="20"/>
+  <circle cx="276" cy="181" r="32" fill="#0c0f16" stroke="#eef0f4" stroke-width="20"/>
+  <circle cx="386" cy="181" r="32" fill="#0c0f16" stroke="#eef0f4" stroke-width="20"/>
+  <circle cx="201" cy="256" r="40" fill="#964bff"/>
+</svg>

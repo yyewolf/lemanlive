@@ -8,6 +8,7 @@ export default defineConfig({
   reporter: 'list',
   use: {
     browserName: 'chromium',
+    serviceWorkers: 'block', // page.route stubs must see every request; e2e/pwa.spec.ts alone allows the worker
     launchOptions: {
       // headless WebGL without a GPU
       args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-precise-memory-info'],

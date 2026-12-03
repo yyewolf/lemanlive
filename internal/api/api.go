@@ -127,14 +127,26 @@ func (a *API) serveFrontend(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := fs.ReadFile(a.front, name)
 	if err != nil {
+		// a stale page asking for a deleted hashed file must get a 404, not HTML it would try to run
+		if strings.HasPrefix(name, "assets/") && path.Ext(name) != "" {
+			http.NotFound(w, r)
+			return
+		}
 		name = "index.html"
 		if b, err = fs.ReadFile(a.front, name); err != nil {
 			http.Error(w, "frontend not built", http.StatusNotFound)
 			return
 		}
 	}
-	if name == "index.html" {
+	switch {
+	case name == "index.html" || name == "sw.js" || name == "manifest.webmanifest":
+		// revalidated every time: a browser must see a new worker, manifest or shell at once
 		w.Header().Set("Cache-Control", "no-cache")
+	case strings.HasPrefix(name, "assets/"):
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // content-hashed names
+	}
+	if name == "manifest.webmanifest" {
+		w.Header().Set("Content-Type", "application/manifest+json")
 	}
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 }
