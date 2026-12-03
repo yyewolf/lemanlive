@@ -9,9 +9,17 @@ let baseURL = '';
 let stop = () => {};
 test.beforeAll(async () => ({ baseURL, stop } = await startFixtureServer()));
 test.afterAll(() => stop());
-test.beforeEach(async ({ page }) => {
-  await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+test.beforeEach(async ({ context }) => {
+  // context.route, not page.route: only it also catches the requests the worker itself makes
+  await context.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
 });
+
+const cacheKeys = (page: Page) =>
+  page.evaluate(async () => {
+    const o: Record<string, string[]> = {};
+    for (const n of await caches.keys()) o[n] = (await (await caches.open(n)).keys()).map((r) => r.url);
+    return o;
+  });
 
 /** Loads the app and waits until the worker is active and controls the page (a reload after the first activation). */
 async function controlled(page: Page): Promise<void> {
@@ -53,18 +61,28 @@ test('the worker is served unhashed with no-cache and takes control of the page'
   expect(script).toBe(`${baseURL}/sw.js`);
 });
 
-test('offline, a reload still opens the app, with the reconnecting state and no page error', async ({ page, context }) => {
+// The page's clock is faked so the 60 s of silence pass at once, through the app's own timers (no debug hook).
+test('offline, a reload still opens the app on the map already seen, then reads reconnecting, with no page error', async ({ page, context }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await page.clock.install();
   await controlled(page);
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible();
+  // the style the map was drawn from is in the worker's cache, so it is there offline
+  await expect.poll(async () => (await cacheKeys(page))['ll-style'] ?? []).toContain('https://tiles.openfreemap.org/styles/dark');
 
+  const styleResponses: { status: number; viaWorker: boolean }[] = [];
+  page.on('response', (r) => {
+    if (r.url().startsWith('https://tiles.openfreemap.org/styles/')) styleResponses.push({ status: r.status(), viaWorker: r.fromServiceWorker() });
+  });
   await context.setOffline(true);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('#app > *').first()).toBeVisible();
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible({ timeout: 15_000 });
-  // a first-ever contact never happens offline: the state turns to reconnecting after its normal 60 s of silence (skipped here)
-  await page.evaluate(() => (window as any).__lemanlive.forceSilence(61));
+  expect(styleResponses).toEqual([{ status: 200, viaWorker: true }]);
+  // no server contact ever happens offline: after 60 s of silence the status reads reconnecting
+  await expect(page.getByRole('button', { name: /^Reconnecting…/ })).toHaveCount(0);
+  await page.clock.fastForward(61_000);
   await expect(page.getByRole('button', { name: /^Reconnecting…/ })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -72,13 +90,33 @@ test('offline, a reload still opens the app, with the reconnecting state and no 
 test('a deep link opens offline as well', async ({ page, context }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await page.clock.install();
   await controlled(page);
   await context.setOffline(true);
   await page.goto(`${baseURL}/?debug=1#map=11.5/46.2/6.1&trip=ch:20261202:t_rail`, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible({ timeout: 15_000 });
-  await page.evaluate(() => (window as any).__lemanlive.forceSilence(61));
+  await page.clock.fastForward(61_000);
   await expect(page.getByRole('button', { name: /^Reconnecting…/ })).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test('a new worker drops old shell caches and keeps the style and tile caches', async ({ page }) => {
+  // seeded before the app (and so the worker) is ever loaded: /healthz is not the app
+  await page.goto(`${baseURL}/healthz`);
+  await page.evaluate(async () => {
+    for (const [name, url] of [
+      ['ll-shell-old', '/index.html'],
+      ['ll-tiles', 'https://tiles.openfreemap.org/planet/1/2/3.pbf'],
+      ['ll-style', 'https://tiles.openfreemap.org/styles/seeded'],
+    ]) await (await caches.open(name)).put(url, new Response('seed'));
+  });
+  await page.goto(`${baseURL}/?debug=1`);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(async () => Object.keys(await cacheKeys(page)).filter((n) => n.startsWith('ll-shell-'))).toHaveLength(1);
+  const keys = await cacheKeys(page);
+  expect(Object.keys(keys)).not.toContain('ll-shell-old');
+  expect(keys['ll-tiles']).toEqual(['https://tiles.openfreemap.org/planet/1/2/3.pbf']);
+  expect(keys['ll-style']).toContain('https://tiles.openfreemap.org/styles/seeded');
 });
 
 test('API calls reach the server every time and never enter a cache', async ({ page }) => {

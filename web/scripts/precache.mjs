@@ -5,7 +5,9 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const dist = new URL('../dist/', import.meta.url);
 const fixed = ['/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
-const list = fixed.filter((p) => existsSync(new URL(`.${p}`, dist)));
+const missing = fixed.filter((p) => !existsSync(new URL(`.${p}`, dist)));
+if (missing.length) throw new Error(`precache: not in dist: ${missing.join(', ')}`);
+const list = [...fixed];
 for (const f of readdirSync(new URL('assets/', dist))) if (f !== '.gitkeep') list.push(`/assets/${f}`);
 list.sort();
 const hash = createHash('sha256');
