@@ -22,7 +22,7 @@ const GLOW_ALPHA = 0.18 * 255;
 const CORE_ALPHA = 0.95 * 255;
 const BUS_LABEL_ZOOM = 13;
 const LABEL_OFFSET = 14; // px above the shape's centre
-const LABEL_FONT = "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif";
+export const LABEL_FONT = "'Archivo Variable', 'Helvetica Neue', Arial, sans-serif";
 const LABEL_PAD_X = 3; // px, the chip's horizontal padding (backgroundPadding)
 const LABEL_BOX_H = 18; // px: the chip, 12 px text with 1 px padding, plus a margin
 const LABEL_RISE = LABEL_OFFSET + 4; // px from the vehicle to the middle of its label
@@ -829,9 +829,16 @@ export class Vehicles {
     return counts;
   }
 
+  private under: unknown[] = [];
+
+  /** Layers drawn under the vehicles in the same overlay (the stops), from the next `update` on. They are not counted by `drawn`. */
+  setUnderlay(layers: unknown[]): void {
+    this.under = layers;
+  }
+
   private setLayers(layers: { id: string; props: { data?: unknown } }[]): void {
     this.layers = layers;
-    this.overlay.setProps({ layers: layers as never });
+    this.overlay.setProps({ layers: (this.under.length ? [...this.under, ...layers] : layers) as never });
   }
 
   /** The 2D shapes, with a dark edge layer under them over imagery. */

@@ -13,6 +13,7 @@
     followed,
     focusOnOpen = true,
     ontogglefollow,
+    onstop,
     el = $bindable(),
     onclose,
   }: {
@@ -29,6 +30,8 @@
     focusOnOpen?: boolean;
     el?: HTMLElement;
     ontogglefollow: () => void;
+    /** A stop of the list was chosen: open that stop. Without it the names are plain text. */
+    onstop?: (stopId: string) => void;
     onclose: () => void;
   } = $props();
 
@@ -90,7 +93,7 @@
       <ol>
         {#each shown as s, i (i)}
           <li class:passed={s.passed} class:next={s === firstShown}>
-            <span class="stop">{s.name}</span>
+            <span class="stop">{#if onstop && s.id}<button class="to-stop" onclick={() => onstop(s.id)}>{s.name}</button>{:else}{s.name}{/if}</span>
             <span class="time">{#if s.expected}<s><span class="sr">scheduled </span>{s.scheduled}</s> <span class="sr">expected </span>{s.expected}{:else}{s.scheduled}{/if}</span>
           </li>
         {/each}
@@ -271,6 +274,26 @@
   .stop {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  /* a stop's name opens that stop: it reads as the text it was, and shows it is a control on hover and focus */
+  .to-stop {
+    height: auto;
+    padding: 0;
+    color: inherit;
+    font-weight: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  @media (hover: hover) {
+    .to-stop:hover {
+      background: transparent;
+      text-decoration: underline;
+      text-decoration-color: var(--color-rule-strong);
+      text-underline-offset: 3px;
+    }
+  }
+  .to-stop:focus-visible {
+    outline-offset: var(--ring-w);
   }
   .time {
     flex: none;

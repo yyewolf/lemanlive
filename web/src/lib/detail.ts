@@ -1,7 +1,8 @@
 import type { TripDetail } from './api';
 import type { Mode } from './live';
 
-export type PanelStop = { name: string; scheduled: string; expected: string | null; passed: boolean }; // "HH:MM" Europe/Zurich; expected null when equal
+/** `id` is the stop's station (what /api/stops/<id> takes); empty when the server sent none. */
+export type PanelStop = { id: string; name: string; scheduled: string; expected: string | null; passed: boolean }; // "HH:MM" Europe/Zurich; expected null when equal
 export type PanelModel = {
   title: string;
   kind: string;
@@ -14,7 +15,7 @@ export type PanelModel = {
 
 export const DETAIL_REFRESH_MS = 30_000;
 
-const KIND: Record<Mode, string> = {
+export const KIND: Record<Mode, string> = {
   rail: 'Train',
   tram: 'Tram',
   metro: 'Metro',
@@ -35,7 +36,8 @@ export function tripTitle(category: string, line: string): string {
 }
 
 const clock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-const hhmm = (sec: number) => clock.format(sec * 1000);
+/** "HH:MM" in Europe/Zurich for unix seconds. */
+export const hhmm = (sec: number) => clock.format(sec * 1000);
 
 function delayText(d: TripDetail, nowSec: number, hasRealtime: boolean): string {
   if (d.cancelled) return 'Cancelled';
@@ -56,6 +58,7 @@ export function panelModel(d: TripDetail, nowSec: number, hasRealtime: boolean):
     const scheduled = hhmm(sched);
     const shown = hhmm(expected);
     return {
+      id: d.stopList?.[i]?.id ?? '',
       name: d.stopList?.[i]?.name ?? '',
       scheduled,
       expected: shown === scheduled ? null : shown,

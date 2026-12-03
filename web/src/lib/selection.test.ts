@@ -17,7 +17,7 @@ beforeEach(() => {
   states = [];
   pins = [];
   sel = new Selection({
-    fetchTrip: (id, signal) => new Promise((resolve, reject) => calls.push({ id, signal, resolve, reject })),
+    fetch: (id, signal) => new Promise((resolve, reject) => calls.push({ id, signal, resolve, reject })),
     pin: (id) => pins.push(id),
     onState: (s) => states.push(s),
     refreshMs: 30_000,

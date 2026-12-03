@@ -1,8 +1,10 @@
 <script lang="ts">
   import { mount, onMount, unmount } from 'svelte';
-  import { fetchFormation, fetchStatus, fetchTrip, fetchTrips, openStream, type TripDetail } from './lib/api';
+  import { fetchFormation, fetchStatus, fetchStop, fetchStops, fetchTrip, fetchTrips, openStream, type StopBoard, type TripDetail } from './lib/api';
   import { Formations, type Formation } from './lib/formation';
   import { Vehicles } from './lib/vehicles';
+  import { StopLayers } from './lib/stoplayer';
+  import { StopsView } from './lib/stops';
   import { Live, type Status, type Vehicle } from './lib/live';
   import { basemapState, moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
   import { applyBasemap, loadBasemap, saveBasemap, type Basemap } from './lib/basemap';
@@ -14,6 +16,7 @@
   import { formatHash, parseHash, type Scene } from './lib/hash';
   import StatusLine from './StatusLine.svelte';
   import TripPanel from './TripPanel.svelte';
+  import StopPanel from './StopPanel.svelte';
   import BasemapToggle from './BasemapToggle.svelte';
   import type { FeedStatus } from './lib/api';
 
@@ -26,6 +29,10 @@
   let selectedId = $state<string | null>(null);
   let detail = $state<TripDetail | null>(null);
   let detailState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
+  // A stop is selected in place of a trip, never with one: selecting either clears the other.
+  let stopId = $state<string | null>(null);
+  let board = $state<StopBoard | null>(null);
+  let boardState = $state<'loading' | 'ready' | 'gone' | 'error'>('loading');
   let formation = $state<Formation | null>(null); // the selected train's real cars
   let creditFormations = $state(false); // a formation has been shown: credit its source
   let nowSec = $state(0);
@@ -34,6 +41,9 @@
   let panelEl = $state<HTMLElement>();
   let toggleFollowRef: () => void = () => {};
   let selectRef: (id: string | null) => void = () => {};
+  let selectStopRef: (id: string | null) => void = () => {};
+  let openStopRef: (id: string) => void = () => {};
+  let openTripRef: (id: string) => void = () => {};
   let writeHashRef: () => void = () => {};
   // Debug hook only: pretend the server has been silent this many seconds.
   let forcedSilence = $state(0);
@@ -48,7 +58,7 @@
   $effect(() => {
     const el = panelEl;
     panelBox.stop();
-    if (!el || selectedId === null) {
+    if (!el || (selectedId === null && stopId === null)) {
       panelBox.rect = null;
       return;
     }
@@ -70,6 +80,7 @@
   // selection and follow changes reach the URL straight away (map moves are throttled in onMount)
   $effect(() => {
     void selectedId;
+    void stopId;
     void followed;
     writeHashRef();
   });
@@ -93,6 +104,9 @@
     const linked = parseHash(location.hash);
     const map = createMap(container, linked.view ?? undefined);
     const vehicles = new Vehicles(map);
+    // The stops: quiet markers and names under the vehicles, asked for as the view moves (they do not change otherwise).
+    const stopLayers = new StopLayers(map);
+    const stopsView = new StopsView({ fetchStops }, () => stopLayers.setStops(stopsView.stops));
 
     // The imagery toggle sits in the map's top right under the zoom buttons; the choice is remembered. applyBasemap waits for the style.
     let basemap: Basemap = loadBasemap();
@@ -165,7 +179,7 @@
 
     // The panel's trip is pinned so it survives view changes, and refetched every 30 s.
     const selection = new Selection({
-      fetchTrip,
+      fetch: fetchTrip,
       pin: (id) => live.pin(id),
       onState: (s) => {
         selectedId = s.id;
@@ -199,7 +213,42 @@
         if (!live.has(s.id!)) live.addPinned(s.detail); // not in the view the server sent
       }
     };
+    // The stop panel's board, refetched like a trip's detail. Nothing is pinned: a stop is not a vehicle.
+    let restoringStop: string | null = null; // a stop taken from the URL
+    let showStop: string | null = null; // a stop opened from a list: the map goes to it once its place is known
+    const stopSelection = new Selection<StopBoard>({
+      fetch: fetchStop,
+      pin: () => {},
+      onState: (s) => {
+        stopId = s.id;
+        board = s.detail;
+        boardState = s.phase;
+        // the ring is drawn at once when the stop is on the map, else when its board says where it is
+        stopLayers.setSelected(s.id === null ? null : (s.detail ?? stopLayers.find(s.id) ?? null));
+        if (s.phase === 'ready') nowSec = serverSec();
+        if (s.id !== null && s.id === restoringStop && (s.phase === 'gone' || s.phase === 'ready')) {
+          restoringStop = null;
+          if (s.phase === 'gone') selectStop(null); // an old link: leave the app with nothing selected
+        }
+        if (s.id !== null && s.id === showStop && s.detail) {
+          showStop = null;
+          if (!map.getBounds().contains([s.detail.lon, s.detail.lat])) {
+            map.easeTo({ center: [s.detail.lon, s.detail.lat], duration: reduced.matches ? 0 : 600, animate: !reduced.matches });
+          }
+        }
+      },
+      refreshMs: DETAIL_REFRESH_MS,
+    });
+    const selectStop = (id: string | null) => {
+      if (id !== null) select(null);
+      if (id !== restoringStop) restoringStop = null;
+      if (id !== showStop) showStop = null;
+      focusOnOpen = true;
+      nowSec = serverSec();
+      stopSelection.select(id);
+    };
     const select = (id: string | null) => {
+      if (id !== null) selectStop(null);
       if (id !== restoring) restoring = null;
       if (id !== selectedId) pending.cancel();
       focusOnOpen = true;
@@ -210,6 +259,17 @@
       selection.select(id);
     };
     selectRef = select;
+    selectStopRef = selectStop;
+    // from the trip panel's stop list: the stop may be off screen
+    openStopRef = (id) => {
+      showStop = id;
+      selectStop(id);
+    };
+    // from a stop's departures: the trip may not be among those the view holds (it has not left yet, or runs elsewhere)
+    openTripRef = (id) => {
+      restoring = id;
+      select(id);
+    };
     toggleFollowRef = () => {
       pending.cancel();
       if (follow.following()) follow.stop();
@@ -259,6 +319,8 @@
       lastTap = id ? { id, x: e.point.x, y: e.point.y } : undefined;
       doubleTap.picked(id, e.point.x, e.point.y, now);
       select(id);
+      // a vehicle wins over a stop under it; with no vehicle there, the stop under the pointer (or nothing)
+      selectStop(id === null ? stopLayers.pick(e.point.x, e.point.y, pickRadius()) : null);
     });
     // the mouse: the browser's dblclick comes after the second click
     map.on('dblclick', (e) => {
@@ -320,6 +382,8 @@
         // the basemap and whether each imagery layer is shown
         basemap: () => basemapState(map, basemap),
         level: () => vehicles.level(),
+        // the stop markers drawn last, and whether each one's name is
+        stops: () => stopLayers.drawn(),
         labels: () => vehicles.labelText(),
         labelPoints: () => vehicles.labelPoints(),
         // the label boxes drawn in the last frame, in screen pixels
@@ -362,10 +426,9 @@
       centre.lng = c.lng;
       centre.lat = c.lat;
       const b = map.getBounds();
-      live.setView(
-        { minLon: b.getWest(), minLat: b.getSouth(), maxLon: b.getEast(), maxLat: b.getNorth() },
-        map.getZoom(),
-      );
+      const box = { minLon: b.getWest(), minLat: b.getSouth(), maxLon: b.getEast(), maxLat: b.getNorth() };
+      live.setView(box, map.getZoom());
+      stopsView.setView(box, map.getZoom());
     };
     // Following moves the camera every frame: send the view at most once a second then.
     const views = viewSender(sendViewNow, () => follow.following() !== null);
@@ -391,6 +454,7 @@
           ? parseHash(location.hash).view
           : { zoom: map.getZoom(), lat: c.lat, lon: c.lng, bearing: map.getBearing(), pitch: map.getPitch() },
         trip: selectedId,
+        stop: stopId,
         follow: follow.following() !== null || pending.armed(),
       };
     };
@@ -437,6 +501,11 @@
         restoring = sc.trip;
         select(sc.trip);
       }
+      if (sc.stop === null) selectStop(null);
+      else if (sc.stop !== stopId) {
+        restoringStop = sc.stop;
+        selectStop(sc.stop);
+      }
       if (want && follow.following() !== sc.trip) pending.arm(sc.trip!, Date.now());
       else pending.cancel();
       writeHash();
@@ -444,7 +513,7 @@
     const onHashChange = () => applyScene(parseHash(location.hash), true);
     window.addEventListener('hashchange', onHashChange);
     applyScene(linked, false); // the map already stands at the linked view
-    if (linked.trip !== null) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
+    if (linked.trip !== null || linked.stop !== null) focusOnOpen = false; // the user did not act: leave keyboard focus where the browser put it
 
     let raf = 0;
     let lastDraw = -Infinity;
@@ -490,6 +559,7 @@
           if (cmd) map.easeTo({ center: [cmd.lon, cmd.lat], offset: [off.x, off.y], duration: 0, animate: false });
           followed = follow.following() !== null;
         }
+        vehicles.setUnderlay(stopLayers.layers(performance.now()));
         vehicles.update(all, map.getZoom(), debugSelected ?? selectedId);
       }
       raf = requestAnimationFrame(tick);
@@ -505,6 +575,9 @@
 
     return () => {
       selectRef = () => {};
+      selectStopRef = () => {};
+      openStopRef = () => {};
+      openTripRef = () => {};
       writeHashRef = () => {};
       window.removeEventListener('hashchange', onHashChange);
       cancelEaseEnd();
@@ -514,6 +587,8 @@
       views.cancel();
       hashes.cancel();
       selection.destroy();
+      stopSelection.destroy();
+      stopsView.destroy();
       cancelAnimationFrame(raf);
       cancelAnimationFrame(debugRaf);
       document.removeEventListener('visibilitychange', onVisible);
@@ -529,8 +604,9 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape' && selectedId !== null) {
+    if (e.key === 'Escape' && (selectedId !== null || stopId !== null)) {
       selectRef(null);
+      selectStopRef(null);
       container.focus();
     }
   }}
@@ -549,8 +625,26 @@
     {focusOnOpen}
     bind:el={panelEl}
     ontogglefollow={() => toggleFollowRef()}
+    onstop={(id) => openStopRef(id)}
     onclose={() => {
       selectRef(null);
+      container.focus();
+    }}
+  />
+  {/key}
+{:else if stopId !== null}
+  {#key stopId}
+  <!-- A "Route here" button goes in through StopPanel's `actions` snippet (see its props); nothing is passed yet. -->
+  <StopPanel
+    {board}
+    state={boardState}
+    {nowSec}
+    live={status === 'live'}
+    {focusOnOpen}
+    bind:el={panelEl}
+    onselecttrip={(id) => openTripRef(id)}
+    onclose={() => {
+      selectStopRef(null);
       container.focus();
     }}
   />

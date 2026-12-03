@@ -1,27 +1,28 @@
 import type { TripDetail } from './api';
 
-export type SelectionState = {
+export type SelectionState<T = TripDetail> = {
   id: string | null;
-  detail: TripDetail | null;
+  detail: T | null;
   /** `error`: the fetch failed and nothing is shown yet; the next refresh retries by itself. */
   phase: 'loading' | 'ready' | 'gone' | 'error';
 };
 
-export type SelectionDeps = {
-  fetchTrip: (id: string, signal: AbortSignal) => Promise<TripDetail | null>;
+export type SelectionDeps<T = TripDetail> = {
+  /** The detail of `id`; null when the server no longer knows it. */
+  fetch: (id: string, signal: AbortSignal) => Promise<T | null>;
   pin: (id: string | null) => void;
-  onState: (s: SelectionState) => void;
+  onState: (s: SelectionState<T>) => void;
   refreshMs: number;
 };
 
-/** The selected trip: pins it, fetches its detail and refreshes it on a timer. */
-export class Selection {
+/** The selected trip (or stop, with a `pin` that does nothing): pins it, fetches its detail and refreshes it on a timer. */
+export class Selection<T = TripDetail> {
   private id: string | null = null;
-  private detail: TripDetail | null = null;
+  private detail: T | null = null;
   private ctl: AbortController | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor(private deps: SelectionDeps) {}
+  constructor(private deps: SelectionDeps<T>) {}
 
   select(id: string | null): void {
     if (id === this.id) return;
@@ -48,14 +49,14 @@ export class Selection {
     this.ctl = undefined;
   }
 
-  private emit(phase: SelectionState['phase']): void {
+  private emit(phase: SelectionState<T>['phase']): void {
     this.deps.onState({ id: this.id, detail: this.detail, phase });
   }
 
   private load(id: string): void {
     this.ctl?.abort();
     const ctl = (this.ctl = new AbortController());
-    this.deps.fetchTrip(id, ctl.signal).then(
+    this.deps.fetch(id, ctl.signal).then(
       (d) => {
         if (this.ctl !== ctl || this.id !== id) return; // superseded
         if (d === null) {
