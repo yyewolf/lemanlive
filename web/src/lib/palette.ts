@@ -57,7 +57,8 @@ export function contrast(fg: Rgb, bg: Rgb = MAP_BG, scale = 1): number {
 
 /** Least contrast a vehicle colour may have against the basemap. */
 export const MIN_CONTRAST = 3;
-/** What the 3D night light multiplies body colours by, at its darkest. */
+/** The floor palette contrast is checked at for 3D bodies: the walls' darkest multiplier is `WALL_FLOOR` (0.66, see sun.ts),
+ *  a roof is 1.00 by day and by night. */
 export const NIGHT = 0.6;
 
 /**

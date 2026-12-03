@@ -14,7 +14,7 @@ import { Declutter } from './declutter';
 import { ScreenProjector } from './screen';
 import { offset } from './geo';
 import { hiddenFarRim, labelOffset, Outline, outlineWidthMetres, outlineWidthPx } from './outline';
-import { FILL_DIRECTION, lightFor, MATERIAL, sunPosition } from './sun';
+import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_SCALE = 2.5;
 const GLOW_ALPHA = 0.18 * 255;
@@ -302,7 +302,6 @@ const LAMP_SPACING = 0.8; // metres either side of the centre line
 const LAMP_HEIGHT = 1; // metres above the rails
 const LAMP_RADIUS = 0.35; // metres
 const LAMP_MIN_PIXELS = 1.5;
-const SUN_COLOR: [number, number, number] = [255, 247, 235];
 
 /** The two headlamps of every leading car (night only): reused typed arrays, grown by doubling. */
 export class Headlights {
@@ -559,9 +558,9 @@ export class Vehicles {
   // created once; setSun changes their fields in place (DirectionalLight keeps its direction as a plain field and the
   // effect hands the same objects to every layer each draw)
   private ambientLight = new AmbientLight({ color: [255, 255, 255], intensity: 1 });
-  private sunLight = new DirectionalLight({ color: SUN_COLOR, intensity: 1, direction: [0, 0, -1] });
+  private sunLight = new DirectionalLight({ color: LIGHT_COLOR, intensity: 1, direction: [0, 0, -1] });
   // a fixed fill light from above that takes over as the sun goes down
-  private fillLight = new DirectionalLight({ color: SUN_COLOR, intensity: 0, direction: FILL_DIRECTION });
+  private fillLight = new DirectionalLight({ color: LIGHT_COLOR, intensity: 0, direction: FILL_DIRECTION });
   private lighting = new LightingEffect({ ambient: this.ambientLight, sun: this.sunLight, fill: this.fillLight });
   private sunMinute = NaN;
   private sunLon = NaN;

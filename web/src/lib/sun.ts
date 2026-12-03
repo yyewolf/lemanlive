@@ -43,8 +43,12 @@ export type Light = {
   night: boolean;
 };
 
-/** Phong material of the vehicle meshes; the layer and the brightness tests both read it. */
-export const MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 24, specularColor: [40, 40, 40] as [number, number, number] };
+/** Phong material of the vehicle meshes; the layer and the brightness tests both read it. Specular is zero: it would add
+ *  a grey that does not depend on the body colour, and body colours are meant to come out as the palette says. */
+export const MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 24, specularColor: [0, 0, 0] as [number, number, number] };
+
+/** All three lights are white, so a face's multiplier is the same on every channel. */
+export const LIGHT_COLOR: [number, number, number] = [255, 255, 255];
 
 /** Direction the fixed fill light travels (east, north, up): from above and slightly from the east. */
 export const FILL_DIRECTION: [number, number, number] = (() => {
@@ -61,15 +65,48 @@ const smooth = (x: number) => {
 /** Rounded to 1e-9 and never -0, so a due-south sun gives exactly 0 east. */
 const clean = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
 
-/** Light intensities by sun altitude (degrees). The sun fades in over 0..12, and a fixed fill light plus a higher ambient
- *  take over as the sun goes down (full at -6 and below), so body colours stay readable at night. All continuous. */
+/**
+ * The lighting is calibrated for a map seen from above: a face looking straight up (a roof) comes out at exactly 1.00 of
+ * the body colour at every sun altitude, so a vehicle is the same colour as its 2D symbol by day and by night; only the
+ * walls change, always between WALL_FLOOR and WALL_MAX of it and unlike one another.
+ *
+ *  - the ambient light is constant: it gives the shade side of a wall `WALL_FLOOR` (0.66);
+ *  - the fixed fill light (leaning from the east) and the sun share the rest, `TOP_LIFT` = 1 - 0.66 on a roof. The sun's
+ *    share rises with its altitude, fading in over 0..12 degrees; the fill makes up the difference, so it is strongest at night;
+ *  - walls: the sun and the fill together lift a wall by at most `WALL_LIFT` (0.22), so no wall passes 0.88. Where the
+ *    sun is low it cannot carry the roof, so its wall lift is limited (the fill lights the roof instead); higher up the
+ *    roof's share is the limit and the sun's wall lift shrinks as 1/tan(altitude).
+ *
+ * Everything is continuous in the altitude, and exactly the night values at and below 0 degrees.
+ */
+export const WALL_FLOOR = 0.66;
+export const WALL_MAX = 0.88;
+const TOP_LIFT = 1 - WALL_FLOOR;
+const WALL_LIFT = WALL_MAX - WALL_FLOOR;
+const FILL_UP = -FILL_DIRECTION[2]; // how squarely the fill lights a roof
+const FILL_SIDE = Math.abs(FILL_DIRECTION[0]); // and a wall facing east
+/** What one unit of fill intensity adds to a roof and to its best-facing wall, through the material's diffuse term. */
+const FILL_ROOF = MATERIAL.diffuse * FILL_UP;
+const FILL_WALL = MATERIAL.diffuse * FILL_SIDE;
+
+/** Light intensities by sun altitude (degrees): constant ambient, the sun, and the fill that completes the roof's brightness. */
 export function brightness(altitude: number): { ambient: number; sun: number; fill: number } {
-  const k = smooth((altitude - NIGHT_BELOW) / (12 - NIGHT_BELOW)); // 0 at night, 1 in full day
-  return {
-    ambient: 1.12 - 0.12 * k,
-    sun: altitude <= 0 ? 0 : 1.25 * smooth(altitude / 12),
-    fill: 0.35 * (1 - k),
-  };
+  const ambient = WALL_FLOOR / MATERIAL.ambient;
+  let sunRoof = 0; // what the sun adds to a roof, as a multiple of the base colour
+  let sun = 0;
+  if (altitude > 0) {
+    const a = (Math.min(altitude, 90) * Math.PI) / 180;
+    const sin = Math.sin(a);
+    const cos = Math.cos(a);
+    const tan = sin / cos;
+    // the sun's wall lift: the most that leaves the fill room to finish the roof within the wall budget, or what the roof takes
+    const k = 1 - (FILL_WALL / FILL_ROOF) * tan;
+    const wall = k > 1e-9 ? Math.min((WALL_LIFT - (FILL_WALL / FILL_ROOF) * TOP_LIFT) / k, TOP_LIFT / tan) : TOP_LIFT / tan;
+    const lift = smooth(altitude / 12) * Math.min(wall / cos, TOP_LIFT / sin); // sun intensity times the material's diffuse
+    sun = lift / MATERIAL.diffuse;
+    sunRoof = lift * sin;
+  }
+  return { ambient, sun, fill: Math.max(0, TOP_LIFT - sunRoof) / FILL_ROOF };
 }
 
 /** Deck lighting for a sun position. `direction` is the way the light travels (east, north, up): minus the unit vector

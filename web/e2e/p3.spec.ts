@@ -150,3 +150,33 @@ test('pitch 50: the band still shows on both sides of the selected train', async
   expect(col.inkAbove, JSON.stringify(col)).toBeGreaterThanOrEqual(1);
   expect(col.inkBelow, JSON.stringify(col)).toBeGreaterThanOrEqual(1);
 });
+
+// A roof, seen from above, is the palette colour of its vehicle: by day and at night, for every kind of body.
+for (const [iso, when] of [
+  ['2026-12-02T11:30:00+01:00', 'by day'],
+  ['2026-12-02T23:00:00+01:00', 'at night'],
+] as const) {
+  test(`roofs are the palette colour ${when} (within 6 % per channel)`, async ({ page }) => {
+    const specs = [
+      { id: 'r-ic', mode: 'rail', category: 'IC', line: 'IC5', dy: 0, ox: 13.5 }, // 8 cars: the 4th car's centre
+      { id: 'r-tram', mode: 'tram', category: 'T', line: '15', dy: 25, ox: 0 },
+      { id: 'r-bus', mode: 'bus', category: 'B', line: '3', dy: 50, ox: 0 },
+      { id: 'r-metro', mode: 'metro', category: 'M', line: 'm2', dy: 75, ox: 8 },
+      { id: 'r-boat', mode: 'boat', category: '', line: 'M1', dy: 100, ox: 0 },
+    ];
+    const { c, kx } = await stage(page, specs, iso);
+    await look(page, c, kx, 50, 17.5);
+    expect(await page.evaluate(() => (window as any).__lemanlive.level())).toBe('models');
+    const img = await pixels(page);
+    for (const s of specs) {
+      const want = await page.evaluate((id) => (window as any).__lemanlive.vehicles().find((v: any) => v.id === id).rgb as number[], s.id);
+      const at = await page.evaluate(([lon, lat]) => (window as any).__lemanlive.project(lon, lat) as { x: number; y: number }, [c.lon + (300 + s.ox) / kx, c.lat + s.dy / M] as const);
+      const got = await img.evaluate((d, [x, y]) => {
+        const i = (Math.round(y) * d.width + Math.round(x)) * 4;
+        return [d.data[i], d.data[i + 1], d.data[i + 2]];
+      }, [at.x, at.y] as const);
+      for (let k = 0; k < 3; k++) expect(Math.abs(got[k] - want[k]), `${s.id} ${when}: got ${got} want ${want}`).toBeLessThanOrEqual(0.06 * 255);
+    }
+    await shot(page, `p3-e2e-roofs-${iso.includes('T23') ? 'night' : 'day'}.png`);
+  });
+}

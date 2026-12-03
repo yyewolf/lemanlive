@@ -602,14 +602,14 @@ describe('Vehicles.setSun', () => {
     vehicles.setSun(noon, centre.lng, centre.lat);
     const first = [...direction];
     expect(first[2]).toBeLessThan(-0.9); // sun high: light travels down
-    expect(sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(sunLight.intensity).toBeCloseTo(brightness(67.2).sun, 2);
     vehicles.setSun(noon + 20_000, centre.lng, centre.lat); // same minute: untouched even if the light were changed
     sunLight.intensity = 0.123;
     vehicles.setSun(noon + 40_000, centre.lng, centre.lat);
     expect(sunLight.intensity).toBe(0.123);
     vehicles.setSun(noon + 60_000 * 600, centre.lng, centre.lat); // ten hours later: night
     expect(sunLight.intensity).toBe(0);
-    expect(ambientLight.intensity).toBeCloseTo(1.12, 6);
+    expect(ambientLight.intensity).toBeCloseTo(1.2, 6);
     expect(lights.sunLight).toBe(sunLight);
     expect(lights.sunLight.direction).toBe(direction);
     expect(lights.ambientLight).toBe(ambientLight);
@@ -621,14 +621,14 @@ describe('Vehicles.setSun', () => {
     vehicles.setSun(noon, centre.lng, centre.lat); // summer midday, sun above 12 degrees
     const day = brightness(60);
     expect(lights.fillLight.intensity).toBe(0);
-    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.sunLight.intensity).toBeCloseTo(brightness(67.2).sun, 2);
     expect(lights.ambientLight.intensity).toBeCloseTo(day.ambient, 6);
     vehicles.setSun(noon + 60_000 * 600, centre.lng, centre.lat); // deep night, sun below -6
     const night = brightness(-30);
-    expect(night.fill).toBeCloseTo(0.35, 6);
+    expect(night.fill).toBeCloseTo(0.6047, 3);
     expect(lights.fillLight.intensity).toBeCloseTo(night.fill, 6);
     expect(lights.sunLight.intensity).toBe(0);
-    expect(lights.ambientLight.intensity).toBeCloseTo(1.12, 6);
+    expect(lights.ambientLight.intensity).toBeCloseTo(1.2, 6);
   });
 
   it('recomputes within the same minute when the map centre moves by more than a degree', () => {
@@ -640,11 +640,12 @@ describe('Vehicles.setSun', () => {
     expect(lights.sunLight.intensity).toBe(0.123);
     centre.lng += 1;
     vehicles.setSun(noon, centre.lng, centre.lat);
-    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.sunLight.intensity).toBeCloseTo(brightness(67.2).sun, 2);
     lights.sunLight.intensity = 0.123;
     centre.lat -= 1.5;
     vehicles.setSun(noon, centre.lng, centre.lat);
-    expect(lights.sunLight.intensity).toBeCloseTo(1.25, 6);
+    expect(lights.sunLight.intensity).toBeGreaterThan(0.55);
+    expect(lights.sunLight.intensity).not.toBe(0.123);
   });
 });
 
