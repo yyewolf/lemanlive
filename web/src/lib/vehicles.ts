@@ -13,6 +13,7 @@ import { levelFor, type Level } from './zoom';
 import { Declutter } from './declutter';
 import { ScreenProjector } from './screen';
 import { offset } from './geo';
+import { tokenColor } from './token';
 import { hiddenFarRim, labelOffset, rimPx, Outline, outlineWidthMetres, outlineWidthPx } from './outline';
 import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
@@ -101,20 +102,6 @@ const RING_GAP_PX = 4; // the stroke's inner edge then clears the glyph by 3 px
  *  selection is a band under the body instead (see `Outline`). */
 export function ringRadiusPx(level: Exclude<Level, 'models'>, mode: Mode): number {
   return (level === 'dots' ? radiusFor(mode) : lengthFor(mode) / 2) + RING_GAP_PX;
-}
-
-/** A design token resolved once to RGB through a canvas. */
-function tokenColor(name: string, fallback: [number, number, number]): [number, number, number] {
-  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  if (!ctx || !value) return fallback;
-  const sentinel = '#010203';
-  ctx.fillStyle = sentinel;
-  ctx.fillStyle = value; // an unparsable value is ignored and leaves the sentinel
-  if (ctx.fillStyle === sentinel) return fallback;
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-  return [r, g, b];
 }
 
 const ICON_W = 24;
