@@ -7,6 +7,7 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 59,
+    "accel": 1,
     "dist": 0,
     "ok": false
   },
@@ -18,6 +19,7 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 60,
+    "accel": 1,
     "dist": 0,
     "ok": true
   },
@@ -29,7 +31,8 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 85,
-    "dist": 156.25,
+    "accel": 1,
+    "dist": 218.2458,
     "ok": true
   },
   {
@@ -40,7 +43,8 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 110,
-    "dist": 500,
+    "accel": 1,
+    "dist": 500.0,
     "ok": true
   },
   {
@@ -51,6 +55,7 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 175,
+    "accel": 1,
     "dist": 1000,
     "ok": true
   },
@@ -62,7 +67,8 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 240,
-    "dist": 2000,
+    "accel": 1,
+    "dist": 2000.0,
     "ok": true
   },
   {
@@ -73,6 +79,7 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 290,
+    "accel": 1,
     "dist": 3000,
     "ok": true
   },
@@ -84,7 +91,43 @@
       {"arr": 290, "dep": 290, "dist": 3000}
     ],
     "now": 291,
+    "accel": 1,
     "dist": 3000,
     "ok": false
+  },
+  {
+    "name": "braking into the stop",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 155,
+    "accel": 1,
+    "dist": 987.5,
+    "ok": true
+  },
+  {
+    "name": "short leg has no cruise",
+    "stops": [
+      {"arr": 0, "dep": 0, "dist": 0},
+      {"arr": 20, "dep": 20, "dist": 400}
+    ],
+    "now": 5,
+    "accel": 1,
+    "dist": 50.0,
+    "ok": true
+  },
+  {
+    "name": "gentle acceleration ramps longer",
+    "stops": [
+      {"arr": 0, "dep": 60, "dist": 0},
+      {"arr": 160, "dep": 190, "dist": 1000},
+      {"arr": 290, "dep": 290, "dist": 3000}
+    ],
+    "now": 85,
+    "accel": 0.5,
+    "dist": 156.25,
+    "ok": true
   }
 ]

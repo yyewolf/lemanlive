@@ -9,6 +9,13 @@ type Timing struct {
 	Dist     float64 // metres along the path
 }
 
+// Run is one stop of a vehicle's drawn movement: a Timing whose times may
+// fall between two seconds (see Motion).
+type Run struct {
+	Arr, Dep float64
+	Dist     float64 // metres along the path
+}
+
 // Ease maps linear progress 0..1 to eased progress: 3t²-2t³.
 func Ease(t float64) float64 {
 	return 3*t*t - 2*t*t*t
@@ -17,30 +24,55 @@ func Ease(t float64) float64 {
 // DistanceAt returns metres along the path at time now.
 // ok is false before the first Dep or after the last Arr; dist is then clamped
 // to the first or last stop's Dist. Dwelling (Arr <= now <= Dep) holds at the
-// stop's Dist.
-func DistanceAt(stops []Timing, now float64) (dist float64, ok bool) {
+// stop's Dist. Between two stops the vehicle speeds up at accel (m/s²),
+// cruises and brakes at the same rate; a leg too short in time for that
+// speeds up for its first half and brakes for the second.
+func DistanceAt(stops []Run, now, accel float64) (dist float64, ok bool) {
 	if len(stops) == 0 {
 		return 0, false
 	}
-	if now < float64(stops[0].Dep) {
+	if now < stops[0].Dep {
 		return stops[0].Dist, false
 	}
-	if last := stops[len(stops)-1]; now > float64(last.Arr) {
+	if last := stops[len(stops)-1]; now > last.Arr {
 		return last.Dist, false
 	}
 	for i, s := range stops {
-		if now >= float64(s.Arr) && now <= float64(s.Dep) {
+		if now >= s.Arr && now <= s.Dep {
 			return s.Dist, true
 		}
 		if i+1 < len(stops) {
 			next := stops[i+1]
-			if now > float64(s.Dep) && now < float64(next.Arr) {
-				progress := (now - float64(s.Dep)) / float64(next.Arr-s.Dep)
-				return s.Dist + Ease(progress)*(next.Dist-s.Dist), true
+			if now > s.Dep && now < next.Arr {
+				return s.Dist + covered(next.Dist-s.Dist, next.Arr-s.Dep, now-s.Dep, accel), true
 			}
 		}
 	}
 	return 0, false
+}
+
+// covered is how far into a leg of d metres (signed) driven in total seconds
+// the vehicle is after elapsed seconds.
+func covered(d, total, elapsed, accel float64) float64 {
+	length := math.Abs(d)
+	if length == 0 {
+		return 0
+	}
+	ramp, peak := total/2, 2*length/total
+	if disc := accel*accel*total*total - 4*accel*length; accel > 0 && disc >= 0 {
+		peak = (accel*total - math.Sqrt(disc)) / 2
+		ramp = peak / accel
+	}
+	var c float64
+	switch left := total - elapsed; {
+	case elapsed < ramp:
+		c = peak * elapsed * elapsed / (2 * ramp)
+	case left < ramp:
+		c = length - peak*left*left/(2*ramp)
+	default:
+		c = peak * (elapsed - ramp/2)
+	}
+	return math.Copysign(c, d)
 }
 
 // Effective applies per-stop delays to scheduled timings and forces times to
