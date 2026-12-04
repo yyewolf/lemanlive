@@ -121,9 +121,29 @@ Measured with the two extracts above on a 12-core machine:
 - Memory: the whole server peaked at 2.1 GiB resident (`VmHWM`) over a start with no snapshot cache, a full routed rebuild and the cache write, with routing on two workers. In the real-feed test the peak heap of a routed rebuild was about 700 MiB above the same rebuild without routing (budget: 800 MiB), most of it the graph itself; the resident growth is larger, about 1.3 GiB, because the Go runtime keeps freed pages. The 2.1 GiB figure was measured before the graph held the roads outside bus relations (it was 42 MB then); expect about 0.6 GiB more. Before routing was limited to two workers the server peaked at 3.2 GB.
 - Quality: about 98.4 % of rail legs between Swiss stops follow track (71 % of all rail legs, because legs abroad outside the Rhône-Alpes extract stay straight lines), and about 97.8 % of bus legs between Swiss stops follow a road (78.5 % of all bus legs; 92.8 % and 74 % over bus-relation roads alone). Rail routes never turn by more than 120 degrees at a junction and never reverse between two stops; a leg that would need either stays a straight line.
 - Payload: a `/api/trips` response for the Geneva view (`bbox=6.0,46.15,6.3,46.3&zoom=12`, 08:00, about 1,400 trips, 353 distinct paths) is about 287 KB gzipped (1.1 MB raw), down from about 740 KB (1.85 MB raw); the 400 KB target is met. A zoom-13 window over central Geneva went from 533 KB to 198 KB gzipped. Each distinct encoded path is sent once in `paths` and a trip names it with `pathRef` (a list response has no inline `path`; SSE `trip` events and `GET /api/trips/{id}` keep it inline). Stop distances are whole metres (at most 0.5 m off). Decoding the response on the client takes about 25 ms instead of 59 ms, because each distinct path is decoded once and its geometry is shared.
-- `GET /api/status` lists, per feed, `geometry`: leg counts by routing outcome (`routed`, `no_match`, `no_path`, `too_long`, `straight_mode`) and the number of distinct `paths`.
+- `GET /api/status` lists, per feed, `geometry`: leg counts by routing outcome (`routed`, `traced` for a leg routed on its line's published trace, `no_match`, `no_path`, `too_long`, `straight_mode`) and the number of distinct `paths`.
 
 Use the full France extract (5.1 GB) only once French feeds are added.
+
+### Published line traces
+
+The router picks a plausible street, not always the one the line takes: a bus is kept to the roads of bus route relations first, so between two far stops it may follow another line's roads. Where an operator publishes where its lines drive, a feed can name that source under `traces` in `feeds.yaml`:
+
+```yaml
+    traces:
+      - url: "https://vector.sitg.ge.ch/arcgis/rest/services/TPG_LIGNES/FeatureServer/0/query?where=1%3D1&outFields=LIGNE&outSR=4326&geometryPrecision=6&f=geojson"
+        operator: Transports Publics Genevois   # agency_name of the trips
+        line_property: LIGNE                    # feature property holding the route_short_name
+        attribution: "Line traces: SITG"
+```
+
+The source is a GeoJSON FeatureCollection of LineString or MultiLineString features in WGS 84 (a URL or a local file); the features of a line may come in any number, order and direction. The one configured is the tpg network from the canton of Geneva's open data (SITG), which needs no key. Line names are compared without case or leading zeros ("02" is line 2).
+
+The trace is not drawn: it selects the roads or tracks of the graph within 10 m of it, and a leg of that line is first routed over those alone, any road for a bus. So the path keeps the graph's geometry, one-way streets and carriageways. A leg the trace cannot route (a gap in it, a stop it does not pass, a diversion in the timetable) is routed like any other. Without a graph the traces are not used.
+
+Measured on the Geneva view (72 tpg lines, 161 distinct paths, 1,800 km): 5,870 legs of the feed are routed on a trace, and the length where a path ran more than 20 m from its line's trace between two stops that are on it fell from 28.7 km to 6.4 km. Line 84 from Plan-les-Ouates to Viry took other lines' roads over 53 % of its length; it now follows its own. What is left is mostly where the timetable's stops are not on the trace at all (lines 10, 17 and 51 on the day measured).
+
+The file is kept in the cache directory (`<feed>.traces-<n>.geojson`) and fetched again when a rebuild finds it older than 7 days. If the source cannot be fetched the copy is used; without one the lines are routed as before, with a warning in the log. The attribution is added to the feed's while the traces are in use. Adding, removing or changing a source rebuilds the paths at the next start.
 
 The server reads the graph once at start and applies it while it rebuilds the timetable snapshot. After building or replacing the graph, restart the server. It notices that the cached snapshot was routed with a different graph (or none), serves that snapshot at once and re-routes in the background; the new routes appear when that rebuild finishes. Later rebuilds (daily at 03:30 Zurich, or when a feed changes) use the graph too. A graph with another format version is ignored with a warning: rebuild it with `make graph`.
 
