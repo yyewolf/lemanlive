@@ -76,11 +76,16 @@ func TestNewGraph_StructBothWays(t *testing.T) {
 func TestWriteLoad_KeepsStructAndReadsVersion1(t *testing.T) {
 	g := line(StructBridge, KindRail)
 	p := filepath.Join(t.TempDir(), "g.bin")
-	f, _ := os.Create(p)
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := g.Write(f); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	back, err := Load(p)
 	if err != nil || !reflect.DeepEqual(back.Struct, g.Struct) {
 		t.Fatalf("%v %v", err, back.Struct)
@@ -89,13 +94,21 @@ func TestWriteLoad_KeepsStructAndReadsVersion1(t *testing.T) {
 	// the same graph in the version 1 layout: no Struct array
 	var raw bytes.Buffer
 	zw := gzip.NewWriter(&raw)
-	zw.Write([]byte(magic))
-	for _, v := range []any{uint32(1), uint32(len(g.Lat)), uint32(len(g.To)), g.Lat, g.Lon, g.Off, g.To, g.Kind} {
-		binary.Write(zw, binary.LittleEndian, v)
+	if _, err := zw.Write([]byte(magic)); err != nil {
+		t.Fatal(err)
 	}
-	zw.Close()
+	for _, v := range []any{uint32(1), uint32(len(g.Lat)), uint32(len(g.To)), g.Lat, g.Lon, g.Off, g.To, g.Kind} {
+		if err := binary.Write(zw, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	p1 := filepath.Join(t.TempDir(), "v1.bin")
-	os.WriteFile(p1, raw.Bytes(), 0o644)
+	if err := os.WriteFile(p1, raw.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	old, err := Load(p1)
 	if err != nil || !reflect.DeepEqual(old.To, g.To) {
 		t.Fatal(err)
