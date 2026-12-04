@@ -90,6 +90,8 @@ The Search button (top left; under the status line on a phone) or the `/` key op
 
 The base map is OpenFreeMap (OpenStreetMap data). The Aerial button switches to imagery, remembered between visits: swisstopo SWISSIMAGE (© swisstopo) everywhere, sharp in Switzerland and coarse elsewhere, with IGN orthophotos (© IGN, Géoplateforme) over France. Both are keyless and the browser fetches them directly; the credits show in the attribution while Aerial is on.
 
+The Relief button makes the map a surface: the ground takes its height from [Mapterhorn](https://mapterhorn.com)'s elevation tiles (keyless, built from the swisstopo and IGN surveys around the lake, © Mapterhorn in the attribution), and on the dark map the slopes are shaded. It is on by default and the choice is remembered; a flat map fetches no elevation. Vehicles, stops and their labels are drawn at the height of the ground under them. Three things it does not do: a vehicle in a tunnel or on a viaduct rides the surface (the timetable has no heights), a mountain in front of a vehicle does not hide it (the vehicles are drawn over the map, not in it), and the cars of a train stay level on a slope, each at its own height.
+
 ## Track and road geometry
 
 Vehicles follow tracks and roads when a graph built from OpenStreetMap is available. Trains, trams and the like run on the railway ways of their kind. A bus is routed over the roads that OpenStreetMap bus route relations run on; where that fails (a stop no relation passes, or relations that do not join up) the leg is routed again over every road a bus can drive on (motorway down to residential, and service roads tagged for buses). Without it they move in straight lines between stops; the server starts and works either way.

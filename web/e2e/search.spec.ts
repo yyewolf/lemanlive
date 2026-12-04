@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { snap, startFixtureServer, STYLE } from './fixture';
+import { snap, startFixtureServer, STYLE, flat } from './fixture';
 
 // The fixture feed on Wednesday 2 December 2026 at 07:50 (as e2e/journey.spec.ts): the S10 leaves "Genève, gare Cornavin"
 // at 08:00 for Annemasse. "la" finds two of its stops: Lancy-Pont-Rouge (it starts with it) and Plainpalais.
@@ -17,6 +17,7 @@ test.beforeAll(async () => {
 test.afterAll(() => server.stop());
 test.beforeEach(async ({ page }) => {
   await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 const ANNEMASSE = '8501010';

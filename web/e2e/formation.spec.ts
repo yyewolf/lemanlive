@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { snap, startFixtureServer, STYLE } from './fixture';
+import { snap, startFixtureServer, STYLE, flat } from './fixture';
 
 // Two fixture servers: Wednesday 2 December 08:10 (the SZU train S10 is running) and Saturday 5 December 07:05 (only a bus is).
 let rail = { baseURL: '', stop: () => {} };
@@ -21,6 +21,7 @@ test.afterAll(() => {
 });
 test.beforeEach(async ({ page }) => {
   await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 const TRAIN = 'ch:20261202:t_rail';
@@ -95,6 +96,7 @@ test('as a model, the train is drawn with its real number of cars; a 404 leaves 
   // the same view with a service that knows nothing
   const other = await page.context().newPage();
   await other.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(other);
   const asked404 = await stubFormations(other, null);
   const o = hook(other);
   await other.goto(`${rail.baseURL}/?debug=1`);

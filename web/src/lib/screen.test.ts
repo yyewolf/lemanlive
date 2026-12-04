@@ -31,6 +31,32 @@ describe('ScreenProjector', () => {
     expect(p.y).toBeCloseTo(400, 1);
   });
 
+  it('relief, seen from straight above: a point higher than the centre is nearer the camera, so further from the middle', () => {
+    p.setView(6.1, 46, 17, 0, 0, 1000, 800, 400);
+    p.project(6.1 + 0.001, 46, 400);
+    const level = p.x - 500;
+    expect(level).toBeCloseTo(0.001 * PX_LON, 6); // at the centre's own height: as on a flat map
+    p.project(6.1 + 0.001, 46); // no height given: the centre's
+    expect(p.x - 500).toBeCloseTo(level, 9);
+    const d = (0.5 * 800) / Math.tan(0.6435011087932844 / 2);
+    const ppm = (512 * 2 ** 17) / (40075016.686 * Math.cos((46 * Math.PI) / 180));
+    p.project(6.1 + 0.001, 46, 500);
+    expect(p.x - 500).toBeCloseTo((level * d) / (d - 100 * ppm), 6);
+    expect(p.y).toBeCloseTo(400, 6);
+  });
+
+  it('relief, pitched: a point above the centre of the view is drawn above it, by the sine of the pitch', () => {
+    p.setView(6.1, 46, 17, 0, 60, 1000, 800, 400);
+    const d = (0.5 * 800) / Math.tan(0.6435011087932844 / 2);
+    const rise = (100 * (512 * 2 ** 17)) / (40075016.686 * Math.cos((46 * Math.PI) / 180)); // 100 m in pixels
+    expect(p.project(6.1, 46, 500)).toBe(true);
+    expect(p.x).toBeCloseTo(500, 6);
+    expect(p.y).toBeCloseTo(400 - (rise * Math.sin(Math.PI / 3) * d) / (d - rise * 0.5), 6);
+    // and one below it under it
+    p.project(6.1, 46, 300);
+    expect(p.y).toBeCloseTo(400 + (rise * Math.sin(Math.PI / 3) * d) / (d + rise * 0.5), 6);
+  });
+
   it('pitched: ahead is foreshortened and smaller, behind is larger', () => {
     p.setView(6.1, 46, 17, 0, 60, 1000, 800);
     const d = (0.5 * 800) / Math.tan(0.6435011087932844 / 2);

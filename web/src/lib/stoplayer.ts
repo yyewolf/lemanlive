@@ -2,6 +2,7 @@ import { ScatterplotLayer, TextLayer } from '@deck.gl/layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Stop } from './api';
 import { Declutter, HOLD_MS } from './declutter';
+import { groundBase, groundEpoch, groundFrame, groundZ } from './ground';
 import { ScreenProjector } from './screen';
 import { nameShown, pickStop, STOP_ZOOM, stopShown, stopTier, type StopTier } from './stops';
 import { tokenColor } from './token';
@@ -62,6 +63,7 @@ export class StopLayers {
   private muted: Rgb = tokenColor('--color-muted', [160, 165, 173]);
   private paper: Rgb = tokenColor('--color-paper', [27, 30, 36]);
   private bg: Rgb = tokenColor('--color-map-bg', [20, 23, 28]);
+  private ground = -1; // the ground epoch the markers were last placed for
   private pickPoints: { id: string; x: number; y: number }[] = [];
 
   constructor(private map: MapLibreMap) {}
@@ -125,6 +127,13 @@ export class StopLayers {
     const pitch = map.getPitch();
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
+    groundFrame(map);
+    const ground = groundEpoch();
+    if (ground !== this.ground) {
+      // the heights of the ground changed under the markers (elevation tiles arrived, relief was switched)
+      this.ground = ground;
+      this.dirty = true;
+    }
     const moved = c.lng !== cam.lng || c.lat !== cam.lat || zoom !== cam.zoom || bearing !== cam.bearing || pitch !== cam.pitch || w !== cam.w || h !== cam.h;
     if (!moved && !this.dirty && now > this.settleUntil) return this.out;
     if (moved || this.dirty) this.settleUntil = now + HOLD_MS + 100; // names held under a bigger one go after HOLD_MS
@@ -153,7 +162,7 @@ export class StopLayers {
       this.ring = sel ? [sel] : [];
     }
 
-    this.projector.setView(c.lng, c.lat, zoom, bearing, pitch, w, h);
+    this.projector.setView(c.lng, c.lat, zoom, bearing, pitch, w, h, groundBase());
     const named = this.named;
     const d = this.declutter;
     d.reserve(named.length);
@@ -165,7 +174,7 @@ export class StopLayers {
       d.w[i] = boxW;
       d.h[i] = NAME_BOX_H;
       d.rank[i] = it === this.selected ? -1 : it.tier;
-      if (this.projector.project(it.stop.lon, it.stop.lat)) {
+      if (this.projector.project(it.stop.lon, it.stop.lat, groundZ(it.stop.lon, it.stop.lat))) {
         d.x[i] = this.projector.x + this.offsetOf(it)[0] + boxW / 2; // the name starts to the right of its marker
         d.y[i] = this.projector.y;
         d.dist[i] = Math.hypot(this.projector.x - w / 2, this.projector.y - h / 2);
@@ -271,7 +280,7 @@ export class StopLayers {
   private positionOf = (i: Item, { target }: { target: Target }) => {
     target[0] = i.stop.lon;
     target[1] = i.stop.lat;
-    target[2] = 0;
+    target[2] = groundZ(i.stop.lon, i.stop.lat);
     return target as unknown as Float64Array;
   };
 }

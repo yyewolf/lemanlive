@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { snap, startFixtureServer, STYLE } from './fixture';
+import { snap, startFixtureServer, STYLE, flat } from './fixture';
 
 // The fixture feed on Wednesday 2 December 08:10: three rail stations (Cornavin also has a tram), one tram stop
 // (Plainpalais), and three trams leaving Cornavin from 10:00.
@@ -10,6 +10,7 @@ test.beforeAll(async () => {
 test.afterAll(() => server.stop());
 test.beforeEach(async ({ page }) => {
   await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 type Drawn = { id: string; name: string; lon: number; lat: number; named: boolean };

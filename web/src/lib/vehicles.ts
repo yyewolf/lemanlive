@@ -16,6 +16,7 @@ import { ScreenProjector } from './screen';
 import { offset } from './geo';
 import { tokenColor } from './token';
 import { BodyLine, labelOffset } from './outline';
+import { groundBase, groundEpoch, groundFrame, groundZ } from './ground';
 import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_ALPHA = 0.18 * 255;
@@ -178,7 +179,7 @@ export class VehicleBuffers {
       this.ids[i] = v.id;
       this.positions[i * 3] = v.lon;
       this.positions[i * 3 + 1] = v.lat;
-      this.positions[i * 3 + 2] = 0;
+      this.positions[i * 3 + 2] = groundZ(v.lon, v.lat);
       this.angles[i] = -shapeBearing(v, metresPerPixel); // deck rotates counter-clockwise, bearings run clockwise
       this.sizes[i] = lengthFor(v.mode);
       this.colors[i * 4] = c[0];
@@ -289,7 +290,7 @@ export class CarScene {
         b.owner[n] = vi;
         b.positions[n * 3] = mx;
         b.positions[n * 3 + 1] = my;
-        b.positions[n * 3 + 2] = 0;
+        b.positions[n * 3 + 2] = groundZ(mx, my);
         b.orientations[n * 3] = 0;
         b.orientations[n * 3 + 1] = yawFor(bearing);
         b.orientations[n * 3 + 2] = 0;
@@ -344,7 +345,7 @@ export class Headlights {
       const n = this.count++;
       this.positions[n * 3] = this.spot[0];
       this.positions[n * 3 + 1] = this.spot[1];
-      this.positions[n * 3 + 2] = LAMP_HEIGHT * raise;
+      this.positions[n * 3 + 2] = LAMP_HEIGHT * raise + groundZ(this.spot[0], this.spot[1]);
       this.radii[n] = LAMP_RADIUS * widen;
       this.colors[n * 4] = LAMP_COLOR[0];
       this.colors[n * 4 + 1] = LAMP_COLOR[1];
@@ -579,6 +580,7 @@ export class Vehicles {
   private drawnSelected: string | null = null;
   private drawnOverImagery = false;
   private drawnUnder: unknown[] = [];
+  private drawnGround = -1; // the ground epoch of the last drawing (see lib/ground.ts)
   private drawnNight = false;
 
   constructor(private map: MapLibreMap) {
@@ -664,6 +666,7 @@ export class Vehicles {
       selected === this.drawnSelected &&
       this.overImagery === this.drawnOverImagery &&
       this.under === this.drawnUnder &&
+      groundEpoch() === this.drawnGround &&
       // the labels and the headlights are drawn from the shapes level on
       (lvl === 'dots' || (!this.declutter.holding && this.widthsEpoch === widthEpoch && this.night === this.drawnNight)) &&
       now - this.drawnAt < STILL_MAX_MS &&
@@ -680,6 +683,7 @@ export class Vehicles {
     this.drawnSelected = selected;
     this.drawnOverImagery = this.overImagery;
     this.drawnUnder = this.under;
+    this.drawnGround = groundEpoch();
     this.drawnNight = this.night;
     this.drawnVehiclesAt.record(vs);
     return false;
@@ -687,6 +691,7 @@ export class Vehicles {
 
   /** Draws the vehicles of this frame, unless the picture on screen is still the right one (see `still`). */
   update(vs: Vehicle[], zoom: number, selected: string | null): void {
+    groundFrame(this.map);
     const centre = this.map.getCenter();
     const lvl = levelFor(zoom, this.seen ? this.lvl : null);
     if (this.still(vs, zoom, selected, lvl, centre)) return;
@@ -801,7 +806,7 @@ export class Vehicles {
     const canvas = map.getCanvas();
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
-    this.projector.setView(centre.lng, centre.lat, zoom, map.getBearing(), map.getPitch(), w, h);
+    this.projector.setView(centre.lng, centre.lat, zoom, map.getBearing(), map.getPitch(), w, h, groundBase());
     const sel = this.selectedLabel;
     for (let i = 0; i < n; i++) {
       const v = data[i];
@@ -809,7 +814,7 @@ export class Vehicles {
       d.w[i] = this.labelWidths[i];
       d.h[i] = LABEL_BOX_H;
       d.rank[i] = v.id === sel ? -1 : (LABEL_RANK[v.mode] ?? 3);
-      if (this.projector.project(v.lon, v.lat)) {
+      if (this.projector.project(v.lon, v.lat, groundZ(v.lon, v.lat))) {
         const px = this.projector.x;
         const py = this.projector.y;
         if (v.id === sel) {
@@ -840,10 +845,11 @@ export class Vehicles {
     const o = this.body;
     if (this.bodyFor !== v || o.count < 2) return;
     const p = this.projector;
-    if (!p.project(o.points[0], o.points[1])) return;
+    if (!p.project(o.points[0], o.points[1], groundZ(o.points[0], o.points[1]))) return;
     const ax = p.x;
     const ay = p.y;
-    if (!p.project(o.points[(o.count - 1) * 2], o.points[(o.count - 1) * 2 + 1])) return;
+    const last = (o.count - 1) * 2;
+    if (!p.project(o.points[last], o.points[last + 1], groundZ(o.points[last], o.points[last + 1]))) return;
     const kind = kindFor(v.mode);
     const half = (widthOf(kind) * widthBoost(kind, zoom)) / this.mpp / 2;
     labelOffset(ax - p.x, ay - p.y, half, boxW, LABEL_BOX_H, SELECTED_LABEL_GAP, SELECTED_LABEL_RISE, r);
@@ -1022,7 +1028,7 @@ export class Vehicles {
   private positionOf = (v: Vehicle, { target }: { target: Target }) => {
     target[0] = v.lon;
     target[1] = v.lat;
-    target[2] = 0;
+    target[2] = groundZ(v.lon, v.lat);
     return target as unknown as Float64Array;
   };
 

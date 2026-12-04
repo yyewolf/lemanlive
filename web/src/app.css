@@ -96,12 +96,14 @@ body {
 /* the locate button (lib/user-position-layer.ts): off, locating, on, or no position to be had. It sits beside the zoom
    buttons, not under them: an open panel covers what is below the compass, and this button is for then too. */
 .maplibregl-ctrl-top-right .maplibregl-ctrl-group.locate-ctrl { position: absolute; top: 0; right: calc(var(--target) + var(--rule-w)); }
-/* the Aerial toggle, beside the locate button for the same reason */
+/* the Aerial and Relief toggles, beside the locate button for the same reason (side by side there, stacked under the zoom buttons on a narrow screen) */
 /* only where the panel is a side drawer (640 px and up, see TripPanel.svelte): a bottom sheet leaves the column free,
    and a narrow screen has the status line along the top */
 @media (min-width: 640px) {
   .maplibregl-ctrl-top-right .maplibregl-ctrl-group.basemap-ctrl { position: absolute; top: 0; right: calc(2 * (var(--target) + var(--rule-w))); border-top: 0; }
+  .maplibregl-ctrl-group.basemap-ctrl { display: flex; }
   .maplibregl-ctrl-group.basemap-ctrl button { height: var(--target); }
+  .maplibregl-ctrl-group.basemap-ctrl button + button { border-top: 0; border-left: var(--rule-w) solid var(--color-rule); }
 }
 .maplibregl-ctrl-group button.locate { display: grid; place-items: center; padding: 0; color: var(--color-ink-2); }
 .locate .core, .locate .slash { display: none; }

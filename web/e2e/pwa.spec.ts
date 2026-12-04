@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { startFixtureServer, STYLE } from './fixture';
+import { startFixtureServer, STYLE, flat } from './fixture';
 
 // The e2e bundle is a production build with the debug hook (VITE_DEBUG=1 only adds the hook), so import.meta.env.PROD is true
 // and the service worker registers here.
@@ -12,6 +12,7 @@ test.afterAll(() => stop());
 test.beforeEach(async ({ context }) => {
   // context.route, not page.route: only it also catches the requests the worker itself makes
   await context.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(context);
 });
 
 const cacheKeys = (page: Page) =>

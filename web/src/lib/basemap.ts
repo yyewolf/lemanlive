@@ -1,4 +1,5 @@
 import type * as maplibregl from 'maplibre-gl';
+import { SHADE } from './terrain';
 import { tokenColor } from './token';
 
 export type Basemap = 'dark' | 'aerial';
@@ -240,7 +241,8 @@ function layersOf(map: maplibregl.Map): maplibregl.LayerSpecification[] | null {
   }
 }
 
-const own = (id: string) => id === SWISS || id === IGN;
+// the imagery layers, and the relief shading (lib/terrain.ts shows and hides that one itself)
+const own = (id: string) => id === SWISS || id === IGN || id === SHADE;
 
 function setPaint(map: maplibregl.Map, s: MapState, id: string, prop: string, value: unknown) {
   const k = `${id}\0${prop}`;

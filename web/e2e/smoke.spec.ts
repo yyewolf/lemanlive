@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 
-import { snap } from './fixture';
+import { snap, flat } from './fixture';
 const repo = path.resolve(import.meta.dirname, '../..');
 
 let server: ChildProcess | undefined;
@@ -89,6 +89,7 @@ const STYLE = {
 };
 test.beforeEach(async ({ page }) => {
   if (!process.env.E2E_REMOTE_STYLE) await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 /** The trip panel: the region holding the Follow button (its accessible name is the trip's title). */
