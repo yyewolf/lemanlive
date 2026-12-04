@@ -152,6 +152,9 @@ test('dense labels: 30 vehicles within 40 px show no overlapping labels, and the
     const l = (window as any).__lemanlive;
     const mDeg = 111195.0802;
     const kx = mDeg * Math.cos((c.lat * Math.PI) / 180);
+    // the fixture's train is pulling out of Lancy-Pont-Rouge at this hour: held where it is, so that nothing moves
+    // between the two looks at the labels below
+    l.freeze(true);
     l.camera({ lon: c.lon, lat: c.lat, zoom: 15, pitch: 0 }); // 1.66 m per pixel: 40 px is 66 m
     let seed = 11;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;

@@ -1,9 +1,10 @@
 # Base images are pinned by digest; Dependabot keeps them current.
 # The web and Go stages run on the build host's platform and cross-compile,
 # so a multi-arch build needs no emulation.
-FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS web
+FROM --platform=$BUILDPLATFORM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS web
 WORKDIR /src/web
-RUN corepack enable
+# Node 25 no longer bundles corepack; install the pnpm pinned in packageManager.
+RUN npm install -g pnpm@11.5.2
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./

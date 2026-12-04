@@ -150,7 +150,7 @@ func tramBusWest() *Graph {
 
 func TestNearEdges_ConsidersBothDirectionKinds(t *testing.T) {
 	g := tramBusWest()
-	hits := g.nearEdges(geo.Point{6.007, 46.50003}, 40, KindBus, 4)
+	hits := g.nearEdges(geo.Point{6.007, 46.50003}, 40, KindBus, nil, 4)
 	if len(hits) != 1 {
 		t.Fatal(hits)
 	}
@@ -165,17 +165,17 @@ func TestNearEdges_ConsidersBothDirectionKinds(t *testing.T) {
 
 func TestNearEdges_RadiusKindAndLimit(t *testing.T) {
 	g := tramBusWest()
-	if hits := g.nearEdges(geo.Point{6.007, 46.5002}, 40, KindBus, 4); len(hits) != 1 { // 22 m
+	if hits := g.nearEdges(geo.Point{6.007, 46.5002}, 40, KindBus, nil, 4); len(hits) != 1 { // 22 m
 		t.Fatal(hits)
 	}
-	if hits := g.nearEdges(geo.Point{6.007, 46.5005}, 40, KindBus, 4); len(hits) != 0 { // 55 m
+	if hits := g.nearEdges(geo.Point{6.007, 46.5005}, 40, KindBus, nil, 4); len(hits) != 0 { // 55 m
 		t.Fatal(hits)
 	}
-	if hits := g.nearEdges(geo.Point{6.007, 46.50003}, 40, KindRail, 4); len(hits) != 0 {
+	if hits := g.nearEdges(geo.Point{6.007, 46.50003}, 40, KindRail, nil, 4); len(hits) != 0 {
 		t.Fatal(hits)
 	}
 	sq := square() // four rail edges meet around the corner: limit applies, nearest first
-	hits := sq.nearEdges(geo.Point{6.0, 46.5}, 150, KindRail, 2)
+	hits := sq.nearEdges(geo.Point{6.0, 46.5}, 150, KindRail, nil, 2)
 	if len(hits) != 2 || hits[0].Dist > hits[1].Dist {
 		t.Fatal(hits)
 	}
@@ -205,7 +205,7 @@ func TestNearEdges_OneHitPerNode(t *testing.T) {
 	// 30 m north. The stop projects onto the joint: A counts once, as the node.
 	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(500, 0), m(-500, 10), m(500, 10), m(-500, 20), m(500, 20), m(-500, 30), m(500, 30)},
 		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {3, 4, KindRail, false}, {5, 6, KindRail, false}, {7, 8, KindRail, false}})
-	hits := g.nearEdges(m(0, -3), 150, KindRail, 4)
+	hits := g.nearEdges(m(0, -3), 150, KindRail, nil, 4)
 	if len(hits) != 4 || !hits[0].AtNode || hits[0].N != 1 {
 		t.Fatalf("%+v", hits)
 	}
@@ -220,7 +220,7 @@ func TestNearEdges_BridgeCrossingKeepsBoth(t *testing.T) {
 	// two tracks crossing at the origin with no shared node (a bridge)
 	g := mkGraph([]geo.Point{m(-500, 0), m(500, 0), m(0, -500), m(0, 500)},
 		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
-	if hits := g.nearEdges(m(0.2, 0.2), 150, KindRail, 4); len(hits) != 2 || hits[0].AtNode || hits[1].AtNode {
+	if hits := g.nearEdges(m(0.2, 0.2), 150, KindRail, nil, 4); len(hits) != 2 || hits[0].AtNode || hits[1].AtNode {
 		t.Fatalf("%+v", hits)
 	}
 }
@@ -231,7 +231,7 @@ func TestNearEdges_ShortSwitchTakesOneSlot(t *testing.T) {
 	// still gets one.
 	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(0.8, 0), m(500, 0), m(500, -40), m(-500, 6), m(500, 6)},
 		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {2, 4, KindRail, false}, {1, 4, KindRail, false}, {5, 6, KindRail, false}})
-	hits := g.nearEdges(m(0.4, -1), 150, KindRail, 2)
+	hits := g.nearEdges(m(0.4, -1), 150, KindRail, nil, 2)
 	parallel := false
 	for _, h := range hits {
 		parallel = parallel || math.Abs(h.Dist-7) < 0.1
@@ -253,7 +253,7 @@ func TestNearEdges_EndNodeOfHitEdgeTakesNoSlot(t *testing.T) {
 		pts = append(pts, m(-500, y), m(5, y), m(500, y))
 		edges = append(edges, EdgeIn{n, n + 1, KindRail, false}, EdgeIn{n + 1, n + 2, KindRail, false})
 	}
-	hits := mkGraph(pts, edges).nearEdges(m(0, -2), 150, KindRail, 4)
+	hits := mkGraph(pts, edges).nearEdges(m(0, -2), 150, KindRail, nil, 4)
 	var inside []float64
 	for _, h := range hits {
 		if !h.AtNode {

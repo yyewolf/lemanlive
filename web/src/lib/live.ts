@@ -4,7 +4,7 @@ import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
 import { dimsFrom, type Formation } from './formation';
 import { GeomTable } from './geomtable';
 import { reversals, type PathGeom, type Pose, type Reversals } from './path';
-import { distanceAt, distanceInto, ease, effective, type At, type Timing } from './position';
+import { distanceAt, distanceInto, ease, effective, motion, profileOf, type At, type Profile, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
 
@@ -98,7 +98,9 @@ const band = (zoom: number) => (zoom < 9 ? 0 : zoom < 11 ? 1 : 2);
 type Tracked = {
   t0: number;
   sched: Timing[];
-  eff: Timing[];
+  /** The movement drawn: the timetable with delays applied, made drivable (see `motion`). */
+  run: Timing[];
+  profile: Profile;
   end: number; // effective last arrival, seconds after t0
   length: number; // train length, metres
   /** Where the path reverses: its folds that have a stop within 30 m, each with that stop. */
@@ -283,11 +285,11 @@ export class Live {
       this.trips.delete(id);
       return;
     }
-    const d = distanceInto(t.eff, at, this.at);
+    const d = distanceInto(t.run, at, t.profile.accel, this.at);
     if (!d.ok) return;
     const v = t.vehicle;
     const dist = blended(t, d.dist, this.frameMs);
-    placeOnPath(dist, at, t.rev, t.eff, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
+    placeOnPath(dist, at, t.rev, t.run, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
     v.geom.poseAt(v.drawDist, POSE);
     v.lon = POSE.lon;
     v.lat = POSE.lat;
@@ -409,11 +411,11 @@ export class Live {
         if (t) {
           const nowMs = this.clock();
           const at = (nowMs + this.offsetMs) / 1000 - t.t0;
-          const shown = distanceAt(t.eff, at);
-          t.eff = effective(t.sched, e.delays);
-          t.end = lastArrival(t.eff);
+          const shown = distanceAt(t.run, at, t.profile.accel);
+          t.run = motion(effective(t.sched, e.delays), t.profile);
+          t.end = lastArrival(t.run);
           // Keep the dot where it is drawn and let it slide to the new timing.
-          const next = distanceAt(t.eff, at);
+          const next = distanceAt(t.run, at, t.profile.accel);
           const from = shown.ok && next.ok ? blended(t, shown.dist, nowMs) : 0;
           t.blend = shown.ok && next.ok ? { offset: from - next.dist, startMs: nowMs } : undefined;
         }
@@ -459,15 +461,17 @@ export class Live {
       return;
     }
     const sched: Timing[] = dto.stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
-    const eff = effective(sched, dto.delays);
     const rev = reversals(geom.folds, sched.map((s) => s.dist));
     const mode = dto.mode as Mode;
+    const profile = profileOf(mode);
+    const run = motion(effective(sched, dto.delays), profile);
     const dims = this.dimsOf(dto.id, mode, dto.category);
     this.trips.set(dto.id, {
       t0: dto.t0,
       sched,
-      eff,
-      end: lastArrival(eff),
+      run,
+      profile,
+      end: lastArrival(run),
       length: trainLength(dims),
       rev,
       latch: new Uint8Array(rev.at.length),
@@ -506,10 +510,10 @@ function blended(t: Tracked, dist: number, nowMs: number): number {
     return dist;
   }
   const d = dist + b.offset * (1 - ease(Math.max(k, 0)));
-  return Math.min(Math.max(d, t.eff[0].dist), t.eff[t.eff.length - 1].dist);
+  return Math.min(Math.max(d, t.run[0].dist), t.run[t.run.length - 1].dist);
 }
 
-const lastArrival = (eff: Timing[]) => (eff.length ? eff[eff.length - 1].arr : -Infinity);
+const lastArrival = (run: Timing[]) => (run.length ? run[run.length - 1].arr : -Infinity);
 
 function grow(b: Box, pad: number): Box {
   const w = (b.maxLon - b.minLon) * pad;

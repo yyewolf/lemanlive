@@ -109,6 +109,15 @@ func (s *Store) swap(snap *Snapshot) {
 	}
 }
 
+// geometryID identifies what the paths of a build are routed with: the graph
+// and, with one, the line trace sources of cfgs. "" means straight lines.
+func (s *Store) geometryID(cfgs []FeedConfig) string {
+	if s.router == nil {
+		return s.graphID
+	}
+	return s.graphID + tracesID(cfgs)
+}
+
 func (s *Store) cachePath() string { return filepath.Join(s.cacheDir, "snapshot.gob") }
 
 // Rebuild downloads (when changed) and builds every feed for yesterday, today
@@ -151,11 +160,19 @@ func (s *Store) build(ctx context.Context, cfgs []FeedConfig, now time.Time) (*S
 		if err != nil {
 			return nil, fmt.Errorf("build %s: %w", cfg.ID, err)
 		}
+		if s.router != nil && len(cfg.Traces) > 0 {
+			var credits []string
+			fd.Traces, credits = LoadTraces(ctx, cfg, s.cacheDir, now)
+			for _, c := range credits {
+				fd.Info.Attribution += "; " + c
+			}
+		}
 		ApplyGeometry(fd, s.router)
+		fd.Traces = nil
 		feeds = append(feeds, fd)
 	}
 	snap := Assemble(feeds, now)
-	snap.GraphID = s.graphID
+	snap.GraphID = s.geometryID(cfgs)
 	clear(feeds) // Assemble copied the trips; let the feed data go
 	return snap, nil
 }
@@ -185,8 +202,8 @@ func (s *Store) Run(ctx context.Context, cfgs []FeedConfig) {
 	now := s.now()
 	if newestDay(s.Snapshot()) < gtfs.DayOf(now, zurich) {
 		s.rebuild(ctx, cfgs)
-	} else if cached := s.Snapshot(); len(cached.Trips) > 0 && cached.GraphID != s.graphID {
-		slog.Info("track graph changed since the cache was written, rebuilding", "was", cached.GraphID, "now", s.graphID)
+	} else if cached := s.Snapshot(); len(cached.Trips) > 0 && cached.GraphID != s.geometryID(cfgs) {
+		slog.Info("track graph or line traces changed since the cache was written, rebuilding", "was", cached.GraphID, "now", s.geometryID(cfgs))
 		s.rebuild(ctx, cfgs)
 	}
 	s.ready.Store(true)

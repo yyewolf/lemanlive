@@ -22,15 +22,78 @@ type LegRouter interface {
 	Leg(a, b geo.Point, ks railgraph.Kinds) ([]geo.Point, railgraph.LegResult)
 }
 
-// legKey identifies one cached leg.
+// TraceRouter is a LegRouter that can also keep a leg to a line's published
+// trace; *railgraph.Router is one.
+type TraceRouter interface {
+	LegRouter
+	LegOn(a, b geo.Point, ks railgraph.Kinds, only *railgraph.EdgeSet) ([]geo.Point, railgraph.LegResult)
+	EdgesOn(lines [][]geo.Point, ks railgraph.Kinds, tol float64) *railgraph.EdgeSet
+}
+
+// legKey identifies one cached leg. trace is 0 or names the edge set of the
+// line's trace (see traceSets): two lines may drive between the same two
+// stops by different streets.
 type legKey struct {
 	from, to uint32
 	ks       railgraph.Kinds
+	trace    uint16
 }
 
 type legVal struct {
-	pts []geo.Point
-	res railgraph.LegResult
+	pts    []geo.Point
+	res    railgraph.LegResult
+	traced bool // routed on the line's trace
+}
+
+// traceSets gives each (trace, kinds) in use the edges of the graph on it.
+type traceSets struct {
+	r    TraceRouter
+	by   map[[2]string]int // operator, lineKey -> index into traces
+	all  []Trace
+	ids  map[[2]int]uint16 // trace index, kinds -> id; 0 when no edge is on it
+	sets []*railgraph.EdgeSet
+}
+
+func newTraceSets(traces []Trace, r LegRouter) *traceSets {
+	tr, ok := r.(TraceRouter)
+	if !ok || len(traces) == 0 {
+		return nil
+	}
+	ts := &traceSets{r: tr, by: map[[2]string]int{}, all: traces, ids: map[[2]int]uint16{}, sets: []*railgraph.EdgeSet{nil}}
+	for i, t := range traces {
+		ts.by[[2]string{t.Operator, t.Line}] = i
+	}
+	return ts
+}
+
+// onTrace widens a mode's kinds for routing on a trace: the trace says which
+// roads a bus takes, so it need not be a road of a bus route relation.
+func onTrace(ks railgraph.Kinds) railgraph.Kinds {
+	if ks == railgraph.KindBus {
+		return railgraph.KindBus | railgraph.KindRoad
+	}
+	return ks
+}
+
+// idFor returns the id of the edge set for t's line, 0 without one.
+func (ts *traceSets) idFor(t *Trip, ks railgraph.Kinds) uint16 {
+	if ts == nil || ks == 0 {
+		return 0
+	}
+	i, ok := ts.by[[2]string{t.Operator, lineKey(t.Line)}]
+	if !ok {
+		return 0
+	}
+	k := [2]int{i, int(ks)}
+	id, ok := ts.ids[k]
+	if !ok {
+		if set := ts.r.EdgesOn(ts.all[i].Lines, onTrace(ks), traceTol); set.Len() > 0 && len(ts.sets) < 1<<16 {
+			id = uint16(len(ts.sets))
+			ts.sets = append(ts.sets, set)
+		}
+		ts.ids[k] = id
+	}
+	return id
 }
 
 // seqKey identifies a distinct (kinds, stop sequence) as a string of bytes.
@@ -39,18 +102,20 @@ type seqKey string
 // seqOut is the shared result for one stop sequence.
 type seqOut struct {
 	ks    railgraph.Kinds
+	trace uint16
 	stops []uint32
 	path  [][2]float64
 	dist  []float32
 	bbox  [4]float64
 }
 
-// stopsKey identifies one shared Stops slice (all trips sharing it share the
-// sequence and mode).
+// stopsKey identifies one shared Stops slice as one line drives it (all trips
+// sharing it share the sequence and mode; trips of two lines may share it).
 type stopsKey struct {
 	first *StopTime
 	n     int
 	ks    railgraph.Kinds
+	trace uint16
 }
 
 // ApplyGeometry replaces each trip's straight Path with a routed one, rewrites
@@ -58,8 +123,12 @@ type stopsKey struct {
 // one Path slice and one Stops-Dist computation. Legs are cached per
 // (from stop, to stop, kinds) while the paths are built, and computed on
 // min(GOMAXPROCS, maxRouteWorkers) workers. r == nil is a no-op.
-// Counts go to fd.Info.Geometry with keys "routed", "no_match", "no_path",
-// "too_long", "straight_mode" (legs), and "paths" (distinct paths).
+// Where fd.Traces has the published trace of a trip's line (same operator and
+// line name) and r is a TraceRouter, a leg is first routed over the roads or
+// tracks on that trace alone, and like any other leg where that fails.
+// Counts go to fd.Info.Geometry with keys "routed", "traced" (routed on a
+// trace), "no_match", "no_path", "too_long", "straight_mode" (legs), and
+// "paths" (distinct paths).
 func ApplyGeometry(fd *FeedData, r LegRouter) {
 	if r == nil {
 		return
@@ -72,23 +141,28 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 		so    *seqOut
 	}
 	var distinct []shared
+	traces := newTraceSets(fd.Traces, r)
+	keyOf := func(t *Trip) stopsKey {
+		ks := railgraph.KindsFor(t.Mode)
+		return stopsKey{&t.Stops[0], len(t.Stops), ks, traces.idFor(t, ks)}
+	}
 	for i := range fd.Trips {
 		t := &fd.Trips[i]
 		if len(t.Stops) < 2 {
 			continue
 		}
-		sk := stopsKey{&t.Stops[0], len(t.Stops), railgraph.KindsFor(t.Mode)}
+		sk := keyOf(t)
 		if _, ok := byStops[sk]; ok {
 			continue
 		}
-		buf := make([]byte, 1, 1+4*len(t.Stops))
-		buf[0] = byte(sk.ks)
+		buf := make([]byte, 3, 3+4*len(t.Stops))
+		buf[0], buf[1], buf[2] = byte(sk.ks), byte(sk.trace), byte(sk.trace>>8)
 		for _, s := range t.Stops {
 			buf = append(buf, byte(s.Stop), byte(s.Stop>>8), byte(s.Stop>>16), byte(s.Stop>>24))
 		}
 		so, ok := seqs[seqKey(buf)]
 		if !ok {
-			so = &seqOut{ks: sk.ks, stops: make([]uint32, len(t.Stops))}
+			so = &seqOut{ks: sk.ks, trace: sk.trace, stops: make([]uint32, len(t.Stops))}
 			for j, s := range t.Stops {
 				so.stops[j] = s.Stop
 			}
@@ -98,13 +172,15 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 		distinct = append(distinct, shared{t.Stops, so})
 	}
 
-	legs := computeLegs(fd, seqs, r)
+	legs := computeLegs(fd, seqs, r, traces)
 
-	counts := map[string]int{"routed": 0, "no_match": 0, "no_path": 0, "too_long": 0, "straight_mode": 0}
+	counts := map[string]int{"routed": 0, "traced": 0, "no_match": 0, "no_path": 0, "too_long": 0, "straight_mode": 0}
 	for k, v := range legs {
 		switch {
 		case k.ks == 0:
 			counts["straight_mode"]++
+		case v.traced:
+			counts["traced"]++
 		case v.res == railgraph.LegRouted:
 			counts["routed"]++
 		case v.res == railgraph.LegNoMatch:
@@ -131,18 +207,18 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 		if len(t.Stops) < 2 {
 			continue
 		}
-		so := byStops[stopsKey{&t.Stops[0], len(t.Stops), railgraph.KindsFor(t.Mode)}]
+		so := byStops[keyOf(t)]
 		t.Path, t.BBox = so.path, so.bbox
 	}
 }
 
 // computeLegs routes every distinct leg of every sequence on at most maxRouteWorkers goroutines.
-func computeLegs(fd *FeedData, seqs map[seqKey]*seqOut, r LegRouter) map[legKey]legVal {
+func computeLegs(fd *FeedData, seqs map[seqKey]*seqOut, r LegRouter, traces *traceSets) map[legKey]legVal {
 	set := make(map[legKey]struct{})
 	for _, so := range seqs {
 		for i := 1; i < len(so.stops); i++ {
 			if so.stops[i-1] != so.stops[i] {
-				set[legKey{so.stops[i-1], so.stops[i], so.ks}] = struct{}{}
+				set[legKey{so.stops[i-1], so.stops[i], so.ks, so.trace}] = struct{}{}
 			}
 		}
 	}
@@ -167,6 +243,12 @@ func computeLegs(fd *FeedData, seqs map[seqKey]*seqOut, r LegRouter) map[legKey]
 					continue // straight mode: the router is never asked
 				}
 				a, b := stopPoint(fd, k.from), stopPoint(fd, k.to)
+				if k.trace != 0 {
+					if pts, res := traces.r.LegOn(a, b, onTrace(k.ks), traces.sets[k.trace]); res == railgraph.LegRouted && len(pts) >= 2 {
+						vals[i] = legVal{pts, res, true}
+						continue
+					}
+				}
 				vals[i].pts, vals[i].res = r.Leg(a, b, k.ks)
 				if vals[i].res == railgraph.LegRouted && len(vals[i].pts) < 2 {
 					// both stops snap to one point: no path between them, draw it straight
@@ -218,7 +300,7 @@ func buildPath(fd *FeedData, so *seqOut, legs map[legKey]legVal, straight bool) 
 		if straight || so.stops[i] == so.stops[i+1] || so.ks == 0 {
 			continue
 		}
-		if l := legs[legKey{so.stops[i], so.stops[i+1], so.ks}]; l.res == railgraph.LegRouted {
+		if l := legs[legKey{so.stops[i], so.stops[i+1], so.ks, so.trace}]; l.res == railgraph.LegRouted {
 			legPts[i] = l.pts
 		}
 	}

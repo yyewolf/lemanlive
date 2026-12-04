@@ -18,6 +18,7 @@ type vector struct {
 	Name  string       `json:"name"`
 	Stops []vectorStop `json:"stops"`
 	Now   float64      `json:"now"`
+	Accel float64      `json:"accel"`
 	Dist  float64      `json:"dist"`
 	OK    bool         `json:"ok"`
 }
@@ -44,7 +45,7 @@ func TestDistanceAtVectors(t *testing.T) {
 	}
 	for _, v := range vectors {
 		t.Run(v.Name, func(t *testing.T) {
-			dist, ok := DistanceAt(toTimings(v.Stops), v.Now)
+			dist, ok := DistanceAt(runs(toTimings(v.Stops)), v.Now, v.Accel)
 			if ok != v.OK {
 				t.Fatalf("ok = %v, want %v", ok, v.OK)
 			}
@@ -91,4 +92,12 @@ func TestEffective(t *testing.T) {
 			t.Fatalf("Effective = %+v, want %+v", got, sched)
 		}
 	})
+}
+
+func runs(ts []Timing) []Run {
+	out := make([]Run, len(ts))
+	for i, s := range ts {
+		out[i] = Run{Arr: float64(s.Arr), Dep: float64(s.Dep), Dist: s.Dist}
+	}
+	return out
 }

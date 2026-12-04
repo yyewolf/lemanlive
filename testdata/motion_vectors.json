@@ -1,0 +1,50 @@
+[
+  {
+    "name": "a feasible timetable is left alone",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 0},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 400}, {"arr": 120, "dep": 120, "dist": 800}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 400}, {"arr": 120, "dep": 120, "dist": 800}]
+  },
+  {
+    "name": "two stops in the same minute take time from the leg before",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 0},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 400}, {"arr": 60, "dep": 60, "dist": 800}, {"arr": 180, "dep": 180, "dist": 1200}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 40, "dep": 40, "dist": 400}, {"arr": 80, "dep": 80, "dist": 800}, {"arr": 180, "dep": 180, "dist": 1200}]
+  },
+  {
+    "name": "only the stops around the short leg move",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 0},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 100}, {"arr": 180, "dep": 180, "dist": 500}, {"arr": 180, "dep": 180, "dist": 900}, {"arr": 300, "dep": 300, "dist": 1000}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 100}, {"arr": 160, "dep": 160, "dist": 500}, {"arr": 200, "dep": 200, "dist": 900}, {"arr": 300, "dep": 300, "dist": 1000}]
+  },
+  {
+    "name": "a stop without a published dwell gets one, taken from the leg into it",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 12},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 300}, {"arr": 120, "dep": 120, "dist": 600}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 51, "dep": 60, "dist": 300}, {"arr": 120, "dep": 120, "dist": 600}]
+  },
+  {
+    "name": "a published dwell is kept",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 12},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 90, "dist": 300}, {"arr": 150, "dep": 150, "dist": 600}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 90, "dist": 300}, {"arr": 150, "dep": 150, "dist": 600}]
+  },
+  {
+    "name": "a short published dwell is topped up",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 12},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 66, "dist": 300}, {"arr": 150, "dep": 150, "dist": 600}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 54, "dep": 66, "dist": 300}, {"arr": 150, "dep": 150, "dist": 600}]
+  },
+  {
+    "name": "a trip that cannot be driven in its time is left alone",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 12},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 10, "dep": 10, "dist": 5000}, {"arr": 20, "dep": 20, "dist": 10000}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 10, "dep": 10, "dist": 5000}, {"arr": 20, "dep": 20, "dist": 10000}]
+  },
+  {
+    "name": "a long leg at top speed spreads the shift over both stops",
+    "profile": {"accel": 1, "maxSpeed": 25, "dwell": 0},
+    "stops": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 60, "dep": 60, "dist": 100}, {"arr": 120, "dep": 120, "dist": 2600}, {"arr": 300, "dep": 300, "dist": 2700}],
+    "want": [{"arr": 0, "dep": 0, "dist": 0}, {"arr": 27.5, "dep": 27.5, "dist": 100}, {"arr": 152.5, "dep": 152.5, "dist": 2600}, {"arr": 300, "dep": 300, "dist": 2700}]
+  }
+]

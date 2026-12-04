@@ -56,6 +56,9 @@ type FeedData struct {
 	Info  FeedInfo
 	Stops []Stop
 	Trips []Trip
+	// Traces are the published line traces ApplyGeometry routes on; not kept
+	// in the snapshot.
+	Traces []Trace
 }
 
 type Snapshot struct {
@@ -64,7 +67,8 @@ type Snapshot struct {
 	Stops []Stop
 	Trips []Trip
 	ByID  map[string]int // trip id -> index
-	// GraphID identifies the track graph the paths were routed with; "" for none.
+	// GraphID identifies the track graph and the line trace sources the paths
+	// were routed with; "" for none.
 	GraphID string
 }
 
