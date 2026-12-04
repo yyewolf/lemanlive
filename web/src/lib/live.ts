@@ -4,7 +4,7 @@ import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
 import { dimsFrom, type Formation } from './formation';
 import { GeomTable } from './geomtable';
 import { reversals, type PathGeom, type Pose, type Reversals } from './path';
-import { distanceAt, distanceInto, ease, effective, motion, profileOf, type At, type Profile, type Timing } from './position';
+import { distanceAt, distanceInto, ease, effective, lagged, motion, profileOf, timeToReach, type At, type Profile, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
 
@@ -85,7 +85,12 @@ const FRESH_MS = 30_000;
 const JOIN_MS = 2_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
-const BLEND_MS = 4_000; // new delays move the dot to its new position over this long
+const BLEND_MS = 4_000; // a dot found behind its new timing catches up over this long
+/** A dot found ahead of its new timing waits for it (never runs backwards), unless that would take longer than this. */
+const HOLD_MAX_S = 90;
+/** ... then it fades out where it is and back in where it should be, over this long. */
+const SWAP_MS = 1_200;
+const SAME_DIST_M = 0.5;
 const MIN_PATH_M = 1; // a shorter path draws no vehicle
 const INLINE_ONLY = new GeomTable(undefined);
 const POSE: Pose = { lon: 0, lat: 0, bearing: 0 };
@@ -98,9 +103,12 @@ const band = (zoom: number) => (zoom < 9 ? 0 : zoom < 11 ? 1 : 2);
 type Tracked = {
   t0: number;
   sched: Timing[];
-  /** The movement drawn: the timetable with delays applied, made drivable (see `motion`). */
+  /** The movement drawn: the timetable with delays applied, departures lagged (see `lagged`), made drivable (see
+   *  `motion`). */
   run: Timing[];
   profile: Profile;
+  /** The predicted first departure: from then on the vehicle is drawn, at its first stop while the lag holds it. */
+  firstDep: number;
   end: number; // effective last arrival, seconds after t0
   length: number; // train length, metres
   /** Where the path reverses: its folds that have a stop within 30 m, each with that stop. */
@@ -108,9 +116,16 @@ type Tracked = {
   /** Per cusp, whether the leg has switched there (see placeOnPath); a re-added trip starts afresh. */
   latch: Uint8Array;
   vehicle: Vehicle;
-  /** Rendering only: metres still to be removed from the position after a timing change. */
-  blend?: { offset: number; startMs: number };
+  /** Rendering only: how the drawn dot rejoins its timing after a change of it. */
+  blend?: Blend;
 };
+
+/**
+ * slide: the dot was behind; `offset` (negative metres) is eased away over BLEND_MS.
+ * hold: the dot was ahead; it stays at `dist` until its timing gets there.
+ * swap: it was too far ahead to wait; it fades out `offset` metres ahead, then in on its timing.
+ */
+type Blend = { kind: 'slide' | 'swap'; offset: number; startMs: number } | { kind: 'hold'; dist: number };
 
 export class Live {
   readonly status: Readable<Status>;
@@ -286,15 +301,16 @@ export class Live {
       return;
     }
     const d = distanceInto(t.run, at, t.profile.accel, this.at);
-    if (!d.ok) return;
+    const ok = d.ok || waiting(t, at);
+    if (!ok && !t.blend) return;
     const v = t.vehicle;
-    const dist = blended(t, d.dist, this.frameMs);
+    const dist = blended(t, d.dist, ok, this.frameMs);
     placeOnPath(dist, at, t.rev, t.run, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
     v.geom.poseAt(v.drawDist, POSE);
     v.lon = POSE.lon;
     v.lat = POSE.lat;
     v.bearing = POSE.bearing;
-    v.alpha = this.frameAlpha;
+    v.alpha = this.frameAlpha * fade;
     this.out.push(v);
   };
 
@@ -408,17 +424,7 @@ export class Live {
       delay: (e) => {
         this.touch();
         const t = this.trips.get(e.id);
-        if (t) {
-          const nowMs = this.clock();
-          const at = (nowMs + this.offsetMs) / 1000 - t.t0;
-          const shown = distanceAt(t.run, at, t.profile.accel);
-          t.run = motion(effective(t.sched, e.delays), t.profile);
-          t.end = lastArrival(t.run);
-          // Keep the dot where it is drawn and let it slide to the new timing.
-          const next = distanceAt(t.run, at, t.profile.accel);
-          const from = shown.ok && next.ok ? blended(t, shown.dist, nowMs) : 0;
-          t.blend = shown.ok && next.ok ? { offset: from - next.dist, startMs: nowMs } : undefined;
-        }
+        if (t) this.retime(t, effective(t.sched, e.delays));
       },
       cancel: (e) => {
         this.touch();
@@ -440,16 +446,50 @@ export class Live {
     this.updateStatus(now);
   }
 
+  /**
+   * Gives `t` new effective timings without moving its dot backwards: from where it is drawn now it catches up
+   * (slide), waits for the new timing to come by (hold) or, if that would take long, fades over to it (swap).
+   */
+  private retime(t: Tracked, eff: Timing[]): void {
+    const nowMs = this.clock();
+    const at = (nowMs + this.offsetMs) / 1000 - t.t0;
+    const accel = t.profile.accel;
+    const was = distanceAt(t.run, at, accel);
+    const wasOk = was.ok || waiting(t, at);
+    const prev = t.blend;
+    const shown = wasOk || prev ? blended(t, was.dist, wasOk, nowMs) : undefined;
+    t.run = drawn(eff, t.profile);
+    t.firstDep = eff.length ? eff[0].dep : Infinity;
+    t.end = lastArrival(t.run);
+    t.blend = undefined;
+    if (shown === undefined) return; // not drawn: nothing to keep continuous
+    const next = distanceAt(t.run, at, accel);
+    next.ok ||= waiting(t, at);
+    const offset = shown - next.dist;
+    if (prev?.kind === 'swap' && nowMs - prev.startMs < SWAP_MS) {
+      t.blend = { kind: 'swap', offset, startMs: prev.startMs }; // the fade under way goes on, towards the new timing
+    } else if (offset < -SAME_DIST_M) {
+      if (next.ok) t.blend = { kind: 'slide', offset, startMs: nowMs };
+    } else if (offset > SAME_DIST_M) {
+      t.blend =
+        timeToReach(t.run, at, shown, accel) - at <= HOLD_MAX_S
+          ? { kind: 'hold', dist: shown }
+          : { kind: 'swap', offset, startMs: nowMs };
+    }
+  }
+
   private replaceTrips(list: TripDTO[], paths?: string[]): void {
-    const keep = this.pinned === null ? undefined : this.trips.get(this.pinned);
-    this.trips.clear();
+    const prev = this.trips;
+    this.trips = new Map();
     const table = (this.table = new GeomTable(paths, undefined, this.table));
-    for (const dto of list) this.addTrip(dto, table);
+    for (const dto of list) this.addTrip(dto, table, prev);
+    const keep = this.pinned === null ? undefined : prev.get(this.pinned);
     if (keep && this.pinned !== null && !this.trips.has(this.pinned)) this.trips.set(this.pinned, keep);
   }
 
   /** `table` resolves `pathRef` of a list response; a trip with an inline path (stream, detail) needs none. */
-  private addTrip(dto: TripDTO, table: GeomTable = INLINE_ONLY): void {
+  /** A trip already drawn (in `this.trips`, or in `prev` while a response replaces them) keeps its dot continuous. */
+  private addTrip(dto: TripDTO, table: GeomTable = INLINE_ONLY, prev?: Map<string, Tracked>): void {
     if (dto.cancelled) {
       this.trips.delete(dto.id);
       return;
@@ -464,13 +504,15 @@ export class Live {
     const rev = reversals(geom.folds, sched.map((s) => s.dist));
     const mode = dto.mode as Mode;
     const profile = profileOf(mode);
-    const run = motion(effective(sched, dto.delays), profile);
+    const eff = effective(sched, dto.delays);
+    const run = drawn(eff, profile);
     const dims = this.dimsOf(dto.id, mode, dto.category);
-    this.trips.set(dto.id, {
+    const t: Tracked = {
       t0: dto.t0,
       sched,
       run,
       profile,
+      firstDep: eff.length ? eff[0].dep : Infinity,
       end: lastArrival(run),
       length: trainLength(dims),
       rev,
@@ -491,7 +533,17 @@ export class Live {
         legLo: 0,
         legHi: 0,
       },
-    });
+    };
+    const old = prev?.get(dto.id) ?? this.trips.get(dto.id);
+    if (old && old.t0 === dto.t0 && old.profile === profile && samePath(old, geom, sched)) {
+      // from the timing it was drawn with, the fresh one is reached as after a delay update
+      t.run = old.run;
+      t.firstDep = old.firstDep;
+      t.blend = old.blend;
+      if (old.latch.length === t.latch.length) t.latch = old.latch;
+      this.retime(t, eff);
+    }
+    this.trips.set(dto.id, t);
   }
 
   private updateStatus(nowMs: number): void {
@@ -500,17 +552,48 @@ export class Live {
   }
 }
 
-/** The distance to draw: the model's distance plus what is left of a timing-change blend. Clears a finished blend. */
-function blended(t: Tracked, dist: number, nowMs: number): number {
+/** Opacity of the vehicle `blended` last placed (a swap fades it); set by every call. */
+let fade = 1;
+
+/**
+ * The distance to draw: the model's distance `dist` (`ok`: the model has the vehicle on its way) as what is left of a
+ * timing-change blend changes it. Sets `fade`. Clears a finished blend.
+ */
+function blended(t: Tracked, dist: number, ok: boolean, nowMs: number): number {
+  fade = 1;
   const b = t.blend;
   if (!b) return dist;
-  const k = (nowMs - b.startMs) / BLEND_MS;
+  if (b.kind === 'hold') {
+    if (dist >= b.dist) {
+      t.blend = undefined;
+      return dist;
+    }
+    return b.dist;
+  }
+  const k = Math.max(0, (nowMs - b.startMs) / (b.kind === 'swap' ? SWAP_MS : BLEND_MS));
   if (k >= 1) {
     t.blend = undefined;
     return dist;
   }
-  const d = dist + b.offset * (1 - ease(Math.max(k, 0)));
+  let d = dist;
+  if (b.kind === 'slide') d += b.offset * (1 - ease(k));
+  else if (k < 0.5) {
+    d += b.offset; // fading out where it was
+    fade = 1 - 2 * k;
+  } else fade = ok ? 2 * k - 1 : 0; // fading in where it is, unless it is not on its way yet
   return Math.min(Math.max(d, t.run[0].dist), t.run[t.run.length - 1].dist);
+}
+
+/** The movement drawn for effective timings: departures lagged, then made drivable. */
+const drawn = (eff: Timing[], p: Profile) => motion(lagged(eff), p);
+
+/** Whether the vehicle stands at its first stop past the predicted departure there, while the lag holds it. */
+const waiting = (t: Tracked, at: number) => at >= t.firstDep && at <= t.end;
+
+/** Whether a trip sent again runs where `old` ran: same stops at the same distances along a path as long. */
+function samePath(old: Tracked, geom: PathGeom, sched: Timing[]): boolean {
+  if (Math.abs(old.vehicle.geom.length - geom.length) > 1 || old.sched.length !== sched.length) return false;
+  return sched.every((s, i) => Math.abs(s.dist - old.sched[i].dist) < 1);
 }
 
 const lastArrival = (run: Timing[]) => (run.length ? run[run.length - 1].arr : -Infinity);

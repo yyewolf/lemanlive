@@ -54,6 +54,44 @@ export function distanceInto(stops: Timing[], now: number, accel: number, out: A
   return out;
 }
 
+/** Drawn departures trail the predicted ones by this much at most (see `lagged`)... */
+export const DEPART_LAG_S = 30;
+/** ... and by no more than this share of the run to the next stop. */
+export const DEPART_LAG_SHARE = 0.25;
+
+/**
+ * Delayed departures for drawing: each stop (but the last) is left `maxLag` seconds after `eff` says, or `share` of
+ * the time to the next arrival if that is less; the arrivals stay. A late departure shows in the realtime feed only
+ * once the train has stayed past it (the delay grows while it waits); drawn this way the vehicle has hardly moved when
+ * that news comes, so it need not be taken back. Apply before `motion`, which keeps the shortened legs drivable.
+ */
+export function lagged(eff: Timing[], maxLag = DEPART_LAG_S, share = DEPART_LAG_SHARE): Timing[] {
+  return eff.map((s, i) => {
+    if (i + 1 >= eff.length) return s;
+    const lag = Math.max(0, Math.min(maxLag, (eff[i + 1].arr - s.dep) * share));
+    return { arr: s.arr, dep: s.dep + lag, dist: s.dist };
+  });
+}
+
+/**
+ * The first time from `from` on at which `stops` (driven at `accel`) reach `dist` metres, by bisection (distance never
+ * decreases with time), or Infinity if they never do.
+ */
+export function timeToReach(stops: Timing[], from: number, dist: number, accel: number): number {
+  if (stops.length === 0) return Infinity;
+  const end = stops[stops.length - 1].arr;
+  if (distanceAt(stops, from, accel).dist >= dist) return from;
+  if (from >= end || stops[stops.length - 1].dist < dist) return Infinity;
+  let lo = from;
+  let hi = end;
+  for (let i = 0; i < 40 && hi - lo > 0.05; i++) {
+    const mid = (lo + hi) / 2;
+    if (distanceAt(stops, mid, accel).dist >= dist) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
 /** How far into a leg of `d` metres (signed) driven in `total` seconds the vehicle is after `elapsed` seconds. */
 function covered(d: number, total: number, elapsed: number, accel: number): number {
   const length = Math.abs(d);

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { distanceAt, effective, motion, profileOf, type Profile, type Timing } from './position';
+import { distanceAt, effective, lagged, motion, profileOf, timeToReach, type Profile, type Timing } from './position';
 
 type Vector = { name: string; stops: Timing[]; now: number; accel: number; dist: number; ok: boolean };
 
@@ -117,5 +117,42 @@ describe('motion', () => {
       expect(at.dist - prev).toBeLessThanOrEqual(p.maxSpeed * 0.5 + 1e-6);
       prev = at.dist;
     }
+  });
+});
+
+describe('lagged', () => {
+  const eff: Timing[] = [
+    { arr: 0, dep: 0, dist: 0 },
+    { arr: 200, dep: 220, dist: 3500 },
+    { arr: 260, dep: 260, dist: 4000 },
+  ];
+
+  it('leaves each stop up to 30 s or a quarter of the run late and arrives on time', () => {
+    expect(lagged(eff)).toEqual([
+      { arr: 0, dep: 30, dist: 0 }, // 200 s run: 30 s
+      { arr: 200, dep: 230, dist: 3500 }, // 40 s run: 10 s
+      { arr: 260, dep: 260, dist: 4000 }, // the last stop is left alone
+    ]);
+  });
+
+  it('never makes a departure earlier', () => {
+    expect(lagged([{ arr: 0, dep: 10, dist: 0 }, { arr: 10, dep: 10, dist: 5 }])[0].dep).toBe(10);
+  });
+});
+
+describe('timeToReach', () => {
+  const stops: Timing[] = [
+    { arr: 0, dep: 0, dist: 0 },
+    { arr: 100, dep: 100, dist: 1000 },
+  ];
+
+  it('finds when a distance is reached, or now if it already is', () => {
+    expect(timeToReach(stops, 10, 500, 0.5)).toBeCloseTo(50, 1);
+    expect(timeToReach(stops, 60, 500, 0.5)).toBe(60);
+  });
+
+  it('is Infinity for a distance never reached', () => {
+    expect(timeToReach(stops, 0, 2000, 0.5)).toBe(Infinity);
+    expect(timeToReach([], 0, 1, 0.5)).toBe(Infinity);
   });
 });

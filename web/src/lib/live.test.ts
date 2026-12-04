@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { Labels } from './vehicles';
 import { ageText, Live, statusWord, type Transport } from './live';
-import { distanceAt, effective, motion, profileOf } from './position';
+import { distanceAt, effective, lagged, motion, profileOf } from './position';
 import { decodePolyline } from './polyline';
 import { makePath, type PathGeom } from './path';
 import { dimsFor, trainLength } from './chain';
@@ -61,7 +61,7 @@ const geom = () => makePath(decodePolyline(PATH));
 const modelDist = (distSec: number, delays?: [number, number][]) => {
   const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
   const p = profileOf('rail');
-  return distanceAt(motion(effective(sched, delays), p), distSec, p.accel).dist;
+  return distanceAt(motion(lagged(effective(sched, delays)), p), distSec, p.accel).dist;
 };
 const expected = (distSec: number) => pose(geom(), modelDist(distSec));
 
@@ -288,10 +288,11 @@ describe('Live', () => {
       let v = frame(250);
       expect(v.legHi).toBeCloseTo(cusp, 6);
       expect(v.drawDist).toBeLessThanOrEqual(cusp - L / 2 + 1e-6);
-      v = frame(299.9);
+      // it leaves 30 s after the departure at 300 (the departure lag)
+      v = frame(329.9);
       expect(v.legHi).toBeCloseTo(cusp, 6);
       expect(v.drawDist).toBeLessThanOrEqual(cusp - L / 2 + 1e-6);
-      v = frame(300);
+      v = frame(330);
       expect(v.legLo).toBeCloseTo(cusp, 6);
       expect(v.drawDist).toBeGreaterThanOrEqual(cusp + L / 2 - 1e-6);
 
@@ -371,26 +372,69 @@ describe('Live', () => {
     const metres = (a: { lon: number; lat: number }, b: { lon: number; lat: number }) =>
       Math.hypot((a.lon - b.lon) * 111_320 * Math.cos((46.2 * Math.PI) / 180), (a.lat - b.lat) * 111_320);
 
-    it('blends to the delayed position instead of jumping, then settles on it', async () => {
-      await start();
+    /** Frames every 16 ms for `ms`: the largest step, whether it ever went back (west), the faintest, the last. */
+    const run = (ms: number) => {
       let prev = { ...live.vehicles(Date.now())[0] };
-      const before = { ...prev };
-      tr.handlers.delay!({ id: 'ch:20261202:a', delays: DELAY });
       let maxStep = 0;
-      let moved = 0;
-      for (let ms = 0; ms < 6_000; ms += 16) {
+      let back = false;
+      let minAlpha = 1;
+      for (let t = 0; t < ms; t += 16) {
         vi.advanceTimersByTime(16);
-        const v = live.vehicles(Date.now())[0];
+        const v = { ...live.vehicles(Date.now())[0] };
         maxStep = Math.max(maxStep, metres(prev, v));
-        prev = { ...v };
-        moved = Math.max(moved, metres(before, v));
+        if (v.lon < prev.lon - 1e-9 && v.alpha === 1 && prev.alpha === 1) back = true;
+        minAlpha = Math.min(minAlpha, v.alpha);
+        prev = v;
       }
-      // a snap would move it about a kilometre in one frame
-      expect(maxStep).toBeLessThan(12);
-      expect(moved).toBeGreaterThan(100);
-      const want = pose(geom(), modelDist(100 + 6, DELAY));
-      expect(prev.lon).toBeCloseTo(want.lon, 6);
-      expect(prev.lat).toBeCloseTo(want.lat, 6);
+      return { maxStep, back, minAlpha, last: prev };
+    };
+
+    it('holds the dot where it is when it turns out to be ahead, never running it back, then follows the new timing', async () => {
+      await start();
+      const before = { ...live.vehicles(Date.now())[0] };
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: DELAY });
+      const held = run(10_000);
+      expect(metres(before, held.last)).toBeLessThan(1); // still waiting for its timing
+      const after = run(30_000);
+      expect(held.back || after.back).toBe(false);
+      expect(Math.max(held.maxStep, after.maxStep)).toBeLessThan(12);
+      const want = pose(geom(), modelDist(140, DELAY));
+      expect(after.last.lon).toBeCloseTo(want.lon, 6);
+      expect(after.last.lat).toBeCloseTo(want.lat, 6);
+    });
+
+    it('slides forward to a dot found behind its new timing', async () => {
+      await start();
+      const before = { ...live.vehicles(Date.now())[0] };
+      const EARLY: [number, number][] = [[0, 0], [-60, -60], [-60, -60]];
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: EARLY });
+      const r = run(6_000);
+      expect(r.back).toBe(false);
+      expect(r.maxStep).toBeLessThan(12);
+      expect(metres(before, r.last)).toBeGreaterThan(100);
+      expect(r.last.lon).toBeCloseTo(pose(geom(), modelDist(106, EARLY)).lon, 6);
+    });
+
+    it('fades over to the new position when waiting for it would take too long', async () => {
+      await start();
+      const BIG: [number, number][] = [[0, 0], [600, 600], [600, 600]];
+      tr.handlers.delay!({ id: 'ch:20261202:a', delays: BIG });
+      const r = run(2_000);
+      expect(r.back).toBe(false); // it goes back only while faded out
+      expect(r.minAlpha).toBeLessThan(0.1);
+      expect(r.last.alpha).toBe(1);
+      expect(r.last.lon).toBeCloseTo(pose(geom(), modelDist(102, BIG)).lon, 6);
+    });
+
+    it('a refetch bringing a new delay keeps the dot continuous', async () => {
+      await start();
+      const before = { ...live.vehicles(Date.now())[0] };
+      tr.trips = [trip({ delays: DELAY })];
+      live.wake(); // refetches: the stream is not open
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tr.fetches).toHaveLength(2);
+      expect(metres(before, live.vehicles(Date.now())[0])).toBeLessThan(1);
+      expect(run(5_000).back).toBe(false);
     });
 
     it('does not move on the first frame after the update, and drops the blend state when done', async () => {
@@ -398,7 +442,7 @@ describe('Live', () => {
       const v0 = { ...live.vehicles(Date.now())[0] };
       tr.handlers.delay!({ id: 'ch:20261202:a', delays: DELAY });
       expect(metres(v0, live.vehicles(Date.now())[0])).toBeLessThan(1);
-      vi.advanceTimersByTime(5_000);
+      vi.advanceTimersByTime(40_000);
       live.vehicles(Date.now());
       expect((live as unknown as { trips: Map<string, { blend?: unknown }> }).trips.get('ch:20261202:a')!.blend).toBeUndefined();
     });
