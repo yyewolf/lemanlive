@@ -136,7 +136,8 @@ test('a vehicle and its label sit on the ground, 400 m above the point the camer
   // the map's own answer for the ground point under the train, and where a flat map would put that point
   const flatAt = { x: 550 + 0.02 * ((512 * 2 ** 13) / 360), y: 400 };
   expect(Math.hypot(d.at.x - flatAt.x, d.at.y - flatAt.y)).toBeGreaterThan(20); // the slope moves it well away
-  await expect.poll(() => offBy(page, d.at), { timeout: 10_000 }).toBeLessThan(3);
+  // software WebGL draws a pitched surface slowly, and a screenshot waits for a frame
+  await expect.poll(() => offBy(page, d.at), { timeout: 60_000 }).toBeLessThan(3);
   expect((await redNear(page, flatAt, 12)).n).toBe(0);
   await snap(page, 'cache/screenshots/relief/slope.png');
   // the label is thinned and placed with the same ground: centred over the train
@@ -159,7 +160,7 @@ test('the toggle makes the map flat again, without the shading, and the choice i
   await stage(page, 6.17);
   const d = await drawn(page);
   expect(d.at.x).toBeCloseTo(550 + 0.02 * ((512 * 2 ** 13) / 360), 0);
-  await expect.poll(() => offBy(page, d.at), { timeout: 10_000 }).toBeLessThan(3);
+  await expect.poll(() => offBy(page, d.at), { timeout: 60_000 }).toBeLessThan(3);
 
   demHits = 0;
   await page.reload();
