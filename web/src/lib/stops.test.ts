@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, Stop, StopBoard, StopsResponse } from './api';
-import { boardModel, nameShown, pickStop, stopShown, stopTier, StopsView } from './stops';
+import { boardModel, nameShown, stopShown, stopTier, StopsView } from './stops';
 
 const stop = (id: string, modes: string[], lon = 6.14, lat = 46.21): Stop => ({ id, name: id, lon, lat, modes });
 
@@ -47,24 +47,6 @@ describe('nameShown', () => {
     expect(nameShown(1, 14)).toBe(true);
     expect(nameShown(2, 14)).toBe(false);
     expect(nameShown(2, 16)).toBe(true);
-  });
-});
-
-describe('pickStop', () => {
-  const at = [
-    { id: 'a', x: 100, y: 100 },
-    { id: 'b', x: 110, y: 100 },
-    { id: 'c', x: 300, y: 300 },
-  ];
-  it('takes the nearest within the radius, or nothing', () => {
-    expect(pickStop(at, 3, 102, 100, 16)).toBe('a');
-    expect(pickStop(at, 3, 108, 100, 16)).toBe('b');
-    expect(pickStop(at, 3, 200, 200, 16)).toBeNull();
-    expect(pickStop(at, 3, 316, 300, 16)).toBe('c');
-    expect(pickStop(at, 3, 317, 300, 16)).toBeNull();
-  });
-  it('looks only at the first n', () => {
-    expect(pickStop(at, 2, 300, 300, 16)).toBeNull();
   });
 });
 

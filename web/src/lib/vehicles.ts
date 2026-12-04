@@ -484,6 +484,7 @@ export function fillCandidates(
       c.y2 = y2;
       c.rank = rank;
       c.reach = reach;
+      c.hw = c.hh = undefined; // the object may have held a label's box
     } else {
       out[n] = { id, x, y, x2, y2, rank, reach };
     }
@@ -1039,9 +1040,27 @@ export class Vehicles {
     ];
   }
 
-  /** Screen points of the vehicles drawn last, for picking. Returns how many were written to `out`. */
+  /** Screen points of the vehicles drawn last, and the boxes of their drawn labels (a click on a label picks its
+   *  vehicle), for picking. Returns how many were written to `out`. */
   candidates(map: MapLibreMap, out: Candidate[]): number {
-    return fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out, this.lvl === 'models', this.reachOf);
+    let n = fillCandidates(this.current, (lon, lat) => map.project([lon, lat]), out, this.lvl === 'models', this.reachOf);
+    if (this.lvl === 'dots') return n; // no labels there
+    const d = this.declutter;
+    const data = this.labels.data;
+    for (let i = 0; i < d.n && i < data.length; i++) {
+      const v = data[i];
+      if (!d.shown[i] || v.alpha < 0.05) continue;
+      const c = out[n] ?? (out[n] = { id: '', x: 0, y: 0, rank: 0 });
+      c.id = v.id;
+      c.x = d.x[i];
+      c.y = d.y[i];
+      c.x2 = c.y2 = c.reach = undefined;
+      c.hw = d.w[i] / 2;
+      c.hh = d.h[i] / 2;
+      c.rank = MODE_RANK[v.mode];
+      n++;
+    }
+    return n;
   }
 
   destroy(map: MapLibreMap): void {

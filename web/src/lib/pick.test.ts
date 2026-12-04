@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { distanceTo, pickNearest } from './pick';
+import { boxDistance, distanceTo, pickNearest } from './pick';
 
 describe('pickNearest', () => {
   it('cycles overlapping candidates', () => {
@@ -122,5 +122,28 @@ describe('segment candidates (the body of a train)', () => {
     expect(pickNearest(wide, 100, 89.9, 16)).toBeNull(); // 40.1 px
     expect(pickNearest(wide, 100, 90, 16)).toBe('boat'); // 40 px
     expect(pickNearest([{ id: 'a', x: 100, y: 130, rank: 0, reach: 3 }], 100, 100, 16)).toBeNull(); // a thin body keeps the base radius
+  });
+});
+
+describe('label boxes', () => {
+  // a label 40 x 18 px centred at (100, 80), and another vehicle's point at (130, 100)
+  const label = { id: 'ic', x: 100, y: 80, hw: 20, hh: 9, rank: 0 };
+  const other = { id: 'bus', x: 130, y: 100, rank: 6 };
+
+  it('boxDistance is 0 inside the box and the distance to its edge outside', () => {
+    expect(boxDistance(100, 80, 20, 9, 115, 85)).toBe(0);
+    expect(boxDistance(100, 80, 20, 9, 125, 80)).toBe(5);
+    expect(boxDistance(100, 80, 20, 9, 123, 93)).toBe(5);
+  });
+
+  it('a click anywhere on a label picks its vehicle, and near it within the radius', () => {
+    expect(pickNearest([label], 118, 73, 20)).toBe('ic'); // its far corner
+    expect(pickNearest([label], 135, 80, 20)).toBe('ic'); // 15 px off its edge
+    expect(pickNearest([label], 145, 80, 20)).toBeNull();
+  });
+
+  it('the nearer of a label and a vehicle wins', () => {
+    expect(pickNearest([label, other], 118, 86, 20)).toBe('ic'); // on the label
+    expect(pickNearest([label, other], 129, 99, 20)).toBe('bus'); // on the bus, off the label
   });
 });

@@ -1161,3 +1161,27 @@ test('screenshots: trains day and night, mixed liveries, parallel tracks at 16.2
   }, [p1, kx, mDeg] as const);
   await shot('shapes-z13');
 });
+
+test('clicking a vehicle label opens its trip, even far from the vehicle', async ({ page }) => {
+  await page.goto(`${baseURL}/?debug=1`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => (window as any).__lemanlive.freeze(true));
+  const id = await page.evaluate(() => (window as any).__lemanlive.vehicles()[0].id as string);
+  await page.evaluate((i) => (window as any).__lemanlive.jumpTo(i, 14), id);
+  type Box = { line: string; id: string; x0: number; y0: number; x1: number; y1: number };
+  await expect
+    .poll(() => page.evaluate((i) => ((window as any).__lemanlive.labelBoxes() as Box[]).some((b) => b.id === i), id), { timeout: 10_000 })
+    .toBe(true);
+  await page.evaluate(() => (window as any).__lemanlive.settled());
+  const { box, at } = await page.evaluate((i) => {
+    const l = (window as any).__lemanlive;
+    return { box: (l.labelBoxes() as Box[]).find((b) => b.id === i)!, at: l.screenPoint(i) as { x: number; y: number } };
+  }, id);
+  // the label's top right corner: further from the vehicle than the pick radius
+  const click = { x: box.x1 - 1, y: box.y0 + 1 };
+  expect(Math.hypot(click.x - at.x, click.y - at.y)).toBeGreaterThan(20);
+  await page.mouse.click(click.x, click.y);
+  await expect(tripPanel(page)).toBeVisible();
+});

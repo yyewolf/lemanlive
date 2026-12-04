@@ -2,13 +2,30 @@ import type { Mode, Vehicle } from './live';
 
 /**
  * A pickable spot of a vehicle in screen pixels: the point (x, y), or the segment from (x, y) to (x2, y2) when `x2`
- * and `y2` are set (one stretch of a long train's body). `rank` breaks ties between overlapping vehicles. `reach` is
- * half the drawn body width in pixels (3D level): the hit radius is never smaller than it.
+ * and `y2` are set (one stretch of a long train's body), or the box centred on (x, y) reaching `hw` and `hh` either side
+ * when those are set (its label). `rank` breaks ties between overlapping vehicles. `reach` is half the drawn body width
+ * in pixels (3D level): the hit radius is never smaller than it.
  */
-export type Candidate = { id: string; x: number; y: number; x2?: number; y2?: number; rank: number; reach?: number };
+export type Candidate = {
+  id: string;
+  x: number;
+  y: number;
+  x2?: number;
+  y2?: number;
+  hw?: number;
+  hh?: number;
+  rank: number;
+  reach?: number;
+};
 
-/** Distance in pixels from (px, py) to the candidate: to its point, or to the nearest point of its segment. */
+/** Distance in pixels from (px, py) to the box centred on (x, y) reaching hw and hh either side: 0 inside it. */
+export function boxDistance(x: number, y: number, hw: number, hh: number, px: number, py: number): number {
+  return Math.hypot(Math.max(0, Math.abs(px - x) - hw), Math.max(0, Math.abs(py - y) - hh));
+}
+
+/** Distance in pixels from (px, py) to the candidate: to its point, the nearest point of its segment, or its box. */
 export function distanceTo(c: Candidate, px: number, py: number): number {
+  if (c.hw !== undefined && c.hh !== undefined) return boxDistance(c.x, c.y, c.hw, c.hh, px, py);
   if (c.x2 === undefined || c.y2 === undefined) return Math.hypot(c.x - px, c.y - py);
   const dx = c.x2 - c.x;
   const dy = c.y2 - c.y;
@@ -17,8 +34,8 @@ export function distanceTo(c: Candidate, px: number, py: number): number {
   return Math.hypot(c.x + t * dx - px, c.y + t * dy - py);
 }
 
-export const PICK_RADIUS_FINE = 16; // px
-export const PICK_RADIUS_COARSE = 28; // px
+export const PICK_RADIUS_FINE = 20; // px
+export const PICK_RADIUS_COARSE = 32; // px
 export const TIE_PX = 4;
 
 export const MODE_RANK: Record<Mode, number> = {

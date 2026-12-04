@@ -27,20 +27,6 @@ export const nameShown = (tier: StopTier, zoom: number): boolean => zoom >= STOP
 /** Which set of stops the server sends at a zoom: 0 none, then one more tier at each threshold. */
 const band = (zoom: number): number => STOP_ZOOM.filter((z) => zoom >= z).length;
 
-/** The id of the stop nearest to (x, y) among the first `n` screen points, when it is within `radius` px; else null. */
-export function pickStop(points: readonly { id: string; x: number; y: number }[], n: number, x: number, y: number, radius: number): string | null {
-  let best: string | null = null;
-  let bestD = radius;
-  for (let i = 0; i < n; i++) {
-    const d = Math.hypot(points[i].x - x, points[i].y - y);
-    if (d <= bestD) {
-      bestD = d;
-      best = points[i].id;
-    }
-  }
-  return best;
-}
-
 /** How much wider than the view the asked box is, on each side, as a fraction of the view: small pans then need no request. */
 const PAD = 0.3;
 

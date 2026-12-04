@@ -186,3 +186,18 @@ test('the board is judged by the server clock, also before this device knows it'
   await expect(panel).toBeVisible({ timeout: 30_000 });
   await expect(panel.getByRole('listitem')).toHaveCount(3);
 });
+
+test('clicking anywhere on a stop name opens the stop, not only its marker', async ({ page }) => {
+  const l = hook(page);
+  await page.goto(`${server.baseURL}/?debug=1`);
+  await page.evaluate(() => (window as any).__lemanlive.camera({ lon: 6.1422, lat: 46.2046, zoom: 14 }));
+  await expect.poll(async () => (await l.stops()).find((s) => s.id === CORNAVIN)?.named, { timeout: 30_000 }).toBe(true);
+  await l.still();
+  const s = (await l.stops()).find((x) => x.id === CORNAVIN)!;
+  const marker = (await l.point(CORNAVIN))!;
+  // the far end of the name: well beyond the pick radius around the marker
+  const at = { x: s.box!.x1 - 3, y: (s.box!.y0 + s.box!.y1) / 2 };
+  expect(Math.hypot(at.x - marker.x, at.y - marker.y)).toBeGreaterThan(60);
+  await page.mouse.click(at.x, at.y);
+  await expect(stopPanel(page, 'Genève, gare Cornavin')).toBeVisible();
+});

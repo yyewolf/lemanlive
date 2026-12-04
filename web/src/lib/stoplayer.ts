@@ -4,7 +4,8 @@ import type { Stop } from './api';
 import { Declutter, HOLD_MS } from './declutter';
 import { groundBase, groundEpoch, groundFrame, groundZ } from './ground';
 import { ScreenProjector } from './screen';
-import { nameShown, pickStop, STOP_ZOOM, stopShown, stopTier, type StopTier } from './stops';
+import { boxDistance } from './pick';
+import { nameShown, STOP_ZOOM, stopShown, stopTier, type StopTier } from './stops';
 import { tokenColor } from './token';
 import { ConstantPixelSize, LABEL_FONT } from './vehicles';
 
@@ -64,7 +65,6 @@ export class StopLayers {
   private paper: Rgb = tokenColor('--color-paper', [27, 30, 36]);
   private bg: Rgb = tokenColor('--color-map-bg', [20, 23, 28]);
   private ground = -1; // the ground epoch the markers were last placed for
-  private pickPoints: { id: string; x: number; y: number }[] = [];
 
   constructor(private map: MapLibreMap) {}
 
@@ -91,28 +91,40 @@ export class StopLayers {
     return this.all.find((i) => i.id === id)?.stop;
   }
 
-  /** The id of the drawn stop nearest to a screen point, within `radius` px; null when none is. */
+  /** The id of the drawn stop nearest to a screen point, within `radius` px of its marker or of its drawn name (0
+   *  inside it); null when none is. */
   pick(x: number, y: number, radius: number): string | null {
-    const pts = this.pickPoints;
-    const n = this.shown.length;
-    for (let i = 0; i < n; i++) {
-      const s = this.shown[i].stop;
-      const p = this.map.project([s.lon, s.lat]); // the map's own projection: exact under any padding
-      if (i < pts.length) {
-        pts[i].id = s.id;
-        pts[i].x = p.x;
-        pts[i].y = p.y;
-      } else pts.push({ id: s.id, x: p.x, y: p.y });
+    let best: string | null = null;
+    let bestD = radius;
+    for (const it of this.shown) {
+      const p = this.map.project([it.stop.lon, it.stop.lat]); // the map's own projection: exact under any padding
+      const dist = Math.hypot(p.x - x, p.y - y);
+      if (dist <= bestD) {
+        bestD = dist;
+        best = it.id;
+      }
     }
-    return pickStop(pts, n, x, y, radius);
+    const d = this.declutter;
+    for (let i = 0; i < d.n; i++) {
+      if (!d.shown[i]) continue;
+      const dist = boxDistance(d.x[i], d.y[i], d.w[i] / 2, d.h[i] / 2, x, y);
+      if (dist < bestD || (best === null && dist <= bestD)) {
+        bestD = dist;
+        best = d.ids[i];
+      }
+    }
+    return best;
   }
 
-  /** The markers drawn last, and whether each one's name is (debug hook). */
-  drawn(): { id: string; name: string; lon: number; lat: number; named: boolean }[] {
+  /** The markers drawn last, whether each one's name is, and the box of a drawn name in screen pixels (debug hook). */
+  drawn(): { id: string; name: string; lon: number; lat: number; named: boolean; box?: { x0: number; y0: number; x1: number; y1: number } }[] {
+    const d = this.declutter;
     const namedAt = new Map(this.named.map((it, i) => [it.id, i]));
     return this.shown.map((it) => {
       const at = namedAt.get(it.id);
-      return { id: it.id, name: it.stop.name, lon: it.stop.lon, lat: it.stop.lat, named: at !== undefined && this.declutter.shown[at] === 1 };
+      const named = at !== undefined && d.shown[at] === 1;
+      const box = named ? { x0: d.x[at] - d.w[at] / 2, y0: d.y[at] - d.h[at] / 2, x1: d.x[at] + d.w[at] / 2, y1: d.y[at] + d.h[at] / 2 } : undefined;
+      return { id: it.id, name: it.stop.name, lon: it.stop.lon, lat: it.stop.lat, named, box };
     });
   }
 
