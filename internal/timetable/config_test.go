@@ -3,6 +3,7 @@ package timetable
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -17,8 +18,12 @@ func TestLoadConfig(t *testing.T) {
 		RealtimeURL: "https://api.opentransportdata.swiss/la/gtfs-rt",
 		AuthHeader:  "Authorization", AuthPrefix: "Bearer ", AuthEnv: "OTD_API_KEY",
 		PollSeconds: 30, Attribution: "Data: opentransportdata.swiss",
+		Traces: []TraceConfig{{
+			URL:      "https://vector.sitg.ge.ch/arcgis/rest/services/TPG_LIGNES/FeatureServer/0/query?where=1%3D1&outFields=LIGNE&outSR=4326&geometryPrecision=6&f=geojson",
+			Operator: "Transports Publics Genevois", LineProperty: "LIGNE", Attribution: "Line traces: SITG",
+		}},
 	}
-	if len(cfgs) != 1 || cfgs[0] != want {
+	if len(cfgs) != 1 || !reflect.DeepEqual(cfgs[0], want) {
 		t.Errorf("got %+v", cfgs)
 	}
 }

@@ -18,6 +18,18 @@ type FeedConfig struct {
 	AuthEnv     string `yaml:"auth_env"`    // env var holding the key
 	PollSeconds int    `yaml:"poll_seconds"`
 	Attribution string `yaml:"attribution"`
+	// Traces are published line traces: where they cover a line of the feed,
+	// its vehicles follow them (see ApplyGeometry).
+	Traces []TraceConfig `yaml:"traces"`
+}
+
+// TraceConfig is one source of line traces: a GeoJSON FeatureCollection of
+// LineString or MultiLineString features in WGS 84, one or more per line.
+type TraceConfig struct {
+	URL          string `yaml:"url"`           // http(s) URL, file:// URL or plain path
+	Operator     string `yaml:"operator"`      // agency_name of the trips the traces are for
+	LineProperty string `yaml:"line_property"` // feature property holding the route_short_name
+	Attribution  string `yaml:"attribution"`   // added to the feed's while the traces are in use
 }
 
 // LoadConfig reads the feeds listed under the top-level "feeds" key.
@@ -41,6 +53,11 @@ func LoadConfig(path string) ([]FeedConfig, error) {
 			return nil, fmt.Errorf("feed config %s: duplicate feed id %q", path, f.ID)
 		}
 		seen[f.ID] = true
+		for j, tc := range f.Traces {
+			if tc.URL == "" || tc.Operator == "" || tc.LineProperty == "" {
+				return nil, fmt.Errorf("feed config %s: trace %d of feed %q needs url, operator and line_property", path, j, f.ID)
+			}
+		}
 	}
 	return doc.Feeds, nil
 }

@@ -191,12 +191,13 @@ type edgeHit struct {
 }
 
 // nearEdges returns up to limit edges within radius metres of p that allow
-// some kind of ks in at least one direction, nearest first. Hits projecting
+// some kind of ks in at least one direction (and are in only, when it is not
+// nil), nearest first. Hits projecting
 // onto the same node count once (see edgeHit.AtNode), and hits of one
 // short-edged switch, or of one track (an edge and its end nodes), share a
 // slot; hits whose projections merely coincide, like tracks crossing on a
 // bridge, are all kept. Up to limit slots are filled.
-func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []edgeHit {
+func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, only *EdgeSet, limit int) []edgeHit {
 	const mPerDeg = 111195.0802
 	dLat := radius / mPerDeg
 	dLon := dLat / math.Max(math.Cos(p[1]*math.Pi/180), 0.01)
@@ -204,7 +205,7 @@ func (g *Graph) nearEdges(p geo.Point, radius float64, ks Kinds, limit int) []ed
 	for x := cellOf(p[0] - dLon); x <= cellOf(p[0]+dLon); x++ {
 		for y := cellOf(p[1] - dLat); y <= cellOf(p[1]+dLat); y++ {
 			for _, e := range g.grid[[2]int32{x, y}] {
-				if h, ok := g.hit(e, p, radius, ks); ok && !hasHit(hits, e) {
+				if h, ok := g.hit(e, p, radius, ks, only); ok && !hasHit(hits, e) {
 					hits = append(hits, h)
 				}
 			}
@@ -255,11 +256,11 @@ func hasHit(hits []edgeHit, e uint32) bool {
 	return false
 }
 
-func (g *Graph) hit(e uint32, p geo.Point, radius float64, ks Kinds) (edgeHit, bool) {
+func (g *Graph) hit(e uint32, p geo.Point, radius float64, ks Kinds, only *EdgeSet) (edgeHit, bool) {
 	from, to := g.edgeFrom(e), g.To[e]
-	h := edgeHit{E: e, From: from, To: to, Fwd: g.Kind[e]&ks != 0}
+	h := edgeHit{E: e, From: from, To: to, Fwd: g.Kind[e]&ks != 0 && only.has(e)}
 	if r, ok := g.edgeBetween(to, from); ok {
-		h.Bwd = g.Kind[r]&ks != 0
+		h.Bwd = g.Kind[r]&ks != 0 && only.has(r)
 	}
 	if !h.Fwd && !h.Bwd {
 		return h, false

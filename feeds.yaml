@@ -10,3 +10,9 @@ feeds:
     auth_env: OTD_API_KEY
     poll_seconds: 30
     attribution: "Data: opentransportdata.swiss"
+    traces:
+      # Official traces of the Geneva lines (tpg), from the canton's open data. Keyless.
+      - url: "https://vector.sitg.ge.ch/arcgis/rest/services/TPG_LIGNES/FeatureServer/0/query?where=1%3D1&outFields=LIGNE&outSR=4326&geometryPrecision=6&f=geojson"
+        operator: Transports Publics Genevois
+        line_property: LIGNE
+        attribution: "Line traces: SITG"

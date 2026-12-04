@@ -290,23 +290,37 @@ type seed struct {
 // fails (a stop no relation passes, or relations that do not join up) it is
 // searched again over those and every other road (KindRoad).
 func (r *Router) Leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
-	pts, res = r.leg(a, b, ks)
+	pts, res = r.leg(a, b, ks, nil)
 	if res != LegRouted && ks == KindBus {
-		if p, rs := r.leg(a, b, KindBus|KindRoad); rs == LegRouted {
+		if p, rs := r.leg(a, b, KindBus|KindRoad, nil); rs == LegRouted {
 			return p, rs
 		}
 	}
 	return pts, res
 }
 
-func (r *Router) leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) {
+// LegOn is Leg over the edges of only alone (see Graph.EdgesOn): the route a
+// line's official trace gives. Nothing else is tried: where the trace has a
+// gap or does not pass a stop the leg is not routed and the caller falls back
+// to Leg. A bus is given KindBus|KindRoad, as the trace says which roads it
+// uses. A nil set restricts nothing.
+func (r *Router) LegOn(a, b geo.Point, ks Kinds, only *EdgeSet) (pts []geo.Point, res LegResult) {
+	return r.leg(a, b, ks, only)
+}
+
+// EdgesOn is Graph.EdgesOn on the router's graph.
+func (r *Router) EdgesOn(lines [][]geo.Point, ks Kinds, tol float64) *EdgeSet {
+	return r.g.EdgesOn(lines, ks, tol)
+}
+
+func (r *Router) leg(a, b geo.Point, ks Kinds, only *EdgeSet) (pts []geo.Point, res LegResult) {
 	g := r.g
 	radius := Radius(ks)
 	if ks == 0 || radius == 0 {
 		return nil, LegNoMatch
 	}
-	srcs := g.nearEdges(a, radius, ks, maxCandidates)
-	dsts := g.nearEdges(b, radius, ks, maxCandidates)
+	srcs := g.nearEdges(a, radius, ks, only, maxCandidates)
+	dsts := g.nearEdges(b, radius, ks, only, maxCandidates)
 	if len(srcs) == 0 || len(dsts) == 0 {
 		return nil, LegNoMatch
 	}
@@ -367,7 +381,7 @@ func (r *Router) leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 		pen := snapPenalty * c.Dist
 		if c.AtNode { // standing at the node: leave by any permitted edge, any heading
 			for e := g.Off[c.N]; e < g.Off[c.N+1]; e++ {
-				if g.Kind[e]&ks != 0 {
+				if g.Kind[e]&ks != 0 && only.has(e) {
 					seeds = append(seeds, seed{e, c.N, i, float32(float64(g.Len[e]) + pen)})
 				}
 			}
@@ -463,7 +477,7 @@ func (r *Router) leg(a, b geo.Point, ks Kinds) (pts []geo.Point, res LegResult) 
 			best, bestState, bestDst = c, st, j
 		}
 		for e := g.Off[n]; e < g.Off[n+1]; e++ {
-			if g.Kind[e]&ks == 0 {
+			if g.Kind[e]&ks == 0 || !only.has(e) {
 				continue
 			}
 			if !s.isSettled(e) && moveOK(st, it.from, n, g.To[e], g.Len[e]) {
