@@ -74,6 +74,18 @@ export const STYLE = {
   ],
 };
 
+/** Starts the page on a flat map, as the suite was written for: relief is on by default and would fetch elevation tiles
+ *  (the suite is offline) and lift the ground under every pixel the specs measure. A choice the page stored itself is kept. */
+export async function flat(target: { addInitScript: (f: () => void) => Promise<unknown> }): Promise<void> {
+  await target.addInitScript(() => {
+    try {
+      if (localStorage.getItem('lemanlive.relief') === null) localStorage.setItem('lemanlive.relief', 'flat');
+    } catch {
+      // about:blank has no storage
+    }
+  });
+}
+
 /** Screenshots for a look at the result are written only when E2E_SHOTS=1 (they go under cache/screenshots, outside the repo). */
 export const SHOTS = !!process.env.E2E_SHOTS;
 

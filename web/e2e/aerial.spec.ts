@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { SHOTS, snap, startFixtureServer, STYLE } from './fixture';
+import { SHOTS, snap, startFixtureServer, STYLE, flat } from './fixture';
 
 let baseURL = '';
 let stop = () => {};
@@ -34,6 +34,7 @@ const hits = { swiss: 0, ign: 0 };
 test.beforeEach(async ({ page }) => {
   hits.swiss = hits.ign = 0;
   if (!process.env.E2E_REMOTE_STYLE) await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
   if (process.env.E2E_REMOTE_IMAGERY) return; // the screenshot run looks at the real tiles
   await page.goto('about:blank');
   const [swiss, ign] = [await jpeg(page, '#3c6e3c'), await jpeg(page, '#6e5a3c')];

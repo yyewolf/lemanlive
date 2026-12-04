@@ -30,6 +30,7 @@ describe('classify', () => {
     for (const ext of ['pbf', 'png', 'jpg', 'webp']) expect(get(`https://tiles.openfreemap.org/planet/20260101/5/16/11.${ext}`)).toBe('tile');
     expect(get('https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/17/68000/46000.jpeg')).toBe('tile');
     expect(get('https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&TILEMATRIX=17&TILEROW=1&TILECOL=2')).toBe('tile');
+    expect(get('https://tiles.mapterhorn.com/12/2117/1449.webp')).toBe('tile'); // the relief's elevation
   });
   it('routes the rest of openfreemap to the style cache', () => {
     expect(get('https://tiles.openfreemap.org/styles/liberty')).toBe('style');

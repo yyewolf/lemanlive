@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { snap, startFixtureServer, STYLE } from './fixture';
+import { snap, startFixtureServer, STYLE, flat } from './fixture';
 
 // The fixture feed on Wednesday 2 December 2026 at 07:50: the S10 leaves "Genève, gare Cornavin" at 08:00 and reaches
 // Annemasse at 08:20 with one stop between; the next train there leaves at 23:50. Plainpalais is 1.3 km away, a walk
@@ -18,6 +18,7 @@ test.beforeAll(async () => {
 test.afterAll(() => server.stop());
 test.beforeEach(async ({ page }) => {
   await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 const NEAR_CORNAVIN = { lat: 46.2104, lon: 6.1426 }; // about 30 m from the stop

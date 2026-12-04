@@ -22,7 +22,7 @@ export function classify(req: { method: string; mode: string; url: string }, ori
     return precached.has(url.pathname) ? 'shell' : 'ignore';
   }
   if (url.hostname === 'tiles.openfreemap.org') return TILE_FILE.test(url.pathname) && !STYLE_PATH.test(url.pathname) ? 'tile' : 'style';
-  if (url.hostname === 'wmts.geo.admin.ch' || url.hostname === 'data.geopf.fr') return 'tile';
+  if (url.hostname === 'wmts.geo.admin.ch' || url.hostname === 'data.geopf.fr' || url.hostname === 'tiles.mapterhorn.com') return 'tile';
   return 'ignore';
 }
 

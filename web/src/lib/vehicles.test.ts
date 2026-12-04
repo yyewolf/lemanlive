@@ -10,6 +10,7 @@ import { bodyHalfWidthPx, CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, forge
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
+import { groundChanged, groundFrame } from './ground';
 
 /** A map with just what Vehicles reads: a 1000 x 800 view centred on 6 E 46 N, flat and north up. */
 const fakeMap = (extra: object = {}) => ({
@@ -18,6 +19,7 @@ const fakeMap = (extra: object = {}) => ({
   getBearing: () => 0,
   getPitch: () => 0,
   getCanvas: () => ({ clientWidth: 1000, clientHeight: 800 }),
+  getTerrain: () => null,
   ...extra,
 });
 
@@ -981,6 +983,25 @@ describe('a picture that has not changed is not drawn again', () => {
       a.lon += 0.25 / PX11; // 0.39 px at the bottom of a screen pitched by 60 degrees
       expect(draws(() => vehicles.update([a], 11, null))).toBe(want);
     }
+  });
+
+  it('draws again when the ground changes under still vehicles (elevation tiles arrive), at their new height', () => {
+    const height = { m: 400 };
+    const vehicles = make({ getTerrain: () => ({}), queryTerrainElevation: () => height.m, getCameraTargetElevation: () => 375 });
+    const vs = [dot('a', 6)];
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(1);
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(0);
+    const z = () => {
+      const get = given[given.length - 1].layers.find((l) => l.id === 'core')!.props.getPosition as (v: Vehicle, o: { target: number[] }) => ArrayLike<number>;
+      return get(vs[0], { target: [0, 0, 0] })[2];
+    };
+    expect(z()).toBe(400);
+    height.m = 430;
+    groundChanged();
+    expect(draws(() => vehicles.update(vs, 11, null))).toBe(1);
+    expect(z()).toBe(430);
+    // back on a flat map for the tests after this one
+    groundFrame({ getTerrain: () => null } as never);
   });
 
   it('any change of the camera or of the canvas draws', () => {

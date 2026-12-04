@@ -8,6 +8,8 @@
   import { Live, type Status, type Vehicle } from './lib/live';
   import { basemapState, moveSynthetic, syntheticVehicle, type SyntheticSpec } from './lib/debug';
   import { applyBasemap, loadBasemap, saveBasemap, type Basemap } from './lib/basemap';
+  import { groundZ } from './lib/ground';
+  import { applyRelief, loadRelief, saveRelief, SHADE } from './lib/terrain';
   import { createMap } from './lib/map';
   import { DETAIL_REFRESH_MS, tripTitle } from './lib/detail';
   import { PICK_RADIUS_COARSE, PICK_RADIUS_FINE, pickNearest, type Candidate } from './lib/pick';
@@ -18,7 +20,7 @@
   import TripPanel from './TripPanel.svelte';
   import StopPanel from './StopPanel.svelte';
   import SearchBox from './SearchBox.svelte';
-  import BasemapToggle from './BasemapToggle.svelte';
+  import MapToggle from './MapToggle.svelte';
   import JourneyPanel from './JourneyPanel.svelte';
   import { JourneyLayer } from './lib/journey-layer';
   import { Route, type RouteState } from './lib/journey-route';
@@ -142,34 +144,49 @@
     const stopLayers = new StopLayers(map);
     const stopsView = new StopsView({ fetchStops }, () => stopLayers.setStops(stopsView.stops));
 
-    // The imagery toggle sits in the map's top right under the zoom buttons; the choice is remembered. applyBasemap waits for the style.
+    // The Aerial and Relief toggles sit in the map's top right under the zoom buttons; both choices are remembered.
+    // applyBasemap and applyRelief wait for the style.
     let basemap: Basemap = loadBasemap();
-    const toggleProps = $state({
-      value: basemap,
-      onchange: (b: Basemap) => {
-        basemap = toggleProps.value = b;
-        saveBasemap(b);
-        applyBasemap(map, b);
-        vehicles.setOverImagery(b === 'aerial');
+    let relief = loadRelief() === 'relief';
+    const aerialProps = $state({
+      label: 'Aerial',
+      pressed: basemap === 'aerial',
+      onchange: (on: boolean) => {
+        basemap = on ? 'aerial' : 'dark';
+        aerialProps.pressed = on;
+        saveBasemap(basemap);
+        applyBasemap(map, basemap);
+        applyRelief(map, relief, basemap);
+        vehicles.setOverImagery(on);
       },
     });
-    let toggleApp: ReturnType<typeof mount> | undefined;
+    const reliefProps = $state({
+      label: 'Relief',
+      pressed: relief,
+      onchange: (on: boolean) => {
+        relief = reliefProps.pressed = on;
+        saveRelief(on ? 'relief' : 'flat');
+        applyRelief(map, relief, basemap);
+      },
+    });
+    let toggleApps: ReturnType<typeof mount>[] = [];
     map.addControl(
       {
         onAdd: () => {
           const el = document.createElement('div');
           el.className = 'maplibregl-ctrl maplibregl-ctrl-group basemap-ctrl';
-          toggleApp = mount(BasemapToggle, { target: el, props: toggleProps });
+          toggleApps = [mount(MapToggle, { target: el, props: aerialProps }), mount(MapToggle, { target: el, props: reliefProps })];
           return el;
         },
         onRemove: () => {
-          if (toggleApp) void unmount(toggleApp);
-          toggleApp = undefined;
+          for (const a of toggleApps) void unmount(a);
+          toggleApps = [];
         },
       },
       'top-right',
     );
     applyBasemap(map, basemap);
+    applyRelief(map, relief, basemap);
     vehicles.setOverImagery(basemap === 'aerial');
     const cands: Candidate[] = [];
 
@@ -447,6 +464,9 @@
         // the basemap and whether each imagery layer is shown
         basemap: () => basemapState(map, basemap),
         level: () => vehicles.level(),
+        // whether the map has relief and its slopes are shaded, and the height of the ground at a point (0 on a flat map)
+        relief: () => ({ on: !!map.getTerrain(), shaded: !!map.getLayer(SHADE) }),
+        groundAt: (lon: number, lat: number) => groundZ(lon, lat),
         // the stop markers drawn last, and whether each one's name is
         stops: () => stopLayers.drawn(),
         labels: () => vehicles.labelText(),

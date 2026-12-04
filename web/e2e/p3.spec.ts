@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { repo, SHOTS, snap, startFixtureServer, STYLE } from './fixture';
+import { repo, SHOTS, snap, startFixtureServer, STYLE, flat } from './fixture';
 
 let baseURL = '';
 let stop = () => {};
@@ -9,6 +9,7 @@ test.beforeAll(async () => ({ baseURL, stop } = await startFixtureServer()));
 test.afterAll(() => stop());
 test.beforeEach(async ({ page }) => {
   if (!process.env.E2E_REMOTE_STYLE) await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 const M = 111195.0802;

@@ -1,11 +1,9 @@
 <script lang="ts">
-  import type { Basemap } from './lib/basemap';
-
-  let { value, onchange }: { value: Basemap; onchange: (b: Basemap) => void } = $props();
+  let { label, pressed, onchange }: { label: string; pressed: boolean; onchange: (pressed: boolean) => void } = $props();
 </script>
 
-<!-- The label stays "Aerial"; pressed means the aerial imagery is on. -->
-<button type="button" class="toggle" aria-pressed={value === 'aerial'} onclick={() => onchange(value === 'aerial' ? 'dark' : 'aerial')}>Aerial</button>
+<!-- The label stays the same; pressed means the thing it names is on. -->
+<button type="button" class="toggle" aria-pressed={pressed} onclick={() => onchange(!pressed)}>{label}</button>
 
 <style>
   /* Inside a maplibre control group, under the zoom buttons: the group's border, hover, active and focus-ring rules apply.

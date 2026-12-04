@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { snap, startFixtureServer, STYLE } from './fixture';
+import { snap, startFixtureServer, STYLE, flat } from './fixture';
 
 // The user's position: the dot, the map going there when the app opens plainly, and the button that goes back to it.
 let server = { baseURL: '', stop: () => {} };
@@ -9,6 +9,7 @@ test.beforeAll(async () => {
 test.afterAll(() => server.stop());
 test.beforeEach(async ({ page }) => {
   await page.route('https://tiles.openfreemap.org/**', (route) => route.fulfill({ json: STYLE }));
+  await flat(page);
 });
 
 const CORNAVIN = { lat: 46.2104, lon: 6.1426 };
