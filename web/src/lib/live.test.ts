@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Box, StreamHandlers, TripDTO, TripsResponse } from './api';
 import { Labels } from './vehicles';
 import { ageText, Live, statusWord, type Transport } from './live';
-import { distanceAt, effective } from './position';
+import { distanceAt, effective, motion, profileOf } from './position';
 import { decodePolyline } from './polyline';
 import { makePath, type PathGeom } from './path';
 import { dimsFor, trainLength } from './chain';
@@ -57,10 +57,13 @@ class FakeTransport implements Transport {
 const pose = (g: PathGeom, dist: number) => g.poseAt(dist, { lon: 0, lat: 0, bearing: 0 });
 const geom = () => makePath(decodePolyline(PATH));
 
-const expected = (distSec: number) => {
+/** Where the fixture trip (a train) is drawn `distSec` after its t0, with `delays`. */
+const modelDist = (distSec: number, delays?: [number, number][]) => {
   const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
-  return pose(geom(), distanceAt(effective(sched, undefined), distSec).dist);
+  const p = profileOf('rail');
+  return distanceAt(motion(effective(sched, delays), p), distSec, p.accel).dist;
 };
+const expected = (distSec: number) => pose(geom(), modelDist(distSec));
 
 let tr: FakeTransport;
 let live: Live;
@@ -385,9 +388,7 @@ describe('Live', () => {
       // a snap would move it about a kilometre in one frame
       expect(maxStep).toBeLessThan(12);
       expect(moved).toBeGreaterThan(100);
-      const sched = trip().stops.map(([arr, dep, dist]) => ({ arr, dep, dist }));
-      const eff = effective(sched, DELAY);
-      const want = pose(geom(), distanceAt(eff, 100 + 6).dist);
+      const want = pose(geom(), modelDist(100 + 6, DELAY));
       expect(prev.lon).toBeCloseTo(want.lon, 6);
       expect(prev.lat).toBeCloseTo(want.lat, 6);
     });

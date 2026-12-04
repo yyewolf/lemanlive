@@ -91,8 +91,9 @@ func (a *API) getTrip(_ context.Context, in *tripIn) (*tripOut, error) {
 	if delays == nil {
 		delays = make([][2]int32, len(t.Stops))
 	}
-	timings := position.Effective(scheduled(t), delays)
-	if dist, running := position.DistanceAt(timings, unixSeconds(now)-float64(t0)); running {
+	profile := position.ProfileOf(t.Mode)
+	moving := position.Motion(position.Effective(scheduled(t), delays), profile)
+	if dist, running := position.DistanceAt(moving, unixSeconds(now)-float64(t0), profile.Accel); running {
 		d.Position = pointAt(t, dist)
 	}
 	return &tripOut{d}, nil

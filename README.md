@@ -64,6 +64,16 @@ A `./.env` file with `KEY=VALUE` lines is loaded if present; variables already s
 - `GET /api/status`: feeds and real-time state
 - `GET /healthz`
 
+## Movement
+
+No feed gives vehicle positions: a vehicle is drawn where its stop times, with the delays of each stop applied, say it should be. Those times are whole minutes and most stops have no dwell (arrival equals departure), so the drawn movement is made drivable first (`Motion` in `internal/position`, `motion` in `web/src/lib/position.ts`: the two are the same and share the test vectors in `testdata/`; change both together):
+
+- Each leg gets at least the time its mode needs to drive it. Two stops in the same minute take time from the legs around them, moving the stops in between as little as possible; the first departure and the last arrival stay. A trip that cannot be driven in its time at all is left as published.
+- A stop with less dwell than its mode's (rail 20 s, tram and metro 15 s, bus 12 s) gets the difference by arriving earlier, from the time the leg into it can spare and at most 15 % of it.
+- Between stops a vehicle speeds up, cruises and brakes at its mode's rate (bus, tram and metro 1 m/s², rail 0.5 m/s²).
+
+On 442 Geneva bus trips of the timetable alone, 4.8 % of legs had no time at all (the bus jumped a stop); none has after this, 12 % of departures are drawn at another time than published (at most 63 s) and 85 % of stops have a dwell. Panels and departure boards always show the published times.
+
 ## Stops
 
 GTFS has one stop per platform; the API and the map show stations. Platforms are grouped by their Didok number (the Swiss feed has one, and it stays the same from one timetable version to the next, so links to a stop keep working), else by `parent_station`, else a stop stands alone. A station sits at the middle of its platforms and has the modes of the trips that call there. Ids are not prefixed with the feed: two feeds without Didok numbers that used the same stop id would share a station.
