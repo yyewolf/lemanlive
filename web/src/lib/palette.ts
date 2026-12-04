@@ -104,7 +104,7 @@ export function legible(rgb: Rgb, bg: Rgb = MAP_BG, min = MIN_CONTRAST): Rgb {
  * normal 36.5 / 24.1 (bus, SNCF slate), deutan 23.4 / 17.2 (rail, tram), protan 23.2 / 15.3 (tram, boat). Tritan vision is
  * weaker (bus and boat), not guarded.
  * Tram amber, bus sky blue, metro violet, boat green, funicular lime. Metro is not white: white is the ink of the labels,
- * the selection band and the headlights. It was searched over the whole sRGB cube for the largest least distance to every
+ * the selection ring and the headlights. It was searched over the whole sRGB cube for the largest least distance to every
  * other colour (and to the ink) under the three vision types, by day and at night, with contrast 3.0 and 2.0 at 0.6; this
  * violet is the best of the hue circle, 28 or more from the Léman Express violet under every vision type at night. SBB red is a
  * touch lighter than SBB's own #eb0000 so it keeps 2.0 at night.

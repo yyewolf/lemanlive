@@ -110,7 +110,7 @@ test('zoom 16.2: a train is 6 px wide and its length is true (the 3D level has n
   expect(mpp).toBeGreaterThan(0.7);
 });
 
-test('zoom 17: the selected train keeps its colour, with the ink band showing on both sides of its body', async ({ page }) => {
+test('zoom 17: the selected train keeps its colour and has no band round its body, flat and pitched', async ({ page }) => {
   const { c, kx } = await stage(
     page,
     [
@@ -125,31 +125,17 @@ test('zoom 17: the selected train keeps its colour, with the ink band showing on
   const xAt = async (dy: number) => (await page.evaluate(([lon, lat]) => (window as any).__lemanlive.project(lon, lat) as { x: number; y: number }, [c.lon + 313.5 / kx, c.lat + dy / M] as const));
   const sel = await column(page, (await xAt(0)).x, (await xAt(0)).y, red);
   const twin = await column(page, (await xAt(60)).x, (await xAt(60)).y, red);
-  // 2.9 m at 0.4 m per pixel: 7 px of body; the band shows a rim of 0.3 of that, 2.1 px, of ink either side
+  // 2.9 m at 0.4 m per pixel: 7 px of body
   expect(sel.width, JSON.stringify(sel)).toBeGreaterThanOrEqual(6);
   expect(sel.width, JSON.stringify(sel)).toBeLessThanOrEqual(9);
-  expect(sel.inkAbove, JSON.stringify(sel)).toBeGreaterThanOrEqual(1);
-  expect(sel.inkBelow, JSON.stringify(sel)).toBeGreaterThanOrEqual(1);
-  expect(twin.inkAbove + twin.inkBelow, JSON.stringify(twin)).toBe(0); // the neighbour has no band
+  expect(sel.inkAbove + sel.inkBelow, JSON.stringify(sel)).toBe(0); // nothing drawn round it
+  expect(twin.inkAbove + twin.inkBelow, JSON.stringify(twin)).toBe(0);
   // the same colour on the selected train and its twin, to the channel
   for (let k = 0; k < 3; k++) expect(Math.abs(sel.mid[k] - twin.mid[k])).toBeLessThanOrEqual(2);
-  const band = await page.evaluate(() => (window as any).__lemanlive.outline() as { id: string; points: number[][]; widthPx: number });
-  expect(band.id).toBe('p-sel');
-  expect(band.points).toHaveLength(10);
-  expect(band.widthPx).toBeCloseTo((2.9 / ((78271.517 * Math.cos((c.lat * Math.PI) / 180)) / 2 ** 17)) * 1.6, 1);
   await shot(page, 'p3-e2e-selected-z17.png');
-});
-
-test('pitch 50: the band still shows on both sides of the selected train', async ({ page }) => {
-  const { c, kx } = await stage(page, [{ id: 'p-sel', mode: 'rail', category: 'IC', line: 'IC5', dy: 0 }], '2026-12-02T11:30:00+01:00');
   await look(page, c, kx, 0, 17, 50);
-  await page.evaluate(() => (window as any).__lemanlive.markSelected('p-sel'));
   await settled(page);
-  const at = await page.evaluate(([lon, lat]) => (window as any).__lemanlive.project(lon, lat) as { x: number; y: number }, [c.lon + 313.5 / kx, c.lat] as const);
   await shot(page, 'p3-e2e-selected-z17-p50.png');
-  const col = await column(page, at.x, at.y, red);
-  expect(col.inkAbove, JSON.stringify(col)).toBeGreaterThanOrEqual(1);
-  expect(col.inkBelow, JSON.stringify(col)).toBeGreaterThanOrEqual(1);
 });
 
 // A roof, seen from above, is the palette colour of its vehicle: by day and at night, for every kind of body.
@@ -314,45 +300,4 @@ test('p3: roofs at night, and the metro beside every other mode, day and night',
     await look(page, c, kx, 77 * 3.5, 15.8); // shapes
     await clip(page, 'p3-metro-shapes.png', centre.x, centre.y, 500, 640);
   });
-});
-
-test('a moving selected train keeps its band: ink on both sides all along the body, frame after frame', async ({ page }) => {
-  await page.setViewportSize({ width: 1100, height: 800 });
-  await page.goto(`${baseURL}/?debug=1`);
-  await expect.poll(() => page.evaluate(() => (window as any).__lemanlive.vehicles().length), { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
-  const c = await page.evaluate(() => {
-    const v = (window as any).__lemanlive.vehicles()[0];
-    return { lon: v.lon, lat: v.lat - 0.01 };
-  });
-  const kx = M * Math.cos((c.lat * Math.PI) / 180);
-  for (const pitch of [0, 50]) {
-    await page.evaluate(
-      ([c, kx, pitch]) => {
-        const l = (window as any).__lemanlive;
-        l.inject({ id: 'mv', mode: 'rail', category: 'IC', line: 'IC5', operator: 'SBB', path: [[c.lon, c.lat], [c.lon + 3000 / kx, c.lat]], mid: 300, speed: 40 });
-        l.setTime('2026-12-02T11:30:00+01:00');
-        l.markSelected('mv');
-        l.camera({ lon: c.lon + 330 / kx, lat: c.lat, zoom: 17, pitch });
-      },
-      [c, kx, pitch] as const,
-    );
-    // let it run, stop its clock, and look: the band must be where the cars are, not where they were
-    for (let k = 0; k < 3; k++) {
-      await page.waitForTimeout(700);
-      await page.evaluate(() => (window as any).__lemanlive.freeze(true));
-      const mid = await page.evaluate(() => (window as any).__lemanlive.drawnPoint('mv') as { lon: number; lat: number });
-      await page.evaluate(([m, pitch]) => (window as any).__lemanlive.camera({ lon: m.lon, lat: m.lat, zoom: 17, pitch }), [mid, pitch] as const);
-      await settled(page);
-      const band = await page.evaluate(() => (window as any).__lemanlive.outline() as { points: number[][] });
-      const body = await page.evaluate((ps) => ps.map((p) => (window as any).__lemanlive.project(p[0], p[1]) as { x: number; y: number }), band.points.slice(2, 8));
-      let withInk = 0;
-      for (const p of body) {
-        const col = await column(page, p.x, p.y, red);
-        if (col.inkAbove >= 1 && col.inkBelow >= 1) withInk++;
-      }
-      expect(withInk, `pitch ${pitch}, step ${k}`).toBeGreaterThanOrEqual(5);
-      await page.evaluate(() => (window as any).__lemanlive.freeze(false));
-    }
-    await page.evaluate(() => (window as any).__lemanlive.markSelected(null));
-  }
 });

@@ -430,7 +430,6 @@
         drawn: () => vehicles.drawn(),
         drawnPoint: (id: string) => vehicles.drawnPoint(id),
         ring: () => vehicles.ring(),
-        outline: () => vehicles.outlineBand(),
         // mark a vehicle selected for the layers only (an injected one has no trip to open); null to stop
         markSelected: (id: string | null) => (debugSelected = id),
         project: (lon: number, lat: number) => {
