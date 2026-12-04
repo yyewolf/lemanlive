@@ -106,6 +106,22 @@ type keptWay struct {
 	bus        bool  // in a bus route relation
 	road       bool  // another road a bus can use
 	dir        int8  // bus and road direction: 1 forward only, -1 reverse only, 0 both
+	st         Structure
+}
+
+// structureOf reads a way's tunnel or bridge tags. An avalanche gallery is open
+// on its valley side (the train is seen through it) and a culvert carries water:
+// neither is a tunnel for drawing.
+func structureOf(tags osm.Tags) Structure {
+	switch t := tags.Find("tunnel"); t {
+	case "", "no", "avalanche_protector", "culvert":
+	default:
+		return StructTunnel
+	}
+	if b := tags.Find("bridge"); b != "" && b != "no" {
+		return StructBridge
+	}
+	return StructNone
 }
 
 // scan runs fn over every object of every source, one source at a time.
@@ -175,7 +191,7 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 			return
 		}
 		seen[int64(w.ID)] = struct{}{}
-		kw := keptWay{start: len(refs), rail: rail, bus: bus, road: road}
+		kw := keptWay{start: len(refs), rail: rail, bus: bus, road: road, st: structureOf(w.Tags)}
 		for _, n := range w.Nodes {
 			refs = append(refs, int64(n.ID))
 		}
@@ -265,7 +281,7 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 				continue
 			}
 			if w.rail != 0 {
-				edges = append(edges, EdgeIn{From: a, To: b, Kind: w.rail})
+				edges = append(edges, EdgeIn{From: a, To: b, Kind: w.rail, Struct: w.st})
 			}
 			if w.bus || w.road {
 				from, to := a, b
@@ -276,7 +292,7 @@ func FromOSM(ctx context.Context, srcs []Source) (*Graph, Stats, error) {
 				if w.road {
 					kind = KindRoad
 				}
-				edges = append(edges, EdgeIn{From: from, To: to, Kind: kind, OneWay: w.dir != 0})
+				edges = append(edges, EdgeIn{From: from, To: to, Kind: kind, OneWay: w.dir != 0, Struct: w.st})
 			}
 		}
 	}

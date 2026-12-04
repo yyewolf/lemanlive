@@ -17,6 +17,7 @@ import { offset } from './geo';
 import { tokenColor } from './token';
 import { BodyLine, labelOffset } from './outline';
 import { groundBase, groundEpoch, groundFrame, groundZ } from './ground';
+import { spanAt, trackZ, tunnelOpacity } from './structures';
 import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_ALPHA = 0.18 * 255;
@@ -235,6 +236,21 @@ const slotOf = (kind: Kind, variant: Variant) => KIND_INDEX[kind] * VARIANTS.len
 /** Cars drawn for a vehicle: its train, or one car when the path is too short for even a half-size train. */
 const carCount = (v: Vehicle) => (carScale(v.geom.length, v.dims) === 0 ? 1 : v.dims.cars);
 
+const M_PER_DEG = 111_195.08; // metres per degree of latitude
+/** The steepest a car is drawn tilted (degrees): beyond, the ground under it is not its track (a bridge, a tunnel). */
+const MAX_GRADE_DEG = 30;
+
+/**
+ * The tilt of a car (degrees, nose up positive) whose front is `rise` metres above its rear, `run` metres apart over
+ * the ground. Deck turns the model about its X axis (across the car) by the orientation's third value: the nose, +Y,
+ * rises with it.
+ */
+export function gradeFor(rise: number, run: number): number {
+  if (!(run > 0)) return 0;
+  const deg = (Math.atan2(rise, run) * 180) / Math.PI;
+  return Math.max(-MAX_GRADE_DEG, Math.min(MAX_GRADE_DEG, deg));
+}
+
 /** Every car of every vehicle, sorted into one buffer per (kind, variant) in a single walk over the vehicles. */
 export class CarScene {
   /** Indexed by kind then variant (`get` finds one). */
@@ -275,7 +291,7 @@ export class CarScene {
       const cars = carDistances(v.drawDist, v.geom.length, dims, this.dist);
       const length = carLengthOn(v.geom.length, dims);
       const c = v.rgb;
-      const alpha = Math.round(v.alpha * 255);
+      const st = v.structs;
       for (let i = 0; i < cars; i++) {
         const b = this.buffers[slotOf(kind, variantOf(kind, i, cars))];
         const n = b.count++;
@@ -287,21 +303,34 @@ export class CarScene {
         const dy = this.front.lat - this.rear.lat;
         // the chord of the car's two ends; a car too short to have one keeps the path's heading
         const bearing = Math.hypot(dx, dy) > 1e-12 ? ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 : this.front.bearing;
+        // on relief the car lies along its track between its ends (a cable car's cabin hangs level), and its centre is
+        // lifted to the track under it on a crest, where the line between the ends would cut into the hill; the track is
+        // the ground but in tunnels and on bridges, where it runs straight between their ends (see trackZ)
+        const zf = heightAt(v, this.dist[i] + length / 2, this.front.lon, this.front.lat);
+        const zr = heightAt(v, this.dist[i] - length / 2, this.rear.lon, this.rear.lat);
+        const zm = heightAt(v, this.dist[i], mx, my);
+        const run = Math.hypot(dx, dy) * M_PER_DEG || length;
+        const level = v.mode === 'cablecar';
         b.owner[n] = vi;
         b.positions[n * 3] = mx;
         b.positions[n * 3 + 1] = my;
-        b.positions[n * 3 + 2] = groundZ(mx, my);
+        b.positions[n * 3 + 2] = level ? zm : Math.max((zf + zr) / 2, zm);
         b.orientations[n * 3] = 0;
         b.orientations[n * 3 + 1] = yawFor(bearing);
-        b.orientations[n * 3 + 2] = 0;
+        b.orientations[n * 3 + 2] = level ? 0 : gradeFor(zf - zr, run);
         b.lengths[n] = length;
         b.colors[n * 4] = c[0];
         b.colors[n * 4 + 1] = c[1];
         b.colors[n * 4 + 2] = c[2];
-        b.colors[n * 4 + 3] = alpha;
+        b.colors[n * 4 + 3] = Math.round(v.alpha * 255 * tunnelOpacity(st, this.dist[i])); // faint under a hill
       }
     }
   }
+}
+
+/** Height of `v`'s track `dist` along its path, at (lon, lat) on it: the ground, unless a tunnel or bridge holds it. */
+function heightAt(v: Vehicle, dist: number, lon: number, lat: number): number {
+  return spanAt(v.structs, dist) < 0 ? groundZ(lon, lat) : trackZ(v.geom, v.structs, dist, groundZ);
 }
 
 const LAMP_COLOR: [number, number, number] = [255, 236, 196];
@@ -337,15 +366,16 @@ export class Headlights {
     this.count = 0;
   }
 
-  /** Two lamps `forward` metres ahead of (lon, lat) facing `bearing`; `widen` and `raise` follow the body's boosts. */
-  add(lon: number, lat: number, bearing: number, forward: number, alpha: number, widen = 1, raise = 1): void {
+  /** Two lamps `forward` metres ahead of (lon, lat) facing `bearing`; `widen` and `raise` follow the body's boosts.
+   *  `base` is the height under the lamps (a car's own, which in a tunnel is not the ground's); the ground by default. */
+  add(lon: number, lat: number, bearing: number, forward: number, alpha: number, widen = 1, raise = 1, base?: number): void {
     this.reserve(this.count + 2);
     for (let side = -1; side <= 1; side += 2) {
       offset(lon, lat, bearing, forward, side * LAMP_SPACING * widen, this.spot, 0);
       const n = this.count++;
       this.positions[n * 3] = this.spot[0];
       this.positions[n * 3 + 1] = this.spot[1];
-      this.positions[n * 3 + 2] = LAMP_HEIGHT * raise + groundZ(this.spot[0], this.spot[1]);
+      this.positions[n * 3 + 2] = LAMP_HEIGHT * raise + (base ?? groundZ(this.spot[0], this.spot[1]));
       this.radii[n] = LAMP_RADIUS * widen;
       this.colors[n * 4] = LAMP_COLOR[0];
       this.colors[n * 4 + 1] = LAMP_COLOR[1];
@@ -360,7 +390,10 @@ export class Headlights {
     if (cars.variant !== 'head' && cars.variant !== 'single') return;
     for (let n = 0; n < cars.count; n++) {
       const bearing = -cars.orientations[n * 3 + 1]; // yawFor(b) = -b
-      this.add(cars.positions[n * 3], cars.positions[n * 3 + 1], bearing, cars.lengths[n] / 2 + 0.2, cars.colors[n * 4 + 3], widen, raise);
+      const forward = cars.lengths[n] / 2 + 0.2;
+      // on the nose of the car as it is drawn: its height, raised or lowered by its tilt
+      const base = cars.positions[n * 3 + 2] + forward * Math.tan((cars.orientations[n * 3 + 2] * Math.PI) / 180);
+      this.add(cars.positions[n * 3], cars.positions[n * 3 + 1], bearing, forward, cars.colors[n * 4 + 3], widen, raise, base);
     }
   }
 

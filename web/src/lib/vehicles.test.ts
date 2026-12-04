@@ -6,7 +6,7 @@ import { makePath } from './path';
 import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
-import { bodyHalfWidthPx, CarScene, CONSTANT_PIXEL_INJECT, fillCandidates, forgetLabelWidths, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
+import { bodyHalfWidthPx, CarScene, gradeFor, CONSTANT_PIXEL_INJECT, fillCandidates, forgetLabelWidths, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
 import { VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
@@ -238,6 +238,105 @@ describe('fillCandidates', () => {
     fillCandidates([w('e', 1, 'rail')], project, out);
     expect(out[0]).toBe(first);
     expect(out[0].id).toBe('e');
+  });
+});
+
+describe('CarScene on relief', () => {
+  const north: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
+  /** Ground at `height(metres north of 46°)`. */
+  const relief = (height: (north: number) => number) =>
+    groundFrame({
+      getTerrain: () => ({ source: 'dem' }),
+      queryTerrainElevation: (p: number[]) => height((p[1] - 46) * M_PER_DEG),
+      getCameraTargetElevation: () => 0,
+    } as never);
+  afterEach(() => groundFrame({ getTerrain: () => null } as never));
+  const tilted = (scene: CarScene, kind: Kind) => {
+    const out: { z: number; grade: number; north: number }[] = [];
+    for (const variant of VARIANTS) {
+      const b = scene.get(kind, variant);
+      for (let i = 0; i < b.count; i++)
+        out.push({ z: b.positions[i * 3 + 2], grade: b.orientations[i * 3 + 2], north: (b.positions[i * 3 + 1] - 46) * M_PER_DEG });
+    }
+    return out;
+  };
+
+  it('tilts every car with the slope, nose up climbing, and sits it on the ground', () => {
+    relief((n) => 400 + 0.1 * n); // 10 % up to the north
+    const cars = tilted(fill([train(north, 500)]), 'railcar');
+    expect(cars).toHaveLength(8);
+    for (const c of cars) {
+      expect(c.grade).toBeCloseTo((Math.atan(0.1) * 180) / Math.PI, 3);
+      expect(c.z).toBeCloseTo(400 + 0.1 * c.north, 3);
+    }
+  });
+
+  it('tilts nose down going down', () => {
+    relief((n) => 400 - 0.05 * n);
+    for (const c of tilted(fill([train(north, 500)]), 'railcar')) expect(c.grade).toBeCloseTo((Math.atan(-0.05) * 180) / Math.PI, 3);
+  });
+
+  it('lies level on flat ground and on a flat map', () => {
+    relief(() => 375);
+    for (const c of tilted(fill([train(north, 500)]), 'railcar')) {
+      expect(c.grade).toBe(0);
+      expect(c.z).toBe(375);
+    }
+    groundFrame({ getTerrain: () => null } as never);
+    for (const c of tilted(fill([train(north, 500)]), 'railcar')) expect([c.grade, c.z]).toEqual([0, 0]);
+  });
+
+  it('keeps a car on a crest out of the hill', () => {
+    relief((n) => 500 - 0.2 * Math.abs(n - 500));
+    const one = train(north, 500, { cars: 1, carLength: 26, gap: 1 });
+    const [car] = tilted(fill([one]), 'railcar');
+    expect(car.grade).toBeCloseTo(0, 6);
+    expect(car.z).toBeCloseTo(500, 6); // its ends are at 497.4: their mean would bury its middle
+  });
+
+  it('hangs a cable car cabin level', () => {
+    relief((n) => 400 + 0.5 * n);
+    const cabin = { ...train(north, 500, { cars: 1, carLength: 8, gap: 0 }), mode: 'cablecar' } as Vehicle;
+    const [c] = tilted(fill([cabin]), 'small');
+    expect(c.grade).toBe(0);
+    expect(c.z).toBeCloseTo(400 + 0.5 * c.north, 3);
+  });
+
+  it('runs a car through a tunnel straight between the portals, faint, and on a bridge level over the valley', () => {
+    // a hill 400 m high between 200 and 800 m north, a valley 100 m deep around 900 m; everything else at 400 m
+    relief((n) => 400 + (n > 200 && n < 800 ? 400 - Math.abs(n - 500) * (400 / 300) : 0) - (n > 850 && n < 950 ? 100 : 0));
+    const long: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
+    const one = (mid: number, structs?: Vehicle['structs']) =>
+      tilted(fill([{ ...train(long, mid, { cars: 1, carLength: 26, gap: 1 }), structs }]), 'railcar')[0];
+    const S: Vehicle['structs'] = [[200, 800, 1], [840, 960, 2]];
+    // without the structures it would climb the hill
+    expect(one(500).z).toBeGreaterThan(700);
+    const inside = one(500, S);
+    expect(inside.z).toBeCloseTo(400, 3);
+    expect(inside.grade).toBeCloseTo(0, 6);
+    const scene = fill([{ ...train(long, 500, { cars: 1, carLength: 26, gap: 1 }), structs: S }]);
+    expect(scene.get('railcar', 'single').colors[3]).toBe(Math.round(255 * 0.3)); // faint deep inside
+    expect(one(900, S).z).toBeCloseTo(400, 3); // over the valley, not in it
+    const out = fill([{ ...train(long, 100, { cars: 1, carLength: 26, gap: 1 }), structs: S }]);
+    expect(out.get('railcar', 'single').colors[3]).toBe(255); // solid outside
+  });
+
+  it('puts the headlights on the nose of the car as drawn, in a tunnel too', () => {
+    relief((n) => 400 + (n > 200 && n < 800 ? 300 : 0));
+    const long: [number, number][] = [[6, 46], [6, 46 + 1000 / M_PER_DEG]];
+    const scene = fill([{ ...train(long, 500, { cars: 1, carLength: 26, gap: 1 }), structs: [[150, 850, 1]] }]);
+    const lamps = new Headlights();
+    lamps.addCars(scene.get('railcar', 'single'));
+    expect(lamps.count).toBe(2);
+    expect(lamps.positions[2]).toBeCloseTo(401, 3); // the track at 400 under the hill, lamp 1 m up
+    expect(lamps.colors[3]).toBe(Math.round(255 * 0.3));
+  });
+
+  it('gradeFor: degrees nose up, bounded, 0 without a run', () => {
+    expect(gradeFor(10, 100)).toBeCloseTo(5.711, 3);
+    expect(gradeFor(-10, 100)).toBeCloseTo(-5.711, 3);
+    expect(gradeFor(100, 10)).toBe(30); // a bridge or a tunnel: the ground is not the track
+    expect(gradeFor(5, 0)).toBe(0);
   });
 });
 

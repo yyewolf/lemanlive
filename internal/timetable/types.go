@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"lemanlive/internal/gtfs"
+	"lemanlive/internal/railgraph"
 )
 
 type Stop struct {
@@ -39,6 +40,9 @@ type Trip struct {
 	Mode       gtfs.Mode
 	Stops      []StopTime
 	Path       [][2]float64 // [lon, lat]; routed polyline; every stop lies on it at StopTime.Dist
+	// Structs are the tunnels and bridges along Path, in metres as StopTime.Dist;
+	// shared, like Path, by the trips of one stop sequence. Nil on straight paths.
+	Structs []railgraph.Span
 	Start, End int64        // unix seconds, scheduled first Dep and last Arr
 	BBox       [4]float64   // minLon, minLat, maxLon, maxLat
 }

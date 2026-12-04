@@ -409,6 +409,7 @@ export interface components {
             /** Format: int64 */
             pathRef: number;
             stops: (number[] | null)[] | null;
+            structs?: (number[] | null)[] | null;
             /** Format: int64 */
             t0: number;
         };
@@ -429,6 +430,7 @@ export interface components {
             positionNote: string;
             stopList: components["schemas"]["StopDetail"][] | null;
             stops: (number[] | null)[] | null;
+            structs?: (number[] | null)[] | null;
             /** Format: int64 */
             t0: number;
         };

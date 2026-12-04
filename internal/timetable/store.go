@@ -15,10 +15,11 @@ import (
 	"time"
 
 	"lemanlive/internal/gtfs"
+	"lemanlive/internal/railgraph"
 )
 
 // CacheVersion is bumped whenever the snapshot.gob layout changes.
-const CacheVersion = 5
+const CacheVersion = 6
 
 const (
 	rebuildHour, rebuildMinute = 3, 30
@@ -310,6 +311,7 @@ func writeCache(path string, snap *Snapshot) (err error) {
 	var (
 		lists   [][]StopTime
 		paths   [][][2]float64
+		structs [][]railgraph.Span // per path
 		listIdx = map[key[StopTime]]int32{}
 		pathIdx = map[key[[2]float64]]int32{}
 	)
@@ -334,6 +336,7 @@ func writeCache(path string, snap *Snapshot) (err error) {
 				n = int32(len(paths))
 				pathIdx[k] = n
 				paths = append(paths, t.Path)
+				structs = append(structs, t.Structs)
 			}
 			idx[i][1] = n
 		}
@@ -346,13 +349,14 @@ func writeCache(path string, snap *Snapshot) (err error) {
 	for _, step := range []func() error{
 		func() error { return encodeChunks(enc, lists) },
 		func() error { return encodeChunks(enc, paths) },
+		func() error { return encodeChunks(enc, structs) },
 		func() error {
 			for lo := 0; lo < len(snap.Trips); lo += cacheChunk {
 				hi := min(lo+cacheChunk, len(snap.Trips))
 				chunk := make([]cacheTrip, hi-lo)
 				for i := lo; i < hi; i++ {
 					t := snap.Trips[i]
-					t.Stops, t.Path = nil, nil
+					t.Stops, t.Path, t.Structs = nil, nil, nil
 					chunk[i-lo] = cacheTrip{t, idx[i][0], idx[i][1]}
 				}
 				if err := enc.Encode(chunk); err != nil {
@@ -432,6 +436,10 @@ func readCache(path string) (snap *Snapshot, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("read snapshot cache: %w", err)
 	}
+	structs, err := decodeChunks[[]railgraph.Span](dec, h.NPaths)
+	if err != nil {
+		return nil, fmt.Errorf("read snapshot cache: %w", err)
+	}
 	cts, err := decodeChunks[cacheTrip](dec, h.NTrips)
 	if err != nil {
 		return nil, fmt.Errorf("read snapshot cache: %w", err)
@@ -458,7 +466,7 @@ func readCache(path string) (snap *Snapshot, err error) {
 			if int(pi) >= len(paths) {
 				return nil, errors.New("read snapshot cache: bad path index")
 			}
-			t.Path = paths[pi]
+			t.Path, t.Structs = paths[pi], structs[pi]
 		}
 		t.Feed, t.GTFSTripID, t.Line, t.Category = in(t.Feed), in(t.GTFSTripID), in(t.Line), in(t.Category)
 		t.Headsign, t.Operator, t.Color = in(t.Headsign), in(t.Operator), in(t.Color)

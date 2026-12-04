@@ -10,8 +10,9 @@ import (
 	"os"
 )
 
-// FormatVersion is the version of the file layout written by Write.
-const FormatVersion uint32 = 1
+// FormatVersion is the version of the file layout written by Write. Version 2
+// adds Struct; Load still reads version 1, whose edges then have none.
+const FormatVersion uint32 = 2
 
 // ErrFormat is returned by Load for a file that is not a graph of this version.
 var ErrFormat = errors.New("railgraph: unknown file format or version")
@@ -26,13 +27,18 @@ const maxCount = 1 << 30
 // allocation instead of reserving the claimed size up front.
 const readChunk = 1 << 20
 
-// Write writes gzip( "LLRG" | FormatVersion | nodes | edges | Lat | Lon | Off | To | Kind ),
+// Write writes gzip( "LLRG" | FormatVersion | nodes | edges | Lat | Lon | Off | To | Kind | Struct ),
 // little-endian. Len, Comp and the grid are not stored.
 func (g *Graph) Write(w io.Writer) error {
 	zw := gzip.NewWriter(w)
 	bw := bufio.NewWriter(zw)
 	bw.WriteString(magic)
-	for _, v := range []any{FormatVersion, uint32(len(g.Lat)), uint32(len(g.To)), g.Lat, g.Lon, g.Off, g.To, g.Kind} {
+	st := g.Struct
+	if len(st) != len(g.To) {
+		st = make([]Structure, len(g.To))
+		copy(st, g.Struct)
+	}
+	for _, v := range []any{FormatVersion, uint32(len(g.Lat)), uint32(len(g.To)), g.Lat, g.Lon, g.Off, g.To, g.Kind, st} {
 		if err := binary.Write(bw, binary.LittleEndian, v); err != nil {
 			return fmt.Errorf("railgraph: write: %w", err)
 		}
@@ -64,7 +70,7 @@ func Load(path string) (*Graph, error) {
 	if _, err := io.ReadFull(r, head); err != nil || string(head) != magic {
 		return nil, fmt.Errorf("%w: bad magic", ErrFormat)
 	}
-	if err := binary.Read(r, binary.LittleEndian, &version); err != nil || version != FormatVersion {
+	if err := binary.Read(r, binary.LittleEndian, &version); err != nil || version < 1 || version > FormatVersion {
 		return nil, fmt.Errorf("%w: version %d", ErrFormat, version)
 	}
 	if err := binary.Read(r, binary.LittleEndian, &nodes); err != nil {
@@ -82,6 +88,9 @@ func Load(path string) (*Graph, error) {
 	g.Off, err = readArray[uint32](r, int(nodes)+1, err)
 	g.To, err = readArray[uint32](r, int(edges), err)
 	g.Kind, err = readArray[Kinds](r, int(edges), err)
+	if version >= 2 {
+		g.Struct, err = readArray[Structure](r, int(edges), err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrFormat, err)
 	}
@@ -105,7 +114,7 @@ func Load(path string) (*Graph, error) {
 // readArray reads n little-endian elements in chunks of readChunk, growing the
 // result only as data arrives. The result has exactly n elements. It does
 // nothing and returns prev when prev is an earlier read's error.
-func readArray[T int32 | uint32 | Kinds](r io.Reader, n int, prev error) ([]T, error) {
+func readArray[T int32 | uint32 | Kinds | Structure](r io.Reader, n int, prev error) ([]T, error) {
 	if prev != nil {
 		return nil, prev
 	}

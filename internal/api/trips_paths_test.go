@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"lemanlive/internal/gtfs"
+	"lemanlive/internal/railgraph"
 	"lemanlive/internal/timetable"
 )
 
@@ -193,5 +195,16 @@ func TestStatus_Geometry(t *testing.T) {
 	}
 	if strings.Count(s, `"geometry"`) != 1 {
 		t.Errorf("a feed without counts must omit geometry: %s", s)
+	}
+}
+
+func TestStructsWholeMetres(t *testing.T) {
+	tr := &timetable.Trip{Structs: []railgraph.Span{{From: 120.4, To: 980.6, Kind: railgraph.StructTunnel}, {From: 1500, To: 1600, Kind: railgraph.StructBridge}}}
+	if got := toDTO(tr).Structs; !reflect.DeepEqual(got, [][3]float64{{120, 981, 1}, {1500, 1600, 2}}) {
+		t.Fatal(got)
+	}
+	b, _ := json.Marshal(toDTO(&timetable.Trip{}))
+	if strings.Contains(string(b), "structs") {
+		t.Fatalf("a trip without structures sends none: %s", b)
 	}
 }

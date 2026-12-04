@@ -458,6 +458,12 @@ describe('Live', () => {
     });
   });
 
+  it('hands the tunnels and bridges of a trip to its vehicle', async () => {
+    tr.trips = [trip({ structs: [[1000, 2000, 1]] })];
+    await start();
+    expect(live.vehicles(Date.now())[0].structs).toEqual([[1000, 2000, 1]]);
+  });
+
   it('ignores delays for unknown trips', async () => {
     await start();
     tr.handlers.delay!({ id: 'nope', delays: [[1, 1]] });

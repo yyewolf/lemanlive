@@ -10,8 +10,8 @@ import (
 // relation, south (via 2) ordinary roads, the same length.
 func diamond() *Graph {
 	return mkGraph([]geo.Point{m(0, 0), m(500, 300), m(500, -300), m(1000, 0)}, []EdgeIn{
-		{0, 1, KindBus, false}, {1, 3, KindBus, false},
-		{0, 2, KindRoad, false}, {2, 3, KindRoad, false},
+		{0, 1, KindBus, false, StructNone}, {1, 3, KindBus, false, StructNone},
+		{0, 2, KindRoad, false, StructNone}, {2, 3, KindRoad, false, StructNone},
 	})
 }
 

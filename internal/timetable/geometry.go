@@ -30,6 +30,13 @@ type TraceRouter interface {
 	EdgesOn(lines [][]geo.Point, ks railgraph.Kinds, tol float64) *railgraph.EdgeSet
 }
 
+// StructureRouter is a LegRouter that can also tell the tunnels and bridges
+// along a routed path; *railgraph.Router is one.
+type StructureRouter interface {
+	LegRouter
+	Structures(path []geo.Point, ks railgraph.Kinds) []railgraph.Span
+}
+
 // legKey identifies one cached leg. trace is 0 or names the edge set of the
 // line's trace (see traceSets): two lines may drive between the same two
 // stops by different streets.
@@ -107,6 +114,7 @@ type seqOut struct {
 	path  [][2]float64
 	dist  []float32
 	bbox  [4]float64
+	spans []railgraph.Span // tunnels and bridges along path
 }
 
 // stopsKey identifies one shared Stops slice as one line drives it (all trips
@@ -197,6 +205,9 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 	for _, so := range seqs {
 		buildPath(fd, so, legs, false)
 	}
+	if sr, ok := r.(StructureRouter); ok {
+		findStructures(seqs, sr)
+	}
 	for _, d := range distinct {
 		for i := range d.stops {
 			d.stops[i].Dist = d.so.dist[i]
@@ -208,8 +219,36 @@ func ApplyGeometry(fd *FeedData, r LegRouter) {
 			continue
 		}
 		so := byStops[keyOf(t)]
-		t.Path, t.BBox = so.path, so.bbox
+		t.Path, t.BBox, t.Structs = so.path, so.bbox, so.spans
 	}
+}
+
+// findStructures fills the spans of every routed sequence, on GOMAXPROCS
+// workers (the graph is only read).
+func findStructures(seqs map[seqKey]*seqOut, sr StructureRouter) {
+	all := make([]*seqOut, 0, len(seqs))
+	for _, so := range seqs {
+		if so.ks != 0 && len(so.path) >= 2 {
+			all = append(all, so)
+		}
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < runtime.GOMAXPROCS(0); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(all) {
+					return
+				}
+				so := all[i]
+				so.spans = sr.Structures(so.path, onTrace(so.ks))
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // computeLegs routes every distinct leg of every sequence on at most maxRouteWorkers goroutines.

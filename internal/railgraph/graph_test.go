@@ -20,8 +20,8 @@ import (
 func square() *Graph { // 4 nodes ~111 m apart, rail ring 0-1-2-3-0, plus bus one-way 0->2
 	lat := []int32{465000000, 465010000, 465010000, 465000000}
 	lon := []int32{60000000, 60000000, 60014300, 60014300}
-	return NewGraph(lat, lon, []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false},
-		{2, 3, KindRail, false}, {3, 0, KindRail, false}, {0, 2, KindBus, true}})
+	return NewGraph(lat, lon, []EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone},
+		{2, 3, KindRail, false, StructNone}, {3, 0, KindRail, false, StructNone}, {0, 2, KindBus, true, StructNone}})
 }
 
 func gzipBytes(s string) []byte {
@@ -62,7 +62,7 @@ func TestNewGraph_CSRAndOneWay(t *testing.T) {
 func TestNewGraph_MergesDuplicatesAndComponents(t *testing.T) {
 	lat := []int32{465000000, 465010000, 465020000, 466000000}
 	lon := []int32{60000000, 60000000, 60000000, 60000000}
-	g := NewGraph(lat, lon, []EdgeIn{{0, 1, KindRail, false}, {1, 0, KindTram, false}, {1, 2, KindRail, true}})
+	g := NewGraph(lat, lon, []EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 0, KindTram, false, StructNone}, {1, 2, KindRail, true, StructNone}})
 	if len(g.To) != 3 {
 		t.Fatal(len(g.To))
 	}
@@ -145,7 +145,7 @@ func TestEdgeBetween(t *testing.T) {
 func tramBusWest() *Graph {
 	lat := []int32{465000000, 465000000}
 	lon := []int32{60000000, 60143000}
-	return NewGraph(lat, lon, []EdgeIn{{0, 1, KindTram, false}, {1, 0, KindBus, true}})
+	return NewGraph(lat, lon, []EdgeIn{{0, 1, KindTram, false, StructNone}, {1, 0, KindBus, true, StructNone}})
 }
 
 func TestNearEdges_ConsidersBothDirectionKinds(t *testing.T) {
@@ -204,7 +204,7 @@ func TestNearEdges_OneHitPerNode(t *testing.T) {
 	// track A in two edges meeting at the origin; tracks B, C, D 10, 20 and
 	// 30 m north. The stop projects onto the joint: A counts once, as the node.
 	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(500, 0), m(-500, 10), m(500, 10), m(-500, 20), m(500, 20), m(-500, 30), m(500, 30)},
-		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {3, 4, KindRail, false}, {5, 6, KindRail, false}, {7, 8, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}, {3, 4, KindRail, false, StructNone}, {5, 6, KindRail, false, StructNone}, {7, 8, KindRail, false, StructNone}})
 	hits := g.nearEdges(m(0, -3), 150, KindRail, nil, 4)
 	if len(hits) != 4 || !hits[0].AtNode || hits[0].N != 1 {
 		t.Fatalf("%+v", hits)
@@ -219,7 +219,7 @@ func TestNearEdges_OneHitPerNode(t *testing.T) {
 func TestNearEdges_BridgeCrossingKeepsBoth(t *testing.T) {
 	// two tracks crossing at the origin with no shared node (a bridge)
 	g := mkGraph([]geo.Point{m(-500, 0), m(500, 0), m(0, -500), m(0, 500)},
-		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}})
 	if hits := g.nearEdges(m(0.2, 0.2), 150, KindRail, nil, 4); len(hits) != 2 || hits[0].AtNode || hits[1].AtNode {
 		t.Fatalf("%+v", hits)
 	}
@@ -230,7 +230,7 @@ func TestNearEdges_ShortSwitchTakesOneSlot(t *testing.T) {
 	// both, and a parallel track 6 m north. With 2 slots the parallel track
 	// still gets one.
 	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(0.8, 0), m(500, 0), m(500, -40), m(-500, 6), m(500, 6)},
-		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {2, 4, KindRail, false}, {1, 4, KindRail, false}, {5, 6, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}, {2, 4, KindRail, false, StructNone}, {1, 4, KindRail, false, StructNone}, {5, 6, KindRail, false, StructNone}})
 	hits := g.nearEdges(m(0.4, -1), 150, KindRail, nil, 2)
 	parallel := false
 	for _, h := range hits {
@@ -251,7 +251,7 @@ func TestNearEdges_EndNodeOfHitEdgeTakesNoSlot(t *testing.T) {
 	for k := 0; k < 5; k++ {
 		y, n := float64(4*k), uint32(3*k)
 		pts = append(pts, m(-500, y), m(5, y), m(500, y))
-		edges = append(edges, EdgeIn{n, n + 1, KindRail, false}, EdgeIn{n + 1, n + 2, KindRail, false})
+		edges = append(edges, EdgeIn{n, n + 1, KindRail, false, StructNone}, EdgeIn{n + 1, n + 2, KindRail, false, StructNone})
 	}
 	hits := mkGraph(pts, edges).nearEdges(m(0, -2), 150, KindRail, nil, 4)
 	var inside []float64

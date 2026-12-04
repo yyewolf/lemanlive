@@ -23,6 +23,15 @@ const (
 	KindRoad // any other road a bus can drive on: the fallback where no relation covers a stop
 )
 
+// Structure says what carries an edge: plain ground, a tunnel or a bridge.
+type Structure uint8
+
+const (
+	StructNone Structure = iota
+	StructTunnel
+	StructBridge
+)
+
 // KindsFor returns the allowed kinds for a mode; 0 means "always straight".
 func KindsFor(m gtfs.Mode) Kinds {
 	switch m {
@@ -46,12 +55,13 @@ const gridCell = 0.005
 // Graph is an immutable directed graph in CSR form. A two-way OSM edge is
 // stored as two directed edges.
 type Graph struct {
-	Lat, Lon []int32   // E7 degrees, per node
-	Off      []uint32  // len nodes+1; edges of node n are Off[n]:Off[n+1]
-	To       []uint32  // per directed edge
-	Kind     []Kinds   // per directed edge
-	Len      []float32 // metres, computed at Load/Finish, not stored
-	Comp     []uint32  // weakly connected component per node, computed at Load/Finish
+	Lat, Lon []int32     // E7 degrees, per node
+	Off      []uint32    // len nodes+1; edges of node n are Off[n]:Off[n+1]
+	To       []uint32    // per directed edge
+	Kind     []Kinds     // per directed edge
+	Struct   []Structure // per directed edge; nil or shorter in a graph read from a version 1 file: none
+	Len      []float32   // metres, computed at Load/Finish, not stored
+	Comp     []uint32    // weakly connected component per node, computed at Load/Finish
 
 	// core is one past the last directed edge with a kind other than KindRoad,
 	// computed at Load/Finish. FromOSM numbers the nodes of rail and bus-route
@@ -69,16 +79,24 @@ type EdgeIn struct {
 	From, To uint32
 	Kind     Kinds
 	OneWay   bool
+	Struct   Structure // the same both ways
 }
 
 // NewGraph builds the CSR, merges duplicate node pairs (OR of kinds), then Finish.
 func NewGraph(lat, lon []int32, edges []EdgeIn) *Graph {
 	type pair struct{ from, to uint32 }
 	merged := make(map[pair]Kinds, 2*len(edges))
+	structs := make(map[pair]Structure)
+	put := func(p pair, e EdgeIn) {
+		merged[p] |= e.Kind
+		if e.Struct != StructNone && structs[p] == StructNone { // two ways on one node pair: the first tagged one
+			structs[p] = e.Struct
+		}
+	}
 	for _, e := range edges {
-		merged[pair{e.From, e.To}] |= e.Kind
+		put(pair{e.From, e.To}, e)
 		if !e.OneWay {
-			merged[pair{e.To, e.From}] |= e.Kind
+			put(pair{e.To, e.From}, e)
 		}
 	}
 	pairs := make([]pair, 0, len(merged))
@@ -93,14 +111,16 @@ func NewGraph(lat, lon []int32, edges []EdgeIn) *Graph {
 	})
 	g := &Graph{
 		Lat: lat, Lon: lon,
-		Off:  make([]uint32, len(lat)+1),
-		To:   make([]uint32, len(pairs)),
-		Kind: make([]Kinds, len(pairs)),
+		Off:    make([]uint32, len(lat)+1),
+		To:     make([]uint32, len(pairs)),
+		Kind:   make([]Kinds, len(pairs)),
+		Struct: make([]Structure, len(pairs)),
 	}
 	for i, p := range pairs {
 		g.Off[p.from+1]++
 		g.To[i] = p.to
 		g.Kind[i] = merged[p]
+		g.Struct[i] = structs[p]
 	}
 	for n := range lat {
 		g.Off[n+1] += g.Off[n]
@@ -287,6 +307,14 @@ func (g *Graph) indexEdge(e uint32, a, b geo.Point) {
 }
 
 func cellOf(deg float64) int32 { return int32(math.Floor(deg / gridCell)) }
+
+// StructOf returns what carries directed edge e.
+func (g *Graph) StructOf(e uint32) Structure {
+	if int(e) < len(g.Struct) {
+		return g.Struct[e]
+	}
+	return StructNone
+}
 
 // Point returns node n as a [lon, lat] point in degrees.
 func (g *Graph) Point(n uint32) geo.Point {

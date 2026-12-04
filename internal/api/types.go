@@ -36,10 +36,13 @@ type TripDTO struct {
 	Path string `json:"path,omitempty"`
 	// PathRef indexes TripsResponse.Paths. Always present, so 0 is a valid
 	// reference in a list; meaningless (0) when Path is inline.
-	PathRef   int          `json:"pathRef"`
-	T0        int64        `json:"t0"`               // unix seconds of service-day midnight
-	Stops     [][3]float64 `json:"stops"`            // per stop: arr, dep (s after t0, scheduled), dist (whole metres)
-	Delays    [][2]int32   `json:"delays,omitempty"` // per stop: arr, dep delay (s)
+	PathRef int          `json:"pathRef"`
+	T0      int64        `json:"t0"`               // unix seconds of service-day midnight
+	Stops   [][3]float64 `json:"stops"`            // per stop: arr, dep (s after t0, scheduled), dist (whole metres)
+	Delays  [][2]int32   `json:"delays,omitempty"` // per stop: arr, dep delay (s)
+	// Structs are the tunnels and bridges along the path: from, to (whole
+	// metres along it, as stop distances), kind (1 tunnel, 2 bridge).
+	Structs   [][3]float64 `json:"structs,omitempty"`
 	Cancelled bool         `json:"cancelled,omitempty"`
 }
 

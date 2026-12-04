@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -574,5 +575,41 @@ func TestStore_GraphChangeRebuildSavesNewID(t *testing.T) {
 	snap, err := readCache(filepath.Join(dir, "snapshot.gob"))
 	if err != nil || snap.GraphID != "g1" {
 		t.Fatalf("saved cache: err=%v", err)
+	}
+}
+
+type tunnelRouter struct{ midRouter }
+
+func (tunnelRouter) Structures(path []geo.Point, ks railgraph.Kinds) []railgraph.Span {
+	return []railgraph.Span{{From: 1, To: 50, Kind: railgraph.StructBridge}}
+}
+
+func TestCache_RoundTripKeepsStructuresShared(t *testing.T) {
+	_, cfgs := fixtureServer(t)
+	dir := t.TempDir()
+	s := NewStore(dir)
+	s.SetRouter(tunnelRouter{}, "g1")
+	if err := s.Rebuild(context.Background(), cfgs, testNow); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewStore(dir)
+	if err := s2.LoadCache(); err != nil {
+		t.Fatal(err)
+	}
+	var with int
+	for i, tr := range s2.Snapshot().Trips {
+		orig := s.Snapshot().Trips[i]
+		if !reflect.DeepEqual(tr.Structs, orig.Structs) {
+			t.Fatalf("trip %d: %+v, was %+v", i, tr.Structs, orig.Structs)
+		}
+		if len(tr.Structs) > 0 {
+			with++
+			if len(tr.Path) == 0 {
+				t.Fatal("structures without a path")
+			}
+		}
+	}
+	if with == 0 {
+		t.Fatal("no trip kept its structures")
 	}
 }

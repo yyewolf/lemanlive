@@ -112,7 +112,7 @@ func TestFetchReportsHTTPError(t *testing.T) {
 }
 
 func TestReleaseURL(t *testing.T) {
-	if got, want := ReleaseURL("https://example.test/dl/"), "https://example.test/dl/graph-v1/graph.bin"; got != want {
+	if got, want := ReleaseURL("https://example.test/dl/"), "https://example.test/dl/graph-v2/graph.bin"; got != want {
 		t.Fatalf("ReleaseURL = %q, want %q", got, want)
 	}
 }

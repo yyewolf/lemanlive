@@ -733,3 +733,45 @@ func TestApply_RepeatedStopJointTrimmed(t *testing.T) {
 		t.Fatal(tr.Stops)
 	}
 }
+
+// spanRouter is a fakeRouter that also reports one tunnel on every path it is asked about.
+type spanRouter struct {
+	*fakeRouter
+	asked []railgraph.Kinds
+	mu    sync.Mutex
+}
+
+func (s *spanRouter) Structures(path []geo.Point, ks railgraph.Kinds) []railgraph.Span {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, ks)
+	return []railgraph.Span{{From: 100, To: 300, Kind: railgraph.StructTunnel}}
+}
+
+func TestApply_StructuresSharedWithThePath(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptB, ptC})
+	addTrip(fd, gtfs.ModeRail, "t1", 0, 1, 2)
+	addTrip(fd, gtfs.ModeRail, "t2", 0, 1, 2)
+	addTrip(fd, gtfs.ModeBoat, "boat", 0, 1) // straight: no graph, no structures
+	r := &spanRouter{fakeRouter: routes()}
+	ApplyGeometry(fd, r)
+	a, b := fd.Trips[0].Structs, fd.Trips[1].Structs
+	if len(a) != 1 || a[0].Kind != railgraph.StructTunnel || &a[0] != &b[0] {
+		t.Fatalf("%+v %+v", a, b)
+	}
+	if fd.Trips[2].Structs != nil {
+		t.Fatal("a boat has no tunnels")
+	}
+	if len(r.asked) != 1 || r.asked[0] != railgraph.KindsFor(gtfs.ModeRail) {
+		t.Fatalf("asked %v: once per distinct path, with the mode's kinds", r.asked)
+	}
+}
+
+func TestApply_PlainLegRouterHasNoStructures(t *testing.T) {
+	fd := feedOf([]geo.Point{ptA, ptB, ptC})
+	addTrip(fd, gtfs.ModeRail, "t1", 0, 1, 2)
+	ApplyGeometry(fd, routes())
+	if fd.Trips[0].Structs != nil {
+		t.Fatal(fd.Trips[0].Structs)
+	}
+}

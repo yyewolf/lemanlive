@@ -187,9 +187,13 @@ func tripBase(t *timetable.Trip) TripDTO {
 	for i, s := range t.Stops {
 		stops[i] = [3]float64{float64(s.Arr), float64(s.Dep), math.Round(float64(s.Dist))}
 	}
+	var structs [][3]float64
+	for _, s := range t.Structs {
+		structs = append(structs, [3]float64{math.Round(float64(s.From)), math.Round(float64(s.To)), float64(s.Kind)})
+	}
 	return TripDTO{
 		ID: t.ID, Line: t.Line, Category: t.Category, Mode: modeName(t.Mode), Color: t.Color,
 		Operator: t.Operator, Headsign: t.Headsign,
-		T0: t0.Unix(), Stops: stops,
+		T0: t0.Unix(), Stops: stops, Structs: structs,
 	}
 }

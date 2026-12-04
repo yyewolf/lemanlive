@@ -4,6 +4,7 @@ import { dimsFor, placeOnPath, trainLength, type Dims } from './chain';
 import { dimsFrom, type Formation } from './formation';
 import { GeomTable } from './geomtable';
 import { reversals, type PathGeom, type Pose, type Reversals } from './path';
+import type { Structs } from './structures';
 import { distanceAt, distanceInto, ease, effective, lagged, motion, profileOf, timeToReach, type At, type Profile, type Timing } from './position';
 
 export type Mode = 'rail' | 'tram' | 'metro' | 'bus' | 'boat' | 'funicular' | 'cablecar';
@@ -26,6 +27,8 @@ export type Vehicle = {
   drawDist: number;
   legLo: number;
   legHi: number;
+  /** Tunnels and bridges along `geom` (TripDTO.structs); shared, never changed. */
+  structs?: Structs;
 };
 
 export type Status = 'live' | 'timetable' | 'reconnecting';
@@ -532,6 +535,7 @@ export class Live {
         drawDist: 0,
         legLo: 0,
         legHi: 0,
+        structs: dto.structs,
       },
     };
     const old = prev?.get(dto.id) ?? this.trips.get(dto.id);

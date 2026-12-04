@@ -43,7 +43,7 @@ func minDist(pts []geo.Point, p geo.Point) float64 {
 
 // lineGraph: one rail edge, 760 m long, along lat 46.5.
 func lineGraph() *Graph {
-	return mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}}, []EdgeIn{{0, 1, KindRail, false}})
+	return mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}}, []EdgeIn{{0, 1, KindRail, false, StructNone}})
 }
 
 func TestRadius(t *testing.T) {
@@ -61,7 +61,7 @@ func TestRadius(t *testing.T) {
 
 func TestLeg_FollowsTrack(t *testing.T) {
 	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}, {6.01, 46.51}},
-		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}})
 	a, b := geo.Point{6.0005, 46.5001}, geo.Point{6.0101, 46.5095}
 	pts, res := NewRouter(g).Leg(a, b, KindsFor(gtfs.ModeRail))
 	if res != LegRouted {
@@ -89,7 +89,7 @@ func TestLeg_FarStopFallsBack(t *testing.T) {
 }
 
 func TestLeg_KindFilter(t *testing.T) {
-	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}}, []EdgeIn{{0, 1, KindTram, false}})
+	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}}, []EdgeIn{{0, 1, KindTram, false, StructNone}})
 	a, b := geo.Point{6.001, 46.50005}, geo.Point{6.009, 46.50005}
 	r := NewRouter(g)
 	if _, res := r.Leg(a, b, KindsFor(gtfs.ModeRail)); res != LegNoMatch {
@@ -106,7 +106,7 @@ func TestLeg_KindFilter(t *testing.T) {
 func TestLeg_BridgeNotTaken(t *testing.T) {
 	// line 1 runs west-east, line 2 north-south through its middle; no shared node
 	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.02, 46.5}, {6.01, 46.49}, {6.01, 46.51}},
-		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}})
 	pts, res := NewRouter(g).Leg(geo.Point{6.002, 46.50004}, geo.Point{6.018, 46.50004}, KindRail)
 	if res != LegRouted {
 		t.Fatal(res)
@@ -123,7 +123,7 @@ func TestLeg_BridgeNotTaken(t *testing.T) {
 
 func TestLeg_DisconnectedFallsBack(t *testing.T) {
 	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.01, 46.5}, {6.014, 46.5}, {6.02, 46.5}},
-		[]EdgeIn{{0, 1, KindRail, false}, {2, 3, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}})
 	r := NewRouter(g)
 	pts, res := r.Leg(geo.Point{6.0095, 46.50003}, geo.Point{6.0145, 46.50003}, KindRail)
 	if res != LegNoPath || pts != nil {
@@ -138,7 +138,7 @@ func TestLeg_TooLong(t *testing.T) {
 	// edges 0-1 and 2-3 are 80 m apart on the same line; the only connection
 	// is a 2 km detour 1-4-5-2
 	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.001, 46.5}, {6.002, 46.5}, {6.003, 46.5}, {6.001, 46.51}, {6.002, 46.51}},
-		[]EdgeIn{{0, 1, KindBus, false}, {2, 3, KindBus, false}, {1, 4, KindBus, false}, {4, 5, KindBus, false}, {5, 2, KindBus, false}})
+		[]EdgeIn{{0, 1, KindBus, false, StructNone}, {2, 3, KindBus, false, StructNone}, {1, 4, KindBus, false, StructNone}, {4, 5, KindBus, false, StructNone}, {5, 2, KindBus, false, StructNone}})
 	pts, res := NewRouter(g).Leg(geo.Point{6.0009, 46.5}, geo.Point{6.0021, 46.5}, KindBus)
 	if res != LegTooLong || pts != nil {
 		t.Fatal(res)
@@ -149,7 +149,7 @@ func TestLeg_TooLongWhenFoundPathExceedsThreeTimesStraight(t *testing.T) {
 	// detour of about 240 m against a 76 m straight line: inside the search
 	// bound (3*76+80) but longer than 3x straight
 	g := mkGraph([]geo.Point{{6.0, 46.5}, {6.001, 46.5}, {6.002, 46.5}, {6.003, 46.5}, {6.001, 46.50075}, {6.002, 46.50075}},
-		[]EdgeIn{{0, 1, KindBus, false}, {2, 3, KindBus, false}, {1, 4, KindBus, false}, {4, 5, KindBus, false}, {5, 2, KindBus, false}})
+		[]EdgeIn{{0, 1, KindBus, false, StructNone}, {2, 3, KindBus, false, StructNone}, {1, 4, KindBus, false, StructNone}, {4, 5, KindBus, false, StructNone}, {5, 2, KindBus, false, StructNone}})
 	_, res := NewRouter(g).Leg(geo.Point{6.001, 46.5}, geo.Point{6.002, 46.5}, KindBus)
 	if res != LegTooLong {
 		t.Fatal(res)
@@ -161,7 +161,7 @@ func TestLeg_TooLongWhenFoundPathExceedsThreeTimesStraight(t *testing.T) {
 func dualCarriageway() *Graph {
 	return mkGraph(
 		[]geo.Point{{6.0, 46.50018}, {6.026, 46.50018}, {6.0, 46.5}, {6.026, 46.5}},
-		[]EdgeIn{{1, 0, KindBus, true}, {2, 3, KindBus, true}, {0, 2, KindBus, false}, {1, 3, KindBus, false}})
+		[]EdgeIn{{1, 0, KindBus, true, StructNone}, {2, 3, KindBus, true, StructNone}, {0, 2, KindBus, false, StructNone}, {1, 3, KindBus, false, StructNone}})
 }
 
 func TestLeg_BusPicksRightCarriageway(t *testing.T) {
@@ -191,14 +191,14 @@ func TestLeg_BusPicksRightCarriageway(t *testing.T) {
 func TestLeg_OneWayRespectedForBusNotRail(t *testing.T) {
 	pts := []geo.Point{{6.0, 46.5}, {6.01, 46.5}}
 	a, b := geo.Point{6.001, 46.50003}, geo.Point{6.009, 46.50003}
-	bus := NewRouter(mkGraph(pts, []EdgeIn{{0, 1, KindBus, true}}))
+	bus := NewRouter(mkGraph(pts, []EdgeIn{{0, 1, KindBus, true, StructNone}}))
 	if p, res := bus.Leg(a, b, KindBus); res != LegRouted || len(p) < 2 {
 		t.Fatal(res)
 	}
 	if p, res := bus.Leg(b, a, KindBus); res == LegRouted || p != nil {
 		t.Fatal(res)
 	}
-	rail := NewRouter(mkGraph(pts, []EdgeIn{{0, 1, KindRail, false}}))
+	rail := NewRouter(mkGraph(pts, []EdgeIn{{0, 1, KindRail, false, StructNone}}))
 	for _, ab := range [][2]geo.Point{{a, b}, {b, a}} {
 		if _, res := rail.Leg(ab[0], ab[1], KindsFor(gtfs.ModeRail)); res != LegRouted {
 			t.Fatal(res)
@@ -251,10 +251,10 @@ func gridGraph(rows, cols int, spacing float64) *Graph {
 		for c := 0; c < cols; c++ {
 			n := uint32(r*cols + c)
 			if c+1 < cols {
-				edges = append(edges, EdgeIn{n, n + 1, KindRail, false})
+				edges = append(edges, EdgeIn{n, n + 1, KindRail, false, StructNone})
 			}
 			if r+1 < rows {
-				edges = append(edges, EdgeIn{n, n + uint32(cols), KindRail, false})
+				edges = append(edges, EdgeIn{n, n + uint32(cols), KindRail, false, StructNone})
 			}
 		}
 	}
@@ -324,7 +324,7 @@ func TestLeg_FarTargetSnapKeepsHeuristicAdmissible(t *testing.T) {
 	// at n3 against a true 340 m, 354 m at n2 against 440 m) stays below the
 	// penalised remaining cost, so the optimum holds.
 	pts := []geo.Point{m(-60, -800), m(-60, -500), m(0, 0), m(200, 0)}
-	g := mkGraph(pts, []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {1, 3, KindRail, false}, {2, 3, KindRail, false}})
+	g := mkGraph(pts, []EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}, {1, 3, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}})
 	a, b := m(-60, -790), m(150, 145)
 	got, res := NewRouter(g).Leg(a, b, KindRail)
 	if res != LegRouted {
@@ -388,11 +388,11 @@ func TestLeg_ConcurrentMatchesSerial(t *testing.T) {
 // at x=500 so the search, not directLeg, finds its route.
 func parallelTracks(split bool) *Graph {
 	pts := []geo.Point{m(-100, 0), m(0, 0), m(500, -60), m(1000, 0), m(1100, 0), m(-100, 140), m(1100, 140), m(500, 140)}
-	edges := []EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {3, 4, KindRail, false}}
+	edges := []EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}, {3, 4, KindRail, false, StructNone}}
 	if split {
-		edges = append(edges, EdgeIn{5, 7, KindRail, false}, EdgeIn{7, 6, KindRail, false})
+		edges = append(edges, EdgeIn{5, 7, KindRail, false, StructNone}, EdgeIn{7, 6, KindRail, false, StructNone})
 	} else {
-		edges = append(edges, EdgeIn{5, 6, KindRail, false})
+		edges = append(edges, EdgeIn{5, 6, KindRail, false, StructNone})
 	}
 	return mkGraph(pts, edges)
 }
@@ -420,7 +420,7 @@ func TestLeg_NearTrackBeatsShorterFarTrack(t *testing.T) {
 func TestLeg_StopBetweenTwoEdgesOfOneLine(t *testing.T) {
 	// one line in three edges; stop a sits 5 m off the node joining the first two
 	g := mkGraph([]geo.Point{m(0, 0), m(300, 0), m(600, 0), m(900, 0)},
-		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}})
 	pts, res := NewRouter(g).Leg(m(300, 5), m(800, 5), KindRail)
 	if res != LegRouted {
 		t.Fatal(res)
@@ -437,10 +437,10 @@ func TestLeg_CutOffUsesPlainLength(t *testing.T) {
 	// it, a zero-length leg that is cheaper once penalised (4 x 78 m).
 	for _, split := range []bool{false, true} {
 		pts := []geo.Point{m(-500, 0), m(500, 0)}
-		edges := []EdgeIn{{0, 1, KindRail, false}}
+		edges := []EdgeIn{{0, 1, KindRail, false, StructNone}}
 		if split {
 			pts = append(pts, m(95, 0))
-			edges = []EdgeIn{{0, 2, KindRail, false}, {2, 1, KindRail, false}}
+			edges = []EdgeIn{{0, 2, KindRail, false, StructNone}, {2, 1, KindRail, false, StructNone}}
 		}
 		got, res := NewRouter(mkGraph(pts, edges)).Leg(m(0, 60), m(100, 60), KindRail)
 		// split: b snaps to the node (60.2 m off), plain 95 m, penalised 335 m
@@ -455,9 +455,9 @@ func TestLeg_CutOffUsesPlainLength(t *testing.T) {
 // (node indices continue at 3).
 func yJunction(k Kinds, extraPts []geo.Point, extra [][2]uint32) *Graph {
 	pts := append([]geo.Point{m(0, -500), m(0, 0), m(-300, -400)}, extraPts...)
-	edges := []EdgeIn{{0, 1, k, false}, {1, 2, k, false}}
+	edges := []EdgeIn{{0, 1, k, false, StructNone}, {1, 2, k, false, StructNone}}
 	for _, e := range extra {
-		edges = append(edges, EdgeIn{e[0], e[1], k, false})
+		edges = append(edges, EdgeIn{e[0], e[1], k, false, StructNone})
 	}
 	return mkGraph(pts, edges)
 }
@@ -509,7 +509,7 @@ func TestLeg_SwitchAtStopNodeAllowsAnyHeading(t *testing.T) {
 	// side. Node order puts C-J first, so the old one-hit-per-point rule kept
 	// C-J, arriving at J from C, and J -> B was a 169-degree turn.
 	g := mkGraph([]geo.Point{m(0, 500), m(0, 0), m(0, -500), m(100, 500)},
-		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {1, 3, KindTram, false}})
+		[]EdgeIn{{0, 1, KindTram, false, StructNone}, {1, 2, KindTram, false, StructNone}, {1, 3, KindTram, false, StructNone}})
 	a, b := m(-40, 0), m(82, 400) // a projects onto J for all three edges
 	pts, res := NewRouter(g).Leg(a, b, KindTram)
 	if res != LegRouted {
@@ -523,7 +523,7 @@ func TestLeg_SwitchAtStopNodeAllowsAnyHeading(t *testing.T) {
 func TestLeg_ShortEdgeHeadings(t *testing.T) {
 	// a straight west-east line with a 0.36 m jog that points back by 124 degrees
 	g := mkGraph([]geo.Point{m(-500, 0), m(0, 0), m(-0.2, 0.3), m(500, 0.3)},
-		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {2, 3, KindTram, false}})
+		[]EdgeIn{{0, 1, KindTram, false, StructNone}, {1, 2, KindTram, false, StructNone}, {2, 3, KindTram, false, StructNone}})
 	if pts, res := NewRouter(g).Leg(m(-300, 3), m(300, 3), KindTram); res != LegRouted || math.Abs(pathLen(pts)-600) > 2 {
 		t.Fatal("jog blocked the straight run", res, pathLen(pts))
 	}
@@ -537,7 +537,7 @@ func TestLeg_ShortEdgeHeadings(t *testing.T) {
 	p4 := geo.Point{p3[0] + turn(150, 1000)[0], p3[1] + turn(150, 1000)[1]}
 	b := geo.Point{p3[0] + turn(150, 600)[0], p3[1] + turn(150, 600)[1] + 3}
 	g = mkGraph([]geo.Point{m(-600, 0), m(0, 0), m(p2[0], p2[1]), m(p3[0], p3[1]), m(p4[0], p4[1])},
-		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {2, 3, KindTram, false}, {3, 4, KindTram, false}})
+		[]EdgeIn{{0, 1, KindTram, false, StructNone}, {1, 2, KindTram, false, StructNone}, {2, 3, KindTram, false, StructNone}, {3, 4, KindTram, false, StructNone}})
 	if pts, res := NewRouter(g).Leg(m(-300, 5), m(b[0], b[1]), KindTram); res == LegRouted {
 		t.Fatal("took the 150-degree turn over short edges", pathLen(pts))
 	}
@@ -548,7 +548,7 @@ func TestLeg_CutOffFallsBackToPassingCandidate(t *testing.T) {
 	// (penalised 90). Search: a and b sit on nodes N1 and N4 (offset 0) of the
 	// detour N1-N2-N3-N4 (75 m plain, penalised 75) which fails 3 x 10 m.
 	g := mkGraph([]geo.Point{m(-50, 0), m(0, 0), m(-10, -20), m(20, -20), m(10, 0), m(60, 0)},
-		[]EdgeIn{{0, 1, KindRail, false}, {1, 2, KindRail, false}, {2, 3, KindRail, false}, {3, 4, KindRail, false}, {4, 5, KindRail, false}})
+		[]EdgeIn{{0, 1, KindRail, false, StructNone}, {1, 2, KindRail, false, StructNone}, {2, 3, KindRail, false, StructNone}, {3, 4, KindRail, false, StructNone}, {4, 5, KindRail, false, StructNone}})
 	pts, res := NewRouter(g).Leg(m(0, 0), m(10, 0), KindRail)
 	if res != LegRouted || math.Abs(pathLen(pts)-10) > 0.5 || math.Abs(pts[0][1]-m(0, -20)[1]) > 1e-6 {
 		t.Fatal(res, pathLen(pts), pts)
@@ -569,8 +569,8 @@ func TestLeg_TurnVerdictIndependentOfApproach(t *testing.T) {
 	yx, yy := dir(-110, 400)
 	bx, by := dir(-110, 150)
 	g := mkGraph([]geo.Point{m(-300, -5), m(-5, -8.66), m(0, 0), m(3, 0), m(3+yx, yy), m(-150, 40), m(-20, 0), m(400, 0)},
-		[]EdgeIn{{0, 1, KindTram, false}, {1, 2, KindTram, false}, {2, 3, KindTram, false}, {3, 4, KindTram, false},
-			{0, 5, KindTram, false}, {5, 6, KindTram, false}, {6, 2, KindTram, false}, {3, 7, KindTram, false}})
+		[]EdgeIn{{0, 1, KindTram, false, StructNone}, {1, 2, KindTram, false, StructNone}, {2, 3, KindTram, false, StructNone}, {3, 4, KindTram, false, StructNone},
+			{0, 5, KindTram, false, StructNone}, {5, 6, KindTram, false, StructNone}, {6, 2, KindTram, false, StructNone}, {3, 7, KindTram, false, StructNone}})
 	pts, res := NewRouter(g).Leg(m(-300, -2), m(3+bx, by), KindTram)
 	if res != LegRouted {
 		t.Fatal(res)
@@ -584,7 +584,7 @@ func TestLeg_TurnVerdictIndependentOfApproach(t *testing.T) {
 // 0-3-2 straight between its ends that runs on 1 km east to node 4.
 func busAndRoad() *Graph {
 	return mkGraph([]geo.Point{m(0, 0), m(500, 300), m(1000, 0), m(500, 0), m(2000, 0)},
-		[]EdgeIn{{0, 1, KindBus, false}, {1, 2, KindBus, false}, {0, 3, KindRoad, false}, {3, 2, KindRoad, false}, {2, 4, KindRoad, false}})
+		[]EdgeIn{{0, 1, KindBus, false, StructNone}, {1, 2, KindBus, false, StructNone}, {0, 3, KindRoad, false, StructNone}, {3, 2, KindRoad, false, StructNone}, {2, 4, KindRoad, false, StructNone}})
 }
 
 func TestLeg_BusKeepsToRouteWaysWhenTheyConnect(t *testing.T) {

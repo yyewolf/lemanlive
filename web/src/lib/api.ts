@@ -6,15 +6,17 @@ type Schemas = components['schemas'];
 // The generated trip arrays are loose (`number[] | null`); the server always
 // sends fixed-size tuples, so narrow them here.
 // `path` is inline (SSE events, single-trip detail) or absent in a list, where `pathRef` indexes the response's `paths`.
-export type TripDTO = Omit<Schemas['TripDTO'], 'stops' | 'delays'> & {
+export type TripDTO = Omit<Schemas['TripDTO'], 'stops' | 'delays' | 'structs'> & {
   /** per stop: arr, dep (s after t0, scheduled), dist (whole metres, rounded by the server: at most 0.5 m off) */
   stops: [number, number, number][];
   /** per stop: arr, dep delay (s) */
   delays?: [number, number][];
+  /** tunnels and bridges along the path: from, to (whole metres along it), kind (1 tunnel, 2 bridge) */
+  structs?: [number, number, number][];
 };
 /** `paths` holds each distinct encoded polyline once; a trip without an inline `path` uses `paths[pathRef]`. */
 export type TripsResponse = { now: number; trips: TripDTO[]; paths?: string[] };
-export type TripDetail = Omit<Schemas['TripDetail'], 'stops' | 'delays'> & {
+export type TripDetail = Omit<Schemas['TripDetail'], 'stops' | 'delays' | 'structs'> & {
   /** per stop: arr, dep (s after t0, scheduled), dist (m) */
   stops: [number, number, number][];
   /** per stop: arr, dep delay (s) */

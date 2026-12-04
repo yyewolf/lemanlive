@@ -164,7 +164,7 @@ func TestConfig_GraphURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "https://github.com/yyewolf/lemanlive/releases/download/graph-v1/graph.bin"; c.GraphURL != want {
+	if want := "https://github.com/yyewolf/lemanlive/releases/download/graph-v2/graph.bin"; c.GraphURL != want {
 		t.Errorf("default GraphURL = %q, want %q", c.GraphURL, want)
 	}
 	t.Setenv("LEMANLIVE_GRAPH_URL", "https://mirror.test/graph.bin")
