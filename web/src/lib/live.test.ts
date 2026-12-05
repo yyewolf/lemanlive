@@ -403,16 +403,27 @@ describe('Live', () => {
       expect(after.last.lat).toBeCloseTo(want.lat, 6);
     });
 
-    it('slides forward to a dot found behind its new timing', async () => {
+    it('catches up gradually with a dot found behind its new timing, never over 2 x its own speed', async () => {
       await start();
       const before = { ...live.vehicles(Date.now())[0] };
       const EARLY: [number, number][] = [[0, 0], [-60, -60], [-60, -60]];
+      // the fastest either timing ever drives, in metres per 16 ms frame
+      let top = 0;
+      for (let at = 0; at < 400; at += 0.1)
+        for (const d of [undefined, EARLY]) top = Math.max(top, modelDist(at + 0.1, d) - modelDist(at, d));
+      top *= 0.16;
       tr.handlers.delay!({ id: 'ch:20261202:a', delays: EARLY });
-      const r = run(6_000);
-      expect(r.back).toBe(false);
-      expect(r.maxStep).toBeLessThan(12);
-      expect(metres(before, r.last)).toBeGreaterThan(100);
-      expect(r.last.lon).toBeCloseTo(pose(geom(), modelDist(106, EARLY)).lon, 6);
+      const early = run(6_000);
+      expect(early.back).toBe(false);
+      expect(early.maxStep).toBeLessThan(2 * top + 0.01);
+      expect(metres(before, early.last)).toBeGreaterThan(10); // on its way
+      const target = pose(geom(), modelDist(106, EARLY));
+      expect(metres(early.last, target)).toBeGreaterThan(100); // but not there in one dash
+      const rest = run(120_000);
+      expect(rest.back).toBe(false);
+      expect(rest.maxStep).toBeLessThan(2 * top + 0.01);
+      expect(rest.last.lon).toBeCloseTo(pose(geom(), modelDist(226, EARLY)).lon, 6);
+      expect(rest.last.lat).toBeCloseTo(pose(geom(), modelDist(226, EARLY)).lat, 6);
     });
 
     it('fades over to the new position when waiting for it would take too long', async () => {

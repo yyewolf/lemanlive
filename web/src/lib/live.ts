@@ -88,7 +88,13 @@ const FRESH_MS = 30_000;
 const JOIN_MS = 2_000;
 const SILENCE_MS = 60_000;
 const FADE_MS = 2_000;
-const BLEND_MS = 4_000; // a dot found behind its new timing catches up over this long
+/** A dot found behind its new timing is drawn that many seconds late on it, eased away over 3 s per second late
+ *  (10 s at least): it runs at most 1.5 x its speed. Past 40 s late the ease is held to 120 s, so it runs faster, up to
+ *  2 x at 80 s; further behind than that it fades over (swap). */
+const SHIFT_PER_S = 3;
+const SHIFT_MIN_S = 10;
+const SHIFT_MAX_S = 120;
+const SHIFT_MAX_LATE_S = 80;
 /** A dot found ahead of its new timing waits for it (never runs backwards), unless that would take longer than this. */
 const HOLD_MAX_S = 90;
 /** ... then it fades out where it is and back in where it should be, over this long. */
@@ -124,11 +130,14 @@ type Tracked = {
 };
 
 /**
- * slide: the dot was behind; `offset` (negative metres) is eased away over BLEND_MS.
+ * shift: the dot was behind; it is drawn `late` seconds late on its timing, eased away over `durMs` (see SHIFT_*).
  * hold: the dot was ahead; it stays at `dist` until its timing gets there.
  * swap: it was too far ahead to wait; it fades out `offset` metres ahead, then in on its timing.
  */
-type Blend = { kind: 'slide' | 'swap'; offset: number; startMs: number } | { kind: 'hold'; dist: number };
+type Blend =
+  | { kind: 'shift'; late: number; startMs: number; durMs: number }
+  | { kind: 'swap'; offset: number; startMs: number }
+  | { kind: 'hold'; dist: number };
 
 export class Live {
   readonly status: Readable<Status>;
@@ -307,8 +316,8 @@ export class Live {
     const ok = d.ok || waiting(t, at);
     if (!ok && !t.blend) return;
     const v = t.vehicle;
-    const dist = blended(t, d.dist, ok, this.frameMs);
-    placeOnPath(dist, at, t.rev, t.run, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
+    const dist = blended(t, at, d.dist, ok, this.frameMs);
+    placeOnPath(dist, drawAt, t.rev, t.run, v.geom.length, t.length, v, t.latch, t.blend !== undefined);
     v.geom.poseAt(v.drawDist, POSE);
     v.lon = POSE.lon;
     v.lat = POSE.lat;
@@ -451,7 +460,7 @@ export class Live {
 
   /**
    * Gives `t` new effective timings without moving its dot backwards: from where it is drawn now it catches up
-   * (slide), waits for the new timing to come by (hold) or, if that would take long, fades over to it (swap).
+   * (shift), waits for the new timing to come by (hold) or, if that would take long, fades over to it (swap).
    */
   private retime(t: Tracked, eff: Timing[]): void {
     const nowMs = this.clock();
@@ -460,7 +469,7 @@ export class Live {
     const was = distanceAt(t.run, at, accel);
     const wasOk = was.ok || waiting(t, at);
     const prev = t.blend;
-    const shown = wasOk || prev ? blended(t, was.dist, wasOk, nowMs) : undefined;
+    const shown = wasOk || prev ? blended(t, at, was.dist, wasOk, nowMs) : undefined;
     t.run = drawn(eff, t.profile);
     t.firstDep = eff.length ? eff[0].dep : Infinity;
     t.end = lastArrival(t.run);
@@ -472,7 +481,14 @@ export class Live {
     if (prev?.kind === 'swap' && nowMs - prev.startMs < SWAP_MS) {
       t.blend = { kind: 'swap', offset, startMs: prev.startMs }; // the fade under way goes on, towards the new timing
     } else if (offset < -SAME_DIST_M) {
-      if (next.ok) t.blend = { kind: 'slide', offset, startMs: nowMs };
+      if (next.ok) {
+        // how late on its new timing the dot is: when that timing was where the dot is
+        const late = at - Math.min(at, timeToReach(t.run, t.run[0].dep, shown, accel));
+        t.blend =
+          late <= SHIFT_MAX_LATE_S
+            ? { kind: 'shift', late, startMs: nowMs, durMs: 1000 * Math.min(SHIFT_MAX_S, Math.max(SHIFT_MIN_S, SHIFT_PER_S * late)) }
+            : { kind: 'swap', offset, startMs: nowMs };
+      }
     } else if (offset > SAME_DIST_M) {
       t.blend =
         timeToReach(t.run, at, shown, accel) - at <= HOLD_MAX_S
@@ -558,13 +574,17 @@ export class Live {
 
 /** Opacity of the vehicle `blended` last placed (a swap fades it); set by every call. */
 let fade = 1;
+/** The time on its timing the vehicle `blended` last placed is drawn at (a shift draws it late); set by every call. */
+let drawAt = 0;
+const SHIFT_AT: At = { dist: 0, ok: false };
 
 /**
- * The distance to draw: the model's distance `dist` (`ok`: the model has the vehicle on its way) as what is left of a
- * timing-change blend changes it. Sets `fade`. Clears a finished blend.
+ * The distance to draw at `at` (seconds after t0): the model's distance `dist` (`ok`: the model has the vehicle on its
+ * way) as what is left of a timing-change blend changes it. Sets `fade` and `drawAt`. Clears a finished blend.
  */
-function blended(t: Tracked, dist: number, ok: boolean, nowMs: number): number {
+function blended(t: Tracked, at: number, dist: number, ok: boolean, nowMs: number): number {
   fade = 1;
+  drawAt = at;
   const b = t.blend;
   if (!b) return dist;
   if (b.kind === 'hold') {
@@ -574,14 +594,17 @@ function blended(t: Tracked, dist: number, ok: boolean, nowMs: number): number {
     }
     return b.dist;
   }
-  const k = Math.max(0, (nowMs - b.startMs) / (b.kind === 'swap' ? SWAP_MS : BLEND_MS));
+  const k = Math.max(0, (nowMs - b.startMs) / (b.kind === 'swap' ? SWAP_MS : b.durMs));
   if (k >= 1) {
     t.blend = undefined;
     return dist;
   }
   let d = dist;
-  if (b.kind === 'slide') d += b.offset * (1 - ease(k));
-  else if (k < 0.5) {
+  if (b.kind === 'shift') {
+    // the drawn time moves on at 1 + late * ease'(k) / dur s per second: never backwards, at most 2 x as fast
+    drawAt = at - b.late * (1 - ease(k));
+    d = distanceInto(t.run, drawAt, t.profile.accel, SHIFT_AT).dist;
+  } else if (k < 0.5) {
     d += b.offset; // fading out where it was
     fade = 1 - 2 * k;
   } else fade = ok ? 2 * k - 1 : 0; // fading in where it is, unless it is not on its way yet

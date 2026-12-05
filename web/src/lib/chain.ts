@@ -105,7 +105,7 @@ const LEG = { lo: 0, hi: 0 };
  * until its distance passes the cusp. That pause while it covers stop-to-cusp is accepted.
  *
  * Latch: `latch[i]` (one byte per cusp, owned by the trip) records that the switch at cusp i has happened. A delay
- * update can move the stop's departure back into the future while the 4 s blend still carries the distance
+ * update can move the stop's departure back into the future while the timing-change blend still carries the distance
  * smoothly; deciding the leg from the new times alone would flip it back (a jump of L) and forward again. With the
  * latch the leg stays switched, so (distance, leg) stays continuous: while switched, a distance sliding back to the
  * cusp is held at the outgoing clamp. The latch clears only once no blend is running, the departure lies ahead and
