@@ -29,6 +29,11 @@ export function groundEpoch(): number {
   return epoch;
 }
 
+/** Whether the map has relief this frame (heights are all 0 otherwise). */
+export function groundOn(): boolean {
+  return on && !!map;
+}
+
 /** Metres above sea level of the ground at a point; 0 on a flat map and where no elevation has loaded yet. */
 export function groundZ(lon: number, lat: number): number {
   if (!on || !map) return 0;

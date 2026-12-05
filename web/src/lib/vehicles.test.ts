@@ -7,7 +7,7 @@ import { dimsFor, placeOnPath, trainLength } from './chain';
 import { pickNearest } from './pick';
 import { vehicleColor } from './palette';
 import { bodyHalfWidthPx, CarScene, gradeFor, CONSTANT_PIXEL_INJECT, fillCandidates, forgetLabelWidths, Headlights, Labels, metresPerPixel, resetLabelMeasure, ringRadiusPx, Vehicles, VehicleBuffers } from './vehicles';
-import { VARIANTS, type Kind } from './meshes';
+import { kindFor, VARIANTS, type Kind } from './meshes';
 import { eastWithJoin, pts } from './paths.fixture';
 import { brightness } from './sun';
 import { groundChanged, groundFrame } from './ground';
@@ -286,12 +286,27 @@ describe('CarScene on relief', () => {
     for (const c of tilted(fill([train(north, 500)]), 'railcar')) expect([c.grade, c.z]).toEqual([0, 0]);
   });
 
-  it('keeps a car on a crest out of the hill', () => {
+  it('keeps a bus on a crest out of the hill', () => {
     relief((n) => 500 - 0.2 * Math.abs(n - 500));
-    const one = train(north, 500, { cars: 1, carLength: 26, gap: 1 });
-    const [car] = tilted(fill([one]), 'railcar');
+    const one = { ...train(north, 500, { cars: 1, carLength: 12, gap: 0 }), mode: 'bus' } as Vehicle;
+    const [car] = tilted(fill([one]), kindFor('bus'));
     expect(car.grade).toBeCloseTo(0, 6);
-    expect(car.z).toBeCloseTo(500, 6); // its ends are at 497.4: their mean would bury its middle
+    expect(car.z).toBeCloseTo(500, 6); // its ends are at 498.8: their mean would bury its middle
+  });
+
+  it('runs a train level on its rail under a crest, faint there, instead of riding over it', () => {
+    relief((n) => 500 - 0.2 * Math.abs(n - 500));
+    const scene = fill([train(north, 500, { cars: 1, carLength: 26, gap: 1 })]);
+    const [car] = tilted(scene, 'railcar');
+    expect(car.grade).toBeCloseTo(0, 6);
+    expect(car.z).toBeLessThan(480); // cut through the hill
+    expect(scene.get('railcar', 'single').colors[3]).toBe(Math.round(255 * 0.3));
+  });
+
+  it('smooths the bumps of the ground away under a train', () => {
+    // a 2 m ripple every 100 m on a gentle 1 % climb: the cars follow the climb, not the ripple
+    relief((n) => 400 + 0.01 * n + 2 * Math.sin((2 * Math.PI * n) / 100));
+    for (const c of tilted(fill([train(north, 500)]), 'railcar')) expect(Math.abs(c.grade - (Math.atan(0.01) * 180) / Math.PI)).toBeLessThan(0.1);
   });
 
   it('hangs a cable car cabin level', () => {
@@ -309,8 +324,8 @@ describe('CarScene on relief', () => {
     const one = (mid: number, structs?: Vehicle['structs']) =>
       tilted(fill([{ ...train(long, mid, { cars: 1, carLength: 26, gap: 1 }), structs }]), 'railcar')[0];
     const S: Vehicle['structs'] = [[200, 800, 1], [840, 960, 2]];
-    // without the structures it would climb the hill
-    expect(one(500).z).toBeGreaterThan(700);
+    // without the structures its rail would rise into the hill (if well under its top)
+    expect(one(500).z).toBeGreaterThan(500);
     const inside = one(500, S);
     expect(inside.z).toBeCloseTo(400, 3);
     expect(inside.grade).toBeCloseTo(0, 6);
