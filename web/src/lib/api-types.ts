@@ -106,6 +106,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The track network in a box: every rail, tram, metro and funicular track, tunnels and bridges marked */
+        get: operations["list-tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tracks/{z}/{x}/{y}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tracks of one map tile as simplified lines, for drawing them at every zoom */
+        get: operations["track-tile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/trips": {
         parameters: {
             query?: never;
@@ -394,6 +428,20 @@ export interface components {
         StopsResponse: {
             stops: components["schemas"]["StopDTO"][] | null;
             truncated: boolean;
+        };
+        TrackTile: {
+            /** @description per line its kinds (bits as in TracksResponse) */
+            kinds: number[] | null;
+            /** @description each run of track between junctions, simplified, as a precision-5 Google polyline */
+            lines: string[] | null;
+            /** @description per line what carries it (0 the ground, 1 a tunnel, 2 a bridge) */
+            structs: number[] | null;
+        };
+        TracksResponse: {
+            /** @description four numbers per undirected edge: its two nodes (indexes into nodes, by pairs), its kinds (bits: 1 rail, 2 narrow gauge, 4 light rail, 8 tram, 16 metro, 32 funicular) and what carries it (0 the ground, 1 a tunnel, 2 a bridge) */
+            edges: number[] | null;
+            /** @description lon and lat of each node in turn, 5 decimals as in the paths */
+            nodes: number[] | null;
         };
         TripDTO: {
             cancelled?: boolean;
@@ -691,6 +739,72 @@ export interface operations {
                         /** @description The retry time in milliseconds. */
                         retry?: number;
                     })[];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-tracks": {
+        parameters: {
+            query: {
+                /** @description minLon,minLat,maxLon,maxLat, at most 0.15 degrees each way */
+                bbox: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TracksResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "track-tile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                z: number;
+                x: number;
+                y: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackTile"];
                 };
             };
             /** @description Error */

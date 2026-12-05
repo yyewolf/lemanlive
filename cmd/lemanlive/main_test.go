@@ -85,7 +85,7 @@ func TestLoadGraph_MissingOrOld(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	if loadRouter(filepath.Join(t.TempDir(), "none.bin")) != nil {
+	if loadGraph(filepath.Join(t.TempDir(), "none.bin")) != nil {
 		t.Fatal("missing file: want nil router")
 	}
 	var gz bytes.Buffer
@@ -96,7 +96,7 @@ func TestLoadGraph_MissingOrOld(t *testing.T) {
 	if err := os.WriteFile(old, gz.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if loadRouter(old) != nil {
+	if loadGraph(old) != nil {
 		t.Fatal("old format: want nil router")
 	}
 	if strings.Count(buf.String(), "level=WARN") != 2 { // one per call

@@ -132,7 +132,13 @@ func run() error {
 	// The id is read before the graph, so a file replaced during the load gets
 	// an id that does not match the cached snapshot and is re-routed next start.
 	graphID := graphFileID(conf.Graph)
-	store.SetRouter(identifiedRouter(loadRouter(conf.Graph), graphID, conf.Graph))
+	graph := loadGraph(conf.Graph)
+	var router timetable.LegRouter
+	if graph != nil {
+		router = railgraph.NewRouter(graph)
+		a.SetTracks(graph) // the client draws the track from it
+	}
+	store.SetRouter(identifiedRouter(router, graphID, conf.Graph))
 	go store.Run(ctx, cfgs)
 	go runHub(ctx, a.Hub())
 	for _, cfg := range cfgs {
@@ -214,10 +220,10 @@ func newClock(fakeNow string, real func() time.Time, start time.Time) (clock fun
 	return func() time.Time { return at.Add(real().Sub(start)) }, true, nil
 }
 
-// loadRouter loads the track graph at path. It returns nil, after exactly one
+// loadGraph loads the track graph at path. It returns nil, after exactly one
 // warning, when the file is missing, unreadable or of another format version, so
 // the server then draws straight lines between stops.
-func loadRouter(path string) timetable.LegRouter {
+func loadGraph(path string) *railgraph.Graph {
 	g, err := railgraph.Load(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -231,7 +237,7 @@ func loadRouter(path string) timetable.LegRouter {
 		return nil
 	}
 	slog.Info("track graph loaded", "path", path)
-	return railgraph.NewRouter(g)
+	return g
 }
 
 // identifiedRouter returns r with its graph id, or no router and an empty id
