@@ -1,12 +1,12 @@
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { AmbientLight, DirectionalLight, LayerExtension, LightingEffect } from '@deck.gl/core';
-import { IconLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
+import { IconLayer, PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import type { Mode, Vehicle } from './live';
 import { MODE_RANK, type Candidate } from './pick';
 import { chordBearing, type PathGeom, type Pose } from './path';
-import { carDistances, carLengthOn, carScale } from './chain';
+import { carDistances, carLengthOn, carScale, trainLength } from './chain';
 import { carMesh, heightBoost, kindFor, KINDS, NOMINAL, VARIANTS, widthBoost, widthOf, yawFor, type ColoredMesh, type Kind, type Variant } from './meshes';
 import { radiusFor } from './palette';
 import { dotScale, levelFor, type Level } from './zoom';
@@ -16,9 +16,12 @@ import { ScreenProjector } from './screen';
 import { offset } from './geo';
 import { tokenColor } from './token';
 import { BodyLine, labelOffset } from './outline';
-import { groundBase, groundEpoch, groundFrame, groundZ } from './ground';
+import { groundBase, groundEpoch, groundFrame, groundOn, groundZ } from './ground';
+import { railFor, underOpacity, type Rail } from './rail';
+import { PathBuffers, sleeperMesh, Track, TRACK_REACH_M } from './track';
+import { CONCRETE, TRACK_MATERIALS, type TrackMaterialKind } from './track-material';
 import { spanAt, trackZ, tunnelOpacity } from './structures';
-import { FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
+import { faceMultiplier, FILL_DIRECTION, LIGHT_COLOR, lightFor, MATERIAL, sunPosition } from './sun';
 
 const GLOW_ALPHA = 0.18 * 255;
 const CORE_ALPHA = 0.95 * 255;
@@ -180,7 +183,7 @@ export class VehicleBuffers {
       this.ids[i] = v.id;
       this.positions[i * 3] = v.lon;
       this.positions[i * 3 + 1] = v.lat;
-      this.positions[i * 3 + 2] = groundZ(v.lon, v.lat);
+      this.positions[i * 3 + 2] = vehicleZ(v);
       this.angles[i] = -shapeBearing(v, metresPerPixel); // deck rotates counter-clockwise, bearings run clockwise
       this.sizes[i] = lengthFor(v.mode);
       this.colors[i * 4] = c[0];
@@ -237,6 +240,13 @@ const slotOf = (kind: Kind, variant: Variant) => KIND_INDEX[kind] * VARIANTS.len
 const carCount = (v: Vehicle) => (carScale(v.geom.length, v.dims) === 0 ? 1 : v.dims.cars);
 
 const M_PER_DEG = 111_195.08; // metres per degree of latitude
+/** Sleepers are drawn from this many metres per pixel down (0.6 m apart: 2.4 px and more), within this many pixels of the centre. */
+const SLEEPER_MAX_MPP = 0.25;
+const SLEEPER_RADIUS_PX = 900;
+const SLEEPER_MESH = (() => {
+  const m = sleeperMesh();
+  return { attributes: { positions: { value: m.positions, size: 3 }, normals: { value: m.normals, size: 3 } }, indices: { value: m.indices, size: 1 } };
+})();
 /** The steepest a car is drawn tilted (degrees): beyond, the ground under it is not its track (a bridge, a tunnel). */
 const MAX_GRADE_DEG = 30;
 
@@ -292,6 +302,7 @@ export class CarScene {
       const length = carLengthOn(v.geom.length, dims);
       const c = v.rgb;
       const st = v.structs;
+      const rail = railOf(v);
       for (let i = 0; i < cars; i++) {
         const b = this.buffers[slotOf(kind, variantOf(kind, i, cars))];
         const n = b.count++;
@@ -303,18 +314,28 @@ export class CarScene {
         const dy = this.front.lat - this.rear.lat;
         // the chord of the car's two ends; a car too short to have one keeps the path's heading
         const bearing = Math.hypot(dx, dy) > 1e-12 ? ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 : this.front.bearing;
-        // on relief the car lies along its track between its ends (a cable car's cabin hangs level), and its centre is
-        // lifted to the track under it on a crest, where the line between the ends would cut into the hill; the track is
-        // the ground but in tunnels and on bridges, where it runs straight between their ends (see trackZ)
-        const zf = heightAt(v, this.dist[i] + length / 2, this.front.lon, this.front.lat);
-        const zr = heightAt(v, this.dist[i] - length / 2, this.rear.lon, this.rear.lat);
-        const zm = heightAt(v, this.dist[i], mx, my);
-        const run = Math.hypot(dx, dy) * M_PER_DEG || length;
+        // on relief a train runs on its rail (see Rail): the track smoothed flat, through hills and over hollows, so a
+        // car lies along it between its ends and barely tilts; under the ground it is drawn faint, as in a tunnel. What
+        // has no rail (a bus, a boat) sits on the ground under its ends; a cable car's cabin hangs level.
         const level = v.mode === 'cablecar';
+        let zf: number, zr: number, zm: number;
+        let under = 1;
+        if (rail) {
+          zf = rail.z(this.dist[i] + length / 2);
+          zr = rail.z(this.dist[i] - length / 2);
+          zm = (zf + zr) / 2;
+          under = underOpacity(groundZ(mx, my) - zm);
+        } else {
+          zf = heightAt(v, this.dist[i] + length / 2, this.front.lon, this.front.lat);
+          zr = heightAt(v, this.dist[i] - length / 2, this.rear.lon, this.rear.lat);
+          zm = heightAt(v, this.dist[i], mx, my);
+          if (!level) zm = Math.max((zf + zr) / 2, zm); // on a crest the line between the ends would cut into it
+        }
+        const run = Math.hypot(dx, dy) * M_PER_DEG || length;
         b.owner[n] = vi;
         b.positions[n * 3] = mx;
         b.positions[n * 3 + 1] = my;
-        b.positions[n * 3 + 2] = level ? zm : Math.max((zf + zr) / 2, zm);
+        b.positions[n * 3 + 2] = zm;
         b.orientations[n * 3] = 0;
         b.orientations[n * 3 + 1] = yawFor(bearing);
         b.orientations[n * 3 + 2] = level ? 0 : gradeFor(zf - zr, run);
@@ -322,10 +343,22 @@ export class CarScene {
         b.colors[n * 4] = c[0];
         b.colors[n * 4 + 1] = c[1];
         b.colors[n * 4 + 2] = c[2];
-        b.colors[n * 4 + 3] = Math.round(v.alpha * 255 * tunnelOpacity(st, this.dist[i])); // faint under a hill
+        b.colors[n * 4 + 3] = Math.round(v.alpha * 255 * Math.min(under, tunnelOpacity(st, this.dist[i]))); // faint under a hill
       }
     }
   }
+}
+
+/** The rail `v` runs on, ready to read on the ground of this frame; undefined for a vehicle without one, or on a flat map. */
+export function railOf(v: Pick<Vehicle, 'geom' | 'structs' | 'mode'>): Rail | undefined {
+  if (!groundOn()) return undefined;
+  return railFor(v.geom, v.structs, v.mode)?.use(groundZ, groundEpoch());
+}
+
+/** Height of the vehicle's middle as drawn, `drawDist` along its path at (lon, lat): its rail there, else the ground. */
+export function vehicleZ(v: Pick<Vehicle, 'geom' | 'structs' | 'mode' | 'drawDist' | 'lon' | 'lat'>): number {
+  const rail = railOf(v);
+  return rail ? rail.z(v.drawDist) : groundZ(v.lon, v.lat);
 }
 
 /** Height of `v`'s track `dist` along its path, at (lon, lat) on it: the ground, unless a tunnel or bridge holds it. */
@@ -589,6 +622,24 @@ export class Vehicles {
   private ringFor: Vehicle | undefined;
   private ringData: Vehicle[] = [];
   private scene = new CarScene();
+  private track = new Track();
+  private trackLight = 1;
+  private sleeperO = [0, 0, 0] as [number, number, number];
+  private sleeperS = [1, 1, 1] as [number, number, number];
+  private sleeperOrientation = (_: unknown, { index }: { index: number }) => {
+    const o = this.track.sleepers.orientations;
+    this.sleeperO[0] = o[index * 3];
+    this.sleeperO[1] = o[index * 3 + 1];
+    this.sleeperO[2] = o[index * 3 + 2];
+    return this.sleeperO;
+  };
+  private sleeperScale = (_: unknown, { index }: { index: number }) => {
+    const s = this.track.sleepers.scales;
+    this.sleeperS[0] = s[index * 3];
+    this.sleeperS[1] = s[index * 3 + 1];
+    this.sleeperS[2] = s[index * 3 + 2];
+    return this.sleeperS;
+  };
   // boats are always single units: no head, middle or tail meshes for them
   private sets = this.scene.buffers.filter((b) => b.kind !== 'boat' || b.variant === 'single').map((b) => new MeshSet(b));
   private inkRing: [number, number, number, number] = [0, 0, 0, 255];
@@ -638,7 +689,10 @@ export class Vehicles {
     this.sunMinute = minute;
     this.sunLon = lng;
     this.sunLat = lat;
-    const light = lightFor(sunPosition(utcMs, lat, lng));
+    const sun = sunPosition(utcMs, lat, lng);
+    const light = lightFor(sun);
+    // the flat track is not lit by deck: it takes the light an upward face of the models gets
+    this.trackLight = faceMultiplier(sun.altitude, [0, 0, 1], light.direction);
     this.sunLight.direction[0] = light.direction[0];
     this.sunLight.direction[1] = light.direction[1];
     this.sunLight.direction[2] = light.direction[2];
@@ -848,7 +902,7 @@ export class Vehicles {
       d.w[i] = this.labelWidths[i];
       d.h[i] = LABEL_BOX_H;
       d.rank[i] = v.id === sel ? -1 : (LABEL_RANK[v.mode] ?? 3);
-      if (this.projector.project(v.lon, v.lat, groundZ(v.lon, v.lat))) {
+      if (this.projector.project(v.lon, v.lat, vehicleZ(v))) {
         const px = this.projector.x;
         const py = this.projector.y;
         if (v.id === sel) {
@@ -970,9 +1024,85 @@ export class Vehicles {
   }
 
   /** One mesh layer (body and windows in one mesh) per kind and variant, from one walk over the vehicles. */
+  /**
+   * The track under the trains (see Track): shoulders, then ballast, then sleepers, then rails, each over the last.
+   * Only for trains near the view; sleepers only where they are a few pixels apart, near the centre of the view.
+   */
+  private trackLayers(vs: Vehicle[], frame: number, zoom: number): (PathLayer | SimpleMeshLayer)[] {
+    const track = this.track;
+    track.clear();
+    if (!groundOn()) return []; // rails are for relief: on a flat map the trains run on the map's own railway lines
+    track.setLight(this.trackLight);
+    const bounds = this.map.getBounds();
+    const pad = TRACK_REACH_M / M_PER_DEG + 0.01;
+    const west = bounds.getWest() - pad;
+    const east = bounds.getEast() + pad;
+    const south = bounds.getSouth() - pad;
+    const north = bounds.getNorth() + pad;
+    const centre = this.map.getCenter();
+    const sleepers = this.mpp <= SLEEPER_MAX_MPP ? { lon: centre.lng, lat: centre.lat, radius: SLEEPER_RADIUS_PX * this.mpp } : null;
+    for (const v of vs) {
+      if (v.alpha < 0.05 || v.lon < west || v.lon > east || v.lat < south || v.lat > north) continue;
+      const rail = railOf(v);
+      if (!rail) continue;
+      const half = trainLength(v.dims) / 2;
+      track.add(rail, v.mode, v.drawDist - half, v.drawDist + half, v.alpha, groundZ, widthBoost(kindFor(v.mode), zoom), sleepers);
+    }
+    // painted in order, each over the last; the cars, drawn after with the depth test, stand on top
+    const flat = { depthCompare: 'always' as const, depthWriteEnabled: false };
+    const path = (id: string, b: PathBuffers, material: TrackMaterialKind) =>
+      new PathLayer({
+        id,
+        extensions: TRACK_MATERIALS[material],
+        data: {
+          length: b.count,
+          startIndices: b.startIndices,
+          attributes: {
+            getPath: { value: b.positions, size: 3 },
+            getColor: { value: b.colors, size: 4, normalized: true },
+            getWidth: { value: b.widths, size: 1 },
+          },
+        } as never,
+        _pathType: 'open',
+        pickable: false,
+        widthUnits: 'meters',
+        widthMinPixels: 1,
+        parameters: flat,
+        updateTriggers: { getPath: frame, getColor: frame, getWidth: frame },
+      });
+    const out: (PathLayer | SimpleMeshLayer)[] = [];
+    if (track.ballast.count === 0) return out;
+    out.push(path('track-shoulder', track.shoulder, 'shoulder'), path('track-ballast', track.ballast, 'ballast'));
+    const sl = track.sleepers;
+    if (sl.count > 0) {
+      out.push(
+        new SimpleMeshLayer({
+          id: 'track-sleepers',
+          data: {
+            length: sl.count,
+            attributes: {
+              getPosition: { value: sl.positions, size: 3 },
+              getColor: { value: sl.colors, size: 4, normalized: true },
+            },
+          } as never,
+          // the layer builds one transform from these two: only accessors reach it, not binary attributes
+          getOrientation: this.sleeperOrientation,
+          getScale: this.sleeperScale,
+          mesh: SLEEPER_MESH,
+          pickable: false,
+          material: CONCRETE,
+          updateTriggers: { getPosition: frame, getColor: frame, getOrientation: frame, getScale: frame },
+        }),
+      );
+    }
+    out.push(path('track-rails', track.rails, 'rail'));
+    return out;
+  }
+
   private meshLayers(vs: Vehicle[], frame: number, zoom: number) {
     this.scene.fill(vs);
-    const layers: SimpleMeshLayer[] = [];
+    const layers: (SimpleMeshLayer | PathLayer)[] = [];
+    layers.push(...this.trackLayers(vs, frame, zoom));
     for (const set of this.sets) {
       const count = set.cars.count;
       if (count === 0) continue;
@@ -1080,7 +1210,7 @@ export class Vehicles {
   private positionOf = (v: Vehicle, { target }: { target: Target }) => {
     target[0] = v.lon;
     target[1] = v.lat;
-    target[2] = groundZ(v.lon, v.lat);
+    target[2] = vehicleZ(v);
     return target as unknown as Float64Array;
   };
 
