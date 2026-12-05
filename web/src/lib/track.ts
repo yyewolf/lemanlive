@@ -30,11 +30,11 @@ export const TRACK_REACH_M = 250;
 const STEP_M = 5;
 
 /** Mean colours of the materials (the shaders add their grain, see track-material.ts). */
-export const SHOULDER_RGB: [number, number, number] = [98, 90, 80]; // stone gone brown with dust and rust
-export const BALLAST_RGB: [number, number, number] = [132, 128, 121]; // crushed granite
-export const CONCRETE_RGB: [number, number, number] = [138, 135, 128];
-export const TIMBER_RGB: [number, number, number] = [92, 70, 52]; // creosoted wood
-export const RAIL_RGB: [number, number, number] = [192, 196, 202]; // steel
+export const SHOULDER_RGB: [number, number, number] = [56, 54, 52]; // stone gone brown with dust and rust
+export const BALLAST_RGB: [number, number, number] = [76, 74, 71]; // crushed granite
+export const CONCRETE_RGB: [number, number, number] = [90, 88, 85];
+export const TIMBER_RGB: [number, number, number] = [62, 52, 43]; // creosoted wood
+export const RAIL_RGB: [number, number, number] = [124, 127, 132]; // steel
 
 /** Sleepers of a mode's track: timber under trams and funiculars, concrete on the main lines and the metro. */
 export function sleeperRgbFor(mode: Mode): [number, number, number] {

@@ -111,6 +111,27 @@ export async function searchStops(q: string, signal?: AbortSignal, limit = 10): 
   return (res.stops ?? []).map(toStop);
 }
 
+/** The track network in a box (at most 0.15° each way): nodes as lon, lat pairs; per edge its two nodes, kinds and
+ *  structure (see `TracksResponse` in the API). null when the server has no track graph (404). */
+export type TracksResponse = { nodes: number[]; edges: number[] };
+export async function fetchTracks(box: Box, signal?: AbortSignal): Promise<TracksResponse | null> {
+  const res = await fetch(`/api/tracks?${new URLSearchParams({ bbox: boxParam(box) })}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`tracks: HTTP ${res.status}`);
+  const t = (await res.json()) as Schemas['TracksResponse'];
+  return { nodes: t.nodes ?? [], edges: t.edges ?? [] };
+}
+
+/** The tracks of map tile z/x/y as simplified lines (see TrackTile in the API); null when the server has no track graph (404). */
+export type TrackTileResponse = { lines: string[]; kinds: number[]; structs: number[] };
+export async function fetchTrackTile(z: number, x: number, y: number, signal?: AbortSignal): Promise<TrackTileResponse | null> {
+  const res = await fetch(`/api/tracks/${z}/${x}/${y}`, { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`track tile: HTTP ${res.status}`);
+  const t = (await res.json()) as Schemas['TrackTile'];
+  return { lines: t.lines ?? [], kinds: t.kinds ?? [], structs: t.structs ?? [] };
+}
+
 export function fetchStatus(): Promise<StatusResponse> {
   return getJSON<StatusResponse>('/api/status');
 }
