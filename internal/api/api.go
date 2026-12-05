@@ -41,14 +41,16 @@ func newState(s *timetable.Snapshot) *state {
 }
 
 type API struct {
-	store  *timetable.Store
-	delays Delays
-	clock  func() time.Time
-	st     atomic.Pointer[state]
-	front  fs.FS
-	hub    *Hub
-	forms  Formations // nil: no formation data
-	jny    atomic.Pointer[journey.Index]
+	store     *timetable.Store
+	delays    Delays
+	clock     func() time.Time
+	st        atomic.Pointer[state]
+	front     fs.FS
+	hub       *Hub
+	forms     Formations // nil: no formation data
+	tracks    Tracks     // nil: no track graph
+	tileCache tileCache
+	jny       atomic.Pointer[journey.Index]
 }
 
 // New builds the API and keeps its index in step with store snapshots.
@@ -109,6 +111,8 @@ func (a *API) Register(api huma.API) {
 		Summary: "Feed and real-time status",
 	}, a.getStatus)
 	a.registerJourneys(api)
+	a.registerTracks(api)
+	a.registerTrackTiles(api)
 	sse.Register(api, huma.Operation{
 		OperationID: "stream", Method: http.MethodGet, Path: "/api/stream",
 		Summary: "Server-sent events: delay changes, new trips, status and clock",

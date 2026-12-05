@@ -185,3 +185,16 @@ type StatusEvent struct {
 type ClockEvent struct {
 	Now float64 `json:"now"`
 }
+
+// TracksResponse is the track network in a box (/api/tracks).
+type TracksResponse struct {
+	Nodes []float64 `json:"nodes" doc:"lon and lat of each node in turn, 5 decimals as in the paths"`
+	Edges []int     `json:"edges" doc:"four numbers per undirected edge: its two nodes (indexes into nodes, by pairs), its kinds (bits: 1 rail, 2 narrow gauge, 4 light rail, 8 tram, 16 metro, 32 funicular) and what carries it (0 the ground, 1 a tunnel, 2 a bridge)"`
+}
+
+// TrackTile is the tracks of one map tile (/api/tracks/{z}/{x}/{y}).
+type TrackTile struct {
+	Lines   []string `json:"lines" doc:"each run of track between junctions, simplified, as a precision-5 Google polyline"`
+	Kinds   []int    `json:"kinds" doc:"per line its kinds (bits as in TracksResponse)"`
+	Structs []int    `json:"structs" doc:"per line what carries it (0 the ground, 1 a tunnel, 2 a bridge)"`
+}
