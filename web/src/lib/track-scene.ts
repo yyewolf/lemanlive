@@ -522,13 +522,16 @@ export class TrackScene {
     if (this.far && this.far.count > 0) out.push(path('track-far', this.far, null, this.farVersion, FAR_MIN_PX));
     type Set = { prefix: string; d: DrawData; sleepers: SleeperBuffers; acc: SleeperAccessors; version: number; sleeperVersion: number };
     const sets: Set[] = [];
-    if (this.netDraw && this.netDraw.ballast.count > 0)
-      sets.push({ prefix: 'network', d: this.netDraw, sleepers: this.sleepers, acc: this.sleeperAcc, version: this.netDrawVersion, sleeperVersion: this.sleeperVersion });
+    // The network's layers are always there, empty while there is no network: deck links a layer's shader program
+    // when the layer first comes, on the main thread, and the GPU driver holds the thread until it is done. Here that
+    // happens with the first frames, and the programs stay (a layer let go can take its program with it); the
+    // fallback's layers share these programs.
+    sets.push({ prefix: 'network', d: this.netDraw ?? EMPTY_DRAW, sleepers: this.sleepers, acc: this.sleeperAcc, version: this.netDrawVersion, sleeperVersion: this.sleeperVersion });
     if (fallback && fallback.ballast.count > 0)
       sets.push({ prefix: 'track', d: fallback, sleepers: fallback.sleepers, acc: fallbackSleepers, version: frame, sleeperVersion: frame });
     for (const s of sets) out.push(path(`${s.prefix}-shoulder`, s.d.shoulder, 'shoulder', s.version));
     for (const s of sets) out.push(path(`${s.prefix}-ballast`, s.d.ballast, 'ballast', s.version));
-    for (const s of sets) if (s.sleepers.count > 0) out.push(sleeperLayer(`${s.prefix}-sleepers`, s.sleepers, s.acc, s.sleeperVersion));
+    for (const s of sets) if (s.sleepers.count > 0 || s.prefix === 'network') out.push(sleeperLayer(`${s.prefix}-sleepers`, s.sleepers, s.acc, s.sleeperVersion));
     for (const s of sets) out.push(path(`${s.prefix}-rails`, s.d.rails, 'rail', s.version));
     return out;
   }
@@ -538,6 +541,16 @@ export class TrackScene {
     return this.netBox;
   }
 }
+
+const emptyPath = (): PathData => ({
+  count: 0,
+  vertices: 0,
+  startIndices: new Uint32Array(1),
+  positions: new Float64Array(0),
+  colors: new Uint8Array(0),
+  widths: new Float32Array(0),
+});
+const EMPTY_DRAW: DrawData = { shoulder: emptyPath(), ballast: emptyPath(), rails: emptyPath() };
 
 const drawKeyOf = (v: TrackView) => `${v.widenRail.toFixed(3)}|${v.widenTram.toFixed(3)}|${v.light.toFixed(3)}`;
 

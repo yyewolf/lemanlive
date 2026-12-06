@@ -1,4 +1,4 @@
-import { LayerExtension } from '@deck.gl/core';
+import { LayerExtension, type Layer } from '@deck.gl/core';
 
 // What the track is made of, painted in the fragment shader of its PathLayers: the vertex colour is the material's
 // mean colour (lit by the sun, see Track); the shader adds the grain. Deck's path shader gives each fragment
@@ -18,9 +18,8 @@ const HASH = '\n#define track_hash(p) fract(sin(dot((p), vec2(12.9898, 78.233)))
  * Crushed stone: `cells` stones per half-width, irregular (each the cell of the nearest of a jittered grid of points),
  * each its own shade and a few warmer, with dark gaps where two stones meet; `contrast` scales it all.
  */
-function gravel(cells: number, contrast: number): string {
-  return /* glsl */ `
-  vec2 g = geometry.uv * ${cells.toFixed(1)};
+const GRAVEL = /* glsl */ `
+  vec2 g = geometry.uv * trackMaterial.cells;
   float px = max(fwidth(g.x), fwidth(g.y));
   float detail = 1.0 - smoothstep(0.3, 0.9, px);
   vec2 base = floor(g);
@@ -39,11 +38,10 @@ function gravel(cells: number, contrast: number): string {
   float r = track_hash(near + 5.7);
   float gap = 1.0 - smoothstep(0.04, 0.16 + px, f2 - f1);
   float face = 0.12 * (0.5 - f1); // lit on top, darker to the rim
-  float shade = 1.0 + ${contrast.toFixed(2)} * ((r - 0.5) * 0.8 + face - gap * 0.55);
+  float shade = 1.0 + trackMaterial.contrast * ((r - 0.5) * 0.8 + face - gap * 0.55);
   vec3 tint = mix(vec3(1.0), vec3(1.07, 0.98, 0.88), step(0.88, track_hash(near + 3.1)));
   color.rgb *= mix(vec3(1.0), shade * tint, detail);
 `;
-}
 
 /**
  * A rail seen from above, foot to foot: the polished running band down the middle of the head, the head's darker
@@ -63,18 +61,38 @@ const RAIL = /* glsl */ `
   color.rgb *= mix(polished, c * mix(1.0, streak, step(x, 0.18)), detail);
 `;
 
-const BODY: Record<TrackMaterialKind, string> = {
-  ballast: gravel(22, 0.55),
-  shoulder: gravel(26, 0.7),
-  rail: RAIL,
+/**
+ * Every material in one shader, chosen by a uniform: one program to compile and link for the shoulder, ballast and
+ * rails, not one each. A program is linked on the main thread the first time its layer is drawn, and the GPU driver
+ * holds the thread until it is done (a few hundred milliseconds for three), so fewer is better.
+ */
+export const TRACK_MATERIAL_INJECT: Record<string, string> = {
+  'fs:DECKGL_FILTER_COLOR': `${HASH}
+  if (trackMaterial.rail > 0.5) {${RAIL}  } else {${GRAVEL}  }
+`,
 };
 
-/** The fragment code injected for a material (exported for the test). */
-export function trackMaterialInject(kind: TrackMaterialKind): Record<string, string> {
-  return {
-    'fs:DECKGL_FILTER_COLOR': HASH + BODY[kind],
-  };
-}
+/** The uniforms of a material: rail or gravel, and the gravel's stones per half-width and contrast. */
+export const MATERIAL_UNIFORMS: Record<TrackMaterialKind, { rail: number; cells: number; contrast: number }> = {
+  ballast: { rail: 0, cells: 22, contrast: 0.55 },
+  shoulder: { rail: 0, cells: 26, contrast: 0.7 },
+  rail: { rail: 1, cells: 0, contrast: 0 },
+};
+
+const uniformBlock = /* glsl */ `\
+layout(std140) uniform trackMaterialUniforms {
+  float rail;
+  float cells;
+  float contrast;
+} trackMaterial;
+`;
+
+/** The shader module carrying the material's uniforms. */
+export const trackMaterialModule = {
+  name: 'trackMaterial',
+  fs: uniformBlock,
+  uniformTypes: { rail: 'f32', cells: 'f32', contrast: 'f32' },
+} as const;
 
 export class TrackMaterial extends LayerExtension<{ kind: TrackMaterialKind }> {
   static override extensionName = 'TrackMaterial';
@@ -83,12 +101,17 @@ export class TrackMaterial extends LayerExtension<{ kind: TrackMaterialKind }> {
     super({ kind });
   }
 
-  override getShaders(this: unknown, extension: TrackMaterial) {
-    return { inject: trackMaterialInject(extension.opts.kind) };
+  // the same shaders for every kind: deck finds the program already built
+  override getShaders(this: unknown) {
+    return { modules: [trackMaterialModule], inject: TRACK_MATERIAL_INJECT };
+  }
+
+  override draw(this: Layer, _params: unknown, extension: TrackMaterial): void {
+    this.setShaderModuleProps({ trackMaterial: MATERIAL_UNIFORMS[extension.opts.kind] });
   }
 }
 
-/** One extension list per material, created once so deck keeps its compiled shaders. */
+/** One extension list per material, created once (deck compares extensions by identity when props change). */
 export const TRACK_MATERIALS: Record<TrackMaterialKind, TrackMaterial[]> = {
   ballast: [new TrackMaterial('ballast')],
   shoulder: [new TrackMaterial('shoulder')],

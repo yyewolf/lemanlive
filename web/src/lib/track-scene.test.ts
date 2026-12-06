@@ -75,6 +75,16 @@ describe('TrackScene', () => {
     expect(s.version).toBe(versionBefore); // nothing changed: nothing drawn again
   });
 
+  it('has the network layers from the start, empty, so their shaders are built before any network is there', () => {
+    const fetchTile = vi.fn(async (): Promise<TrackTileResponse | null> => null);
+    const fetchTracks = vi.fn(async (): Promise<TracksResponse | null> => null);
+    const s = new TrackScene({ fetchTracks, fetchTile, builder: inlineBuilder() });
+    const layers = s.layers(null, 0, null as never);
+    const ids = ['network-shoulder', 'network-ballast', 'network-sleepers', 'network-rails'];
+    expect(layers.map((l) => l.id)).toEqual(ids);
+    for (const l of layers) expect((l.props.data as { length: number }).length).toBe(0);
+  });
+
   it('builds the network near the view, solves it on the ground and sets it for the cars', async () => {
     const nodes = [6.5, 46.5, 6.51, 46.5, 6.52, 46.5];
     const fetchTracks = vi.fn(async (): Promise<TracksResponse | null> => ({ nodes, edges: [0, 1, 1, 0, 1, 2, 1, 0] }));
@@ -83,7 +93,8 @@ describe('TrackScene', () => {
     const v = view({ zoom: 16, lon: 6.51, lat: 46.5, bounds: { minLon: 6.505, minLat: 46.497, maxLon: 6.515, maxLat: 46.503 }, mpp: 1 });
     await frames(s, v, () => 450, () => s.network !== null);
     expect(s.network!.zAt(6.51, 46.5)).toBeCloseTo(450, 1);
-    await frames(s, v, () => 450, () => s.layers(null, 0, null as never).some((l) => l.id === 'network-rails'));
+    const rails = () => s.layers(null, 0, null as never).find((l) => l.id === 'network-rails');
+    await frames(s, v, () => 450, () => ((rails()?.props.data as { length: number }).length ?? 0) > 0);
     expect(fetchTracks).toHaveBeenCalledTimes(1);
     // zoomed far out the network is let go
     s.frame(view({ zoom: 10 }), () => 450);
